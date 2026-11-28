@@ -90,6 +90,26 @@ export function replaceFramePlaceholders(
   return { markdown: result.replace(/\n{3,}/g, '\n\n'), replaced };
 }
 
+/**
+ * 按占位出现顺序替换：urls[i] 对应第 i 个 `frame:` 占位。
+ * 图-文对齐校验会给每个占位单独选一帧（可能来自邻近时间点），所以不能只按 timestamp 映射。
+ */
+export function replaceFramePlaceholdersInOrder(
+  markdown: string,
+  urls: Array<string | null | undefined>
+): { markdown: string; replaced: number } {
+  const placeholders = parseFramePlaceholders(markdown);
+  let result = String(markdown || '');
+  let replaced = 0;
+  for (let index = placeholders.length - 1; index >= 0; index -= 1) {
+    const frame = placeholders[index];
+    const url = urls[index] || null;
+    result = result.slice(0, frame.start) + (url ? `![${frame.alt}](${url})` : '') + result.slice(frame.end);
+    if (url) replaced += 1;
+  }
+  return { markdown: result.replace(/\n{3,}/g, '\n\n'), replaced };
+}
+
 export interface ExtractedFrame {
   seconds: number;
   path: string;

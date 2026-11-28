@@ -134,8 +134,9 @@ const handlers: Record<string, JobHandler> = {
                       : stage === '文章成文' ? 80
                         : stage === '准备截图' ? 86
                           : stage === '配图' ? 90
-                            : stage === '提炼文件名' ? 92
-                              : 95;
+                            : stage === '配图校验' ? 91
+                              : stage === '提炼文件名' ? 92
+                                : 95;
           update({ stage, progress, detail });
           recordInboxConversionStep(context.jobId, stage, detail);
         },

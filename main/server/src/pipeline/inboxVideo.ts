@@ -36,8 +36,9 @@ import {
 } from '../lib/videoLink.js';
 import { savePageAsset } from '../lib/pageAssets.js';
 import { ensureFfmpeg, installedFfmpegPath } from '../lib/ffmpegRuntime.js';
-import { extractFrames, formatFrameTimestamp, parseFramePlaceholders, replaceFramePlaceholders } from '../lib/videoFrames.js';
-import { normalizeArticle } from '../lib/videoArticle.js';
+import { formatFrameTimestamp, parseFramePlaceholders, parseFrameTimestamp, replaceFramePlaceholders } from '../lib/videoFrames.js';
+import { alignAndReplaceFrames } from '../lib/videoImageAlign.js';
+import { extractTimepoints, normalizeArticle } from '../lib/videoArticle.js';
 import { editorCandidates, type EditorCandidate } from '../lib/editorModel.js';
 import { derivedPathsForVideoLink } from '../lib/inboxDerived.js';
 import { isVideoLinkPlaceholder, suggestCoreTitle, writeInboxMarkdown } from './inboxConvert.js';
@@ -90,6 +91,8 @@ export interface VideoConvertOptions {
   assetParentId?: string;
   ffmpegPath?: string;
   downloadFfmpeg?: boolean;
+  /** 测试注入：图-文对齐选择（默认调视频模型） */
+  frameChooser?: (parts: ChatContentPart[]) => Promise<string>;
 }
 
 export interface VideoConvertResult {
@@ -228,7 +231,7 @@ const ARTICLE_SYSTEM_PROMPT = [
   '   - 「## 边界与存疑」：只写笔记里明确标注不确定/听不清/看不清的点，1–3 条；没有就写「无」。',
   '3. 读者没看过视频：必要的背景用一两句话交代（例如霍尔/磁编码器是什么、绝对值与增量式的区别），让文章能独立读懂；但不得编造具体数据、型号、结论，也不得把背景冒充成视频里的内容。笔记没覆盖的部分不要假装完整。',
   '4. 正文禁止出现 [mm:ss]、[00:00] 这类时间戳，也不要写「视频里」「作者说」「画面里」「演示中」「这条视频」——以技术/事件本身为主语。来源信息由系统在文末统一附加，正文不用交代。',
-  '5. 配图：在确实需要图示的段落后另起一行写 ![简短图注](frame:MM:SS)；时间点必须来自观看笔记；最多 4 处；优先原理示意、结构/波形、芯片框图、关键读数；不要给人像/口播画面配图。没有合适的图就不写占位。',
+  '5. 配图：在确实需要图示的段落后另起一行写 ![简短图注](frame:MM:SS)；占位必须紧跟它直接说明的那一段，不能集中放到小节末尾，也不能放到下一段/下一节；同一节有多张图时按画面出现顺序分别紧跟对应段落；时间点必须来自观看笔记；最多 4 处；优先原理示意、结构/波形、芯片框图、关键读数；不要给人像/口播画面配图。没有合适的图就不写占位。',
   '6. 语言具体、克制：不要「首先/其次/最后」串词，不要「综上所述」「总而言之」；保留因果链、对比、条件、数字与具体型号。',
   '7. 直接输出 Markdown 正文：一级标题用 #，不要输出 frontmatter、代码块包裹或「以下是文章」之类的前后缀。',
   '8. 长度按信息密度定，通常 1000–2500 字；不要为凑字数重复。',
@@ -569,7 +572,8 @@ function saveImagePostAssets(
 
 /**
  * 把成文里的 `frame:MM:SS` 占位换成真实截图。
- * 没装 ffmpeg / 抽帧失败 / 证据不是视频时，占位直接删掉，不把破图留给用户。
+ * 抽帧后先让视频模型对照“占位前那段文字”选最匹配的候选帧；没装 ffmpeg / 抽帧失败 /
+ * 证据不是视频 / 模型判断都不匹配时，占位直接删掉，不把错图或破图留给用户。
  */
 async function replaceVideoFramePlaceholders(
   article: string,
@@ -579,6 +583,10 @@ async function replaceVideoFramePlaceholders(
     ffmpegPath?: string;
     downloadFfmpeg?: boolean;
     link?: string;
+    model: ResolvedVideoModel;
+    noteTimepoints?: number[];
+    frameChooser?: (parts: ChatContentPart[]) => Promise<string>;
+    fetchImpl?: typeof fetch;
     signal?: AbortSignal;
     onProgress?: (stage: string, detail?: string) => void;
   }
@@ -599,41 +607,51 @@ async function replaceVideoFramePlaceholders(
     options.onProgress?.('配图', '截图工具不可用，本次只放封面');
     return { article: drop(), count: 0 };
   }
-  const seconds = [...new Set(placeholders.map((item) => item.seconds))];
-  const dir = path.join(DATA_DIR, 'tmp', 'frames-' + crypto.randomUUID());
-  let frames: Awaited<ReturnType<typeof extractFrames>> = [];
-  try {
-    frames = await extractFrames(ffmpeg, options.video.path, seconds, dir, {
+  const choose = options.frameChooser || (async (parts: ChatContentPart[]) => {
+    const result = await completeVideo(parts, {
       signal: options.signal,
-      onProgress: (message) => options.onProgress?.('配图', message),
-      onFrameError: (at, error) =>
-        options.onProgress?.('配图', `跳过 ${formatFrameTimestamp(at)}：${error.message}`),
+      fetchImpl: options.fetchImpl,
+      model: options.model,
+      maxTokens: 2048,
+      timeoutMs: 90_000,
     });
+    return result.text;
+  });
+  try {
+    const aligned = await alignAndReplaceFrames({
+      article,
+      video: {
+        path: options.video.path,
+        durationSec: options.video.durationSec,
+        mime: options.video.mime,
+        ...(options.link ? { link: options.link } : {}),
+      },
+      ffmpegPath: ffmpeg,
+      noteTimepoints: options.noteTimepoints,
+      saveFrame: (frame) => {
+        try {
+          const name = 'frame-' + formatFrameTimestamp(frame.seconds).replace(/:/g, '-') + '.jpg';
+          const asset = savePageAsset(options.parentId, name, fs.readFileSync(frame.path), {
+            ...(options.link ? { sourceUrl: `${options.link}#t=${Math.round(frame.seconds)}` } : {}),
+          });
+          return asset.url;
+        } catch {
+          return null;
+        }
+      },
+      choose,
+      signal: options.signal,
+      onProgress: options.onProgress,
+    });
+    if (aligned.count) options.onProgress?.('配图', `已插入 ${aligned.count} 张关键帧`);
+    else options.onProgress?.('配图', '没有可用的关键帧，只保留封面');
+    if (aligned.dropped) options.onProgress?.('配图', `有 ${aligned.dropped} 张候选被判定与段落不匹配，已移除`);
+    return { article: aligned.article, count: aligned.count };
   } catch (error: any) {
     options.signal?.throwIfAborted();
-    options.onProgress?.('配图', '关键帧抽取失败，只保留封面：' + (error?.message || String(error)));
+    options.onProgress?.('配图', '配图对齐失败，移除未确认的截图：' + (error?.message || String(error)));
+    return { article: drop(), count: 0 };
   }
-  const urls = new Map<number, string>();
-  for (const frame of frames) {
-    try {
-      const name = 'frame-' + formatFrameTimestamp(frame.seconds).replace(/:/g, '-') + '.jpg';
-      const asset = savePageAsset(options.parentId, name, fs.readFileSync(frame.path), {
-        ...(options.link ? { sourceUrl: `${options.link}#t=${Math.round(frame.seconds)}` } : {}),
-      });
-      urls.set(Math.round(frame.seconds), asset.url);
-    } catch {
-      /* 单张落盘失败按该时间点没有截图处理 */
-    }
-  }
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch {
-    /* 临时帧目录清理失败不影响结果 */
-  }
-  const replaced = replaceFramePlaceholders(article, (frame) => urls.get(Math.round(frame.seconds)) || null);
-  if (replaced.replaced) options.onProgress?.('配图', `已插入 ${replaced.replaced} 张关键帧`);
-  else options.onProgress?.('配图', '没有抽到可用关键帧，只保留封面');
-  return { article: replaced.markdown, count: replaced.replaced };
 }
 
 /** 删掉同一视频链接的上一代产物（保留刚写的这一份），并通知同步/前端刷新 */
@@ -931,6 +949,12 @@ export async function convertVideoInboxItem(
       ffmpegPath: options.ffmpegPath,
       downloadFfmpeg: options.downloadFfmpeg,
       link: finalMeta.link || info?.link || prepared?.link,
+      model,
+      noteTimepoints: extractTimepoints(evidenceText)
+        .map((point) => parseFrameTimestamp(point.timestamp))
+        .filter((value): value is number => value !== null),
+      frameChooser: options.frameChooser,
+      fetchImpl: options.fetchImpl,
       signal: options.signal,
       onProgress: options.onProgress,
     });
