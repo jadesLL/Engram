@@ -1828,6 +1828,8 @@ function askAgentAboutSelection(selection: string) {
         : undefined,
     },
   });
+  // 文章中展开一律用右侧侧边栏：用户正在读/写正文，满窗会把正文整个盖住
+  app.setChatDrawerMode('dock');
   app.toggleChat(true);
   app.focusChatComposer();
 }
@@ -1860,6 +1862,8 @@ async function referencePosition() {
     return;
   }
   chat.setPositionRef(ref);
+  // 引用位置发生在文章里：以侧边栏展开，正文与光标位置都还在视野里
+  app.setChatDrawerMode('dock');
   app.toggleChat(true);
   app.focusChatComposer();
 }

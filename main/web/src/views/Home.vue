@@ -399,6 +399,7 @@ import {
   CONTENT_RAIL_INSET,
   CONTENT_SIDEBAR_INSET,
   MIN_CONTENT_WITH_DOCK,
+  chatDrawerModeForContext,
   dockContentRoom,
   preferredDrawerWidth,
 } from '../lib/chatDrawer';
@@ -804,10 +805,15 @@ function go(path: string) {
 
 /**
  * 打开 Agent（2026-11 安卓改版阶段三）：手机与 medium 档（<840）进入 /agent 独立页，
- * expanded（平板/桌面）沿用右侧对话抽屉——桌面没有整页 Agent 的形态，行为保持不变。
+ * expanded（平板/桌面）按当前页面选形态（2026-11-29 用户口径）：
+ *  - 文档 / 文章页 → 右侧侧边栏，正文仍是主角；
+ *  - 首页、设置等页面 → 满窗，一点 rail ✨ 就是整屏对话。
  */
 function openAgent() {
   if (sizeClass.value === 'expanded') {
+    app.setChatDrawerMode(
+      chatDrawerModeForContext({ pageId: route.params.id, filePath: route.query.file })
+    );
     app.toggleChat(true);
     return;
   }

@@ -99,3 +99,20 @@ export function dockShouldYieldSidebar(
 ): boolean {
   return dockContentRoom(viewport, sidebarWidth + CONTENT_SIDEBAR_INSET, drawerWidth) < MIN_CONTENT_WITH_DOCK;
 }
+
+/** 点左侧 rail 的 ✨ 时的打开形态：侧边栏（dock）或满窗（full） */
+export type ChatDrawerOpenMode = 'dock' | 'full';
+
+/**
+ * 内置 Agent 的展开逻辑（2026-11-29 用户口径）：
+ *  - 文档 / 文章页（页面 id 或 file 查询参数在）→ 右侧侧边栏，不遮住正在读的正文；
+ *  - 首页、设置、收集箱等非文档页面 → 满窗展开（rail ✨ 一点就是整屏对话）。
+ *
+ * 只看上下文、不做「记住上次形态」：否则在首页开满窗后再回文章，文章里的 ✨ 会把正文整个盖住。
+ */
+export function chatDrawerModeForContext(context: {
+  pageId?: unknown;
+  filePath?: unknown;
+}): ChatDrawerOpenMode {
+  return context.pageId || context.filePath ? 'dock' : 'full';
+}

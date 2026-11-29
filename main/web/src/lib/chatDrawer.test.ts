@@ -9,6 +9,7 @@ import {
   MIN_CONTENT_WITH_DOCK,
   MIN_DRAWER_WIDTH,
   clampDrawerWidth,
+  chatDrawerModeForContext,
   defaultDrawerWidth,
   dockContentInset,
   dockContentRoom,
@@ -88,4 +89,15 @@ test('dockShouldYieldSidebar：三栏放不下时侧栏让位，放得下就保�
   assert.equal(dockShouldYieldSidebar(1200, 280, 384), false);
   // 常见桌面宽度更不该动
   assert.equal(dockShouldYieldSidebar(1440, 280, 461), false);
+});
+
+test('rail ✨ 的展开形态按页面上下文走：文档 / 文章侧边栏，首页 / 设置满窗', () => {
+  // 页面（阅读或编辑）与文件预览：右侧侧边栏，不遮正文
+  assert.equal(chatDrawerModeForContext({ pageId: 'page-1' }), 'dock');
+  assert.equal(chatDrawerModeForContext({ filePath: '原始资料/合同.pdf' }), 'dock');
+  assert.equal(chatDrawerModeForContext({ pageId: 'page-1', filePath: '' }), 'dock');
+  // 首页、设置、收集箱等非文档页面：满窗
+  assert.equal(chatDrawerModeForContext({}), 'full');
+  assert.equal(chatDrawerModeForContext({ pageId: '', filePath: '' }), 'full');
+  assert.equal(chatDrawerModeForContext({ pageId: undefined, filePath: undefined }), 'full');
 });
