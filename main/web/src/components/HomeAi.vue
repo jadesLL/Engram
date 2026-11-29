@@ -76,7 +76,8 @@
           <div class="ai-tool-grid">
             <button v-for="tool in tools" :key="tool.label" class="ai-tool" type="button" @click="runTool(tool)">
               <Icon :name="tool.icon" :size="15" />
-              <span class="ai-tool-text"><b>{{ tool.label }}</b><small>{{ tool.meta }}</small></span>
+              <span class="ai-tool-label">{{ tool.label }}</span>
+              <span class="ai-tool-meta">{{ tool.meta }}</span>
             </button>
           </div>
         </section>
@@ -366,7 +367,7 @@ async function send(text?: string) {
   box-shadow: var(--shadow-raised);
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
-.ai-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-raised); }
+.ai-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-raised); }
 .ai-input-row { display: flex; align-items: flex-start; gap: 9px; }
 .ai-ps1 { flex: none; margin-top: 1px; color: var(--accent); font-family: var(--cc-mono); font-size: var(--fs-h3); font-weight: 600; line-height: 1.7; user-select: none; }
 .ai-input-row textarea {
@@ -376,8 +377,11 @@ async function send(text?: string) {
   max-height: 160px;
   padding: 0;
   border: 0;
+  border-radius: 0;
   outline: 0;
   background: transparent;
+  /* 焦点环只留给 .ai-composer：全局 textarea:focus 的光圈会在框内再套一层 */
+  box-shadow: none;
   color: var(--text);
   font-size: var(--fs-h3);
   line-height: 1.7;
@@ -493,23 +497,28 @@ async function send(text?: string) {
 .ai-tool {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
   height: 52px;
-  padding: 0 11px;
+  padding: 0 13px;
   border: 0;
   border-left: 1px solid var(--border);
+  /* 全局 button 默认 999px 胶囊：这里是表格单元格，圆角会让 hover 底色缩成一块药丸 */
+  border-radius: 0;
   background: transparent;
   text-align: left;
 }
 .ai-tool:nth-child(3n + 1) { border-left: 0; }
 .ai-tool:nth-child(n + 4) { border-top: 1px solid var(--border); }
 .ai-tool:hover { background: var(--hover, var(--sidebar-hover)); }
+/* 表格外框 overflow: hidden，键盘焦点环往里收才不会被裁掉 */
+.ai-tool:focus-visible { outline-offset: -2px; }
 .ai-tool svg { flex: none; color: var(--text-faint); }
 .ai-tool:hover svg { color: var(--accent); }
-.ai-tool-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.ai-tool-text b { font-size: var(--fs-small); font-weight: 600; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ai-tool-text small { font-family: var(--cc-mono); font-size: var(--fs-caption); color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-tool-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-small); font-weight: 600; color: var(--text-secondary); }
+.ai-tool:hover .ai-tool-label { color: var(--text); }
+.ai-tool-meta { flex: none; margin-left: auto; font-family: var(--cc-mono); font-size: var(--fs-caption); color: var(--text-faint); }
+.ai-tool:hover .ai-tool-meta { color: var(--text-secondary); }
 
 .ai-pane {
   min-width: 0;
@@ -588,6 +597,7 @@ async function send(text?: string) {
   padding: 7px 12px;
   border: 0;
   border-top: 1px solid var(--border);
+  border-radius: 0;
   background: transparent;
   color: var(--text-faint);
   font-size: var(--fs-caption);
@@ -621,6 +631,7 @@ async function send(text?: string) {
   min-height: 32px;
   padding: 4px 8px;
   border: 0;
+  border-radius: 7px;
   background: transparent;
   text-align: left;
 }
