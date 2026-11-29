@@ -692,6 +692,7 @@
       @go="go"
       @chat="app.toggleChat(true)"
       @note="quickNoteFromBoard"
+      @open-agent="openAgentFromHome"
     />
   </div>
 </template>
@@ -725,6 +726,7 @@ import AppSpinner from '../components/ui/AppSpinner.vue';
 import { confirmDialog } from '../lib/confirm';
 import { createIdeaNote } from '../lib/quickNote';
 import { useRuntimeCapabilities } from '../lib/capabilities';
+import { openAgentChat } from '../lib/agentOpen';
 import { createThrottledReload } from '../lib/refreshThrottle';
 import { notify } from '../lib/notify';
 import { retryIdeaDistill } from '../lib/ideaDistill';
@@ -2101,6 +2103,14 @@ const ideaPages = computed(() => ideaPagesOf(allPages.value));
 function go(path: string) {
   app.minimizeChatForNavigation();
   void router.push(path);
+}
+
+/**
+ * AI 首页提问后打开内置 Agent：与左下角 ✨ / 命令面板同一个入口。
+ * 首页本身没有文档上下文，expanded 档走满窗（文档页才会停靠）。
+ */
+function openAgentFromHome() {
+  openAgentChat(router, app);
 }
 
 /**

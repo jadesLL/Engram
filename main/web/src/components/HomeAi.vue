@@ -1,9 +1,10 @@
 <template>
   <!-- AI 首页：先问，右侧常驻「今天」。外壳/侧栏/标题栏都不在这里，保持与看板同一页。
-       提问发出后不打开右侧抽屉：输入区让位，主列原地换成对话流（ChatDrawer 嵌入形态）。 -->
-  <section class="home-ai" :class="{ inline, focus: inline && focusToday }" aria-label="AI 首页">
+       提问发出后不再自己拼一套对话壳：直接打开内置 Agent（与左下角 ✨ 同一个入口、同一份 ChatDrawer），
+       转录/输入/模型选择/会话列表全部沿用那边，首页只负责把问题递出去。 -->
+  <section class="home-ai" aria-label="AI 首页">
     <!-- 问候语是横跨两栏的页眉：右栏从 ASK 同一高度起，不再顶到问候语（用户口径：右边和 ask 等高） -->
-    <header v-if="!inline" class="ai-hero">
+    <header class="ai-hero">
       <h2 class="ai-greeting">{{ greeting }}</h2>
       <p class="ai-sub">
         库里有 <b>{{ pages }}</b> 个页面、<b>{{ files }}</b> 份原始资料<span class="ai-sub-extra"><span class="sep" aria-hidden="true">·</span> {{ taskCount }} 项待办<span class="sep" aria-hidden="true">·</span> 本周新增 <b>{{ weekly }}</b></span>
@@ -12,7 +13,6 @@
 
     <div class="ai-grid">
       <div class="ai-main">
-        <template v-if="!inline">
         <section class="ai-ask" aria-label="向 Engram 提问">
           <div class="ai-kicker"><span>ASK</span><span class="ai-kicker-rest">内置 Agent · 全库 · 会附上出处</span></div>
           <form class="ai-composer" @submit.prevent="send()">
@@ -26,13 +26,31 @@
                 rows="1"
                 placeholder="问你的知识库，或让我做点什么…"
                 aria-label="向 Engram 提问"
-                @focus="prefetchInlineChat"
                 @input="autoGrow"
                 @keydown="onKey"
               />
             </div>
             <div class="ai-composer-foot">
-              <span class="ai-chip"><Icon name="ai" :size="12" />{{ agentName || '内置 Agent' }}</span>
+              <!-- 本对话模型：与聊天抽屉同一份口径；没有控制台能力位时退成静态 Agent 标签 -->
+              <span
+                v-if="modelPickerVisible"
+                class="ai-model"
+                v-tooltip="'本对话使用的模型：切换后下一轮生效；「跟随默认」用内置 Agent 控制台里的默认模型'"
+              >
+                <Icon name="ai" :size="12" />
+                <AppSelect
+                  :model-value="homeModelValue"
+                  :options="homeModelOptions"
+                  variant="mini"
+                  aria-label="本对话模型"
+                  placeholder="默认模型"
+                  :disabled="savingHomeModel"
+                  empty-text="读不到模型列表"
+                  @open="loadChatModels()"
+                  @change="onHomeModelChange"
+                />
+              </span>
+              <span v-else class="ai-chip"><Icon name="ai" :size="12" />{{ agentName || '内置 Agent' }}</span>
               <span class="ai-scope">全库</span>
               <span class="spacer" />
               <span class="ai-hint">Enter 发送 · Shift+Enter 换行</span>
@@ -110,45 +128,6 @@
         </section>
 
         <p class="ai-foot"><b>Enter</b> 发送<span class="sep" aria-hidden="true">·</span><b>Shift</b>+<b>Enter</b> 换行<span class="sep" aria-hidden="true">·</span><b>Ctrl</b>+<b>K</b> 搜索</p>
-        </template>
-
-        <!-- 对话态：主列原地换成对话流，右侧「今天」继续可见；顶栏只补抽屉头部给不了的动作 -->
-        <div v-else class="ai-inline">
-          <header class="ai-inline-bar">
-            <button class="ai-inline-back" type="button" @click="exitInline">
-              <Icon name="chevron-left" :size="16" />返回首页
-            </button>
-            <span class="ai-inline-vline" aria-hidden="true" />
-            <span class="ai-inline-title" :title="inlineHeading">{{ inlineHeading }}</span>
-            <span v-if="chat.currentRun" class="ai-inline-live">
-              <AppSpinner :size="11" /><span>回复中</span>
-            </span>
-            <button v-if="chat.currentRun" class="ai-inline-stop" type="button" :disabled="stopping" @click="stopInlineRun">
-              <Icon name="square" :size="11" />{{ stopping ? '停止中' : '停止' }}
-            </button>
-            <span class="ai-inline-grow" />
-            <button
-              class="ai-inline-icon"
-              type="button"
-              :class="{ on: chat.sessionPanelOpen }"
-              :aria-pressed="chat.sessionPanelOpen"
-              aria-label="会话列表"
-              v-tooltip="'会话列表'"
-              @click="chat.toggleSessionPanel()"
-            >
-              <Icon name="messages" :size="16" />
-            </button>
-            <button class="ai-inline-focus" type="button" :aria-pressed="focusToday" @click="focusToday = !focusToday">
-              {{ focusToday ? '显示今天' : '收起今天' }}
-            </button>
-            <button class="ai-inline-new" type="button" @click="newInlineSession">
-              <Icon name="plus" :size="14" />新会话
-            </button>
-          </header>
-          <!-- 转录 / 工具卡 / 子代理 / 附件 / 排队 / 流式 / 停止全部复用 ChatDrawer，
-               这里只提供宿主顶栏与高度；不再把聊天逻辑复制一份到首页 -->
-          <ChatDrawer ref="inlineDrawer" embedded class="ai-inline-drawer" />
-        </div>
       </div>
 
       <aside class="ai-today" aria-label="今天">
@@ -213,25 +192,29 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
+import AppSelect from './ui/AppSelect.vue';
 import AppSpinner from './ui/AppSpinner.vue';
+import { api } from '../api';
 import { useChatStore } from '../stores/chat';
-import { useAppStore } from '../stores/app';
+import { useRuntimeCapabilities } from '../lib/capabilities';
+import {
+  chatModelRouteLabel,
+  chatModelSelectOptions,
+  modelChoiceValue,
+  normalizeChatModelsPayload,
+  parseModelChoiceValue,
+  type ChatModelRoute,
+  type ChatModelsPayload,
+} from '../lib/chatModel';
+import { errorMessage } from '../lib/agentConsoleApi';
+import { notify } from '../lib/notify';
 import { dueLabel, isOverdueCard, pageBadge, sinceShort, taskMeta } from '../lib/homeBoardData';
 import { documentTitleParts } from '../lib/documentTitle';
 import { taskCardKey, type TaskCard } from '../lib/taskBoard';
 import type { HomeAiPrompt } from '../lib/homeAiPrompts';
 import { APP_VERSION } from '../version';
-
-/** 对话态复用抽屉：内嵌形态只差宿主顶栏与高度，转录/流式/停止都走它原来的实现 */
-const ChatDrawer = defineAsyncComponent(() => import('./ChatDrawer.vue'));
-/** 输入框聚焦时预热对话 chunk：首问按下发送就要滑出对话，别等那一刻才下载 */
-let chatChunkWarm: Promise<unknown> | null = null;
-function prefetchInlineChat() {
-  // 预热失败不抛：真正的加载失败由 defineAsyncComponent 决定怎么呈现，别留一条未处理的 rejection
-  chatChunkWarm ||= import('./ChatDrawer.vue').catch(() => null);
-}
 
 interface AiTool {
   icon: string;
@@ -256,19 +239,17 @@ const props = defineProps<{
   runtimeLabel: string;
   syncLabel: string;
   syncOk: boolean;
-  /** 主列是否已经转成对话（由看板决定，看板还要给对话让出整屏高度） */
-  inline?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'go', path: string): void;
   (e: 'note'): void;
-  (e: 'inline-open'): void;
-  (e: 'inline-close'): void;
+  /** 打开内置 Agent：宿主与左下角 ✨ 走同一个入口（桌面满窗 / 手机独立页） */
+  (e: 'open-agent'): void;
 }>();
 
 const chat = useChatStore();
-const app = useAppStore();
+const { capabilities } = useRuntimeCapabilities();
 
 const draft = ref('');
 const busy = ref(false);
@@ -277,78 +258,97 @@ const inputEl = ref<HTMLTextAreaElement | null>(null);
 const batch = ref(0);
 const canSend = computed(() => draft.value.trim().length > 0);
 
-/* ===== 主界面直转对话 =====
- * 对话仍然完全属于 ChatDrawer（转录、流式、停止、附件、排队），首页只是把它从「右侧卡片」
- * 换成「主列正文」：内嵌形态不画抽屉头部，下面这条窄栏补返回、会话列表、新会话与收起今天。 */
-const inlineTitle = ref('');
-const activeSession = computed(() => (chat.sessions || []).find((s) => s.id === chat.activeSessionId) || null);
-/** 顶栏标题以当前会话为准（列表里改名/切换要跟着走）；标题还没生成时先用刚发的问题 */
-const inlineHeading = computed(() => {
-  const fromSession = activeSession.value?.title;
-  if (fromSession && fromSession !== '新会话') return fromSession;
-  return inlineTitle.value || fromSession || '对话';
+/* ===== 本对话模型（2026-11-30） =====
+ * 与聊天抽屉同一份口径：模型按会话存（只影响当前对话、下一轮生效），空 = 跟随控制台默认。
+ * 首页这里只是同一份数据的另一个入口；选中后打开内置 Agent，抽屉里的模型下拉也会跟着变。 */
+const chatModels = ref<ChatModelsPayload | null>(null);
+const chatModelsLoading = ref(false);
+const savingHomeModel = ref(false);
+let chatModelsLoadedAt = 0;
+/** 还没有任何会话时先把选择记在这里：第一次提问建好会话后立刻写进去，不让选择落空 */
+const pendingModel = ref<ChatModelRoute | null>(null);
+
+const activeChatSession = computed(() => {
+  const id = chat.activeSessionId;
+  const fromList = (chat.sessions || []).find((session) => session.id === id);
+  if (fromList) return fromList;
+  // 列表还没拉回来时用快照兜底：两边是同一个会话，模型值一致
+  const snapshot = chat.snapshot?.session;
+  return snapshot && snapshot.id === id ? snapshot : null;
 });
-const focusToday = ref(false);
-const stopping = ref(false);
-const inlineDrawer = ref<{
-  newSession: () => Promise<void> | void;
-  stopRun: () => Promise<void> | void;
-} | null>(null);
-
-function openInline(title: string) {
-  inlineTitle.value = title || '对话';
-  focusToday.value = false;
-  // 会话列表面板是抽屉里的一层：进主列对话先回到转录，别一开门就是列表
-  chat.toggleSessionPanel(false);
-  // 抽屉与主列对话是同一份会话：别让两边同时挂一只聊天界面
-  if (app.chatDrawerOpen) app.toggleChat(false);
-  emit('inline-open');
-}
-
-function exitInline() {
-  chat.toggleSessionPanel(false);
-  focusToday.value = false;
-  emit('inline-close');
-}
-
-/** 新会话：走抽屉自己的实现（清草稿与附件），随后回到问答位——首页就是新会话的输入面 */
-async function newInlineSession() {
-  try {
-    if (inlineDrawer.value) await inlineDrawer.value.newSession();
-    else await chat.createSession();
-  } finally {
-    exitInline();
-  }
-}
-
-async function stopInlineRun() {
-  if (stopping.value) return;
-  stopping.value = true;
-  try {
-    await inlineDrawer.value?.stopRun();
-  } finally {
-    stopping.value = false;
-  }
-}
-
-watch(
-  () => props.inline,
-  (on) => {
-    if (on) {
-      app.chatUnread = false;
-      return;
-    }
-    focusToday.value = false;
-    chat.toggleSessionPanel(false);
-  }
+const homeSessionModel = computed<ChatModelRoute | null>(() =>
+  activeChatSession.value ? activeChatSession.value.model ?? null : pendingModel.value
 );
-/** 这一屏就是对话本身：会话跑完别再给 rail 点亮「新回复」（与 /agent 页同一口径） */
-watch(
-  () => app.chatUnread,
-  (unread) => {
-    if (unread && props.inline) app.chatUnread = false;
+const homeModelValue = computed(() => modelChoiceValue(homeSessionModel.value));
+const homeModelOptions = computed(() => chatModelSelectOptions(chatModels.value, homeSessionModel.value));
+/** 与控制台同一能力位：服务端 / 桌面端恒开，手机绑定中枢后开 */
+const modelPickerVisible = computed(() => capabilities.value.features.agentConsole);
+
+/** 选择一旦落到具体会话上（新建 / 切换会话），悬空的待写值就作废 */
+watch(activeChatSession, (session) => {
+  if (session) pendingModel.value = null;
+});
+
+/**
+ * 模型目录按需加载：展开下拉时才拉（60 秒内复用），不打开菜单就不会发任何请求。
+ * 走 /api/assistant/models（profile patch + dump-config），不会顺带拉起控制台进程。
+ */
+async function loadChatModels(force = false): Promise<void> {
+  if (chatModelsLoading.value) return;
+  if (!force && chatModels.value && Date.now() - chatModelsLoadedAt < 60_000) return;
+  chatModelsLoading.value = true;
+  try {
+    const { data } = await api.get('/api/assistant/models');
+    chatModels.value = normalizeChatModelsPayload(data);
+    chatModelsLoadedAt = Date.now();
+  } catch {
+    // 旧服务端 / 临时失败：保留已有目录；首次失败时下拉只剩「跟随默认」，不影响发消息
+  } finally {
+    chatModelsLoading.value = false;
   }
-);
+}
+
+async function onHomeModelChange(value: string): Promise<void> {
+  if (savingHomeModel.value) return;
+  const next = parseModelChoiceValue(value);
+  const current = homeSessionModel.value;
+  if ((next?.provider || '') === (current?.provider || '') && (next?.model || '') === (current?.model || '')) return;
+  const session = activeChatSession.value;
+  if (!session) {
+    // 还没有会话来落库：先记着，第一次提问建好会话后由 applyPendingModel 写进去
+    pendingModel.value = next;
+    notify.success(
+      next
+        ? `已选择 ${chatModelRouteLabel(chatModels.value, next)}，下一次提问生效`
+        : '已恢复跟随默认模型，下一次提问生效'
+    );
+    return;
+  }
+  savingHomeModel.value = true;
+  try {
+    await chat.setSessionModel(session.id, next);
+    notify.success(
+      next
+        ? `已切换到 ${chatModelRouteLabel(chatModels.value, next)}，下一轮生效`
+        : '已恢复跟随默认模型，下一轮生效'
+    );
+  } catch (err) {
+    notify.error(errorMessage(err, '切换模型失败'));
+  } finally {
+    savingHomeModel.value = false;
+  }
+}
+
+/** 发送 / 继续会话前，把「还没有会话时选的模型」落到刚创建的会话上 */
+async function applyPendingModel(): Promise<void> {
+  const route = pendingModel.value;
+  if (!route) return;
+  await chat.init();
+  const id = chat.activeSessionId;
+  if (!id) return;
+  await chat.setSessionModel(id, route);
+  pendingModel.value = null;
+}
 
 const topTasks = computed(() => (props.tasks || []).slice(0, 3));
 const topRecent = computed(() => (props.recent || []).slice(0, 3));
@@ -393,17 +393,16 @@ onMounted(() => {
   void chat.loadSessions().catch(() => {});
   autoGrow();
 });
-function openLast() {
-  const session = lastSession.value;
-  if (session) {
-    void chat
-      .selectSession(session.id)
-      .then(() => openInline(session.title || '对话'))
-      .catch(() => {});
-    return;
+async function openLast() {
+  try {
+    await applyPendingModel();
+  } catch {
+    /* 模型没写进去不挡打开：抽屉里还能再切 */
   }
-  // 还没有任何会话：直接进对话态，抽屉的 init 会创建第一条会话
-  openInline('新对话');
+  const session = lastSession.value;
+  if (session) await chat.selectSession(session.id).catch(() => {});
+  // 还没有任何会话也直接进：ChatDrawer 的 init 会创建第一条会话
+  emit('open-agent');
 }
 
 function titleOf(page: any): string {
@@ -428,8 +427,9 @@ function onKey(event: KeyboardEvent) {
 }
 
 /**
- * 发送后不打开右侧抽屉：主列直接转成对话（ChatDrawer 内嵌形态）。
- * 首页只负责「把问题递出去并切视图」，附件、引用位置、工具轨迹与来源都留在对话里。
+ * 发送后打开内置 Agent（与左下角 ✨ 同一个入口、同一份 ChatDrawer）：
+ * 首页只负责把问题递出去，转录、附件、工具轨迹、来源与模型选择都留在对话里；
+ * 不再在首页旁边陪一个「今天」右栏，也不再自己画对话顶栏。
  */
 async function send(text?: string) {
   if (busy.value) return;
@@ -442,6 +442,12 @@ async function send(text?: string) {
   busy.value = true;
   error.value = '';
   try {
+    // 还没有会话时选的模型在这里落到新会话上；失败不挡提问（本轮用默认模型）
+    try {
+      await applyPendingModel();
+    } catch (err) {
+      notify.error(errorMessage(err, '切换模型失败，本次将使用默认模型'));
+    }
     const accepted = await chat.send(content, { route: '/' });
     if (!accepted) throw new Error(chat.error || '问题没有发出，请稍后重试。');
     if (fromDraft) {
@@ -449,7 +455,7 @@ async function send(text?: string) {
       await nextTick();
       autoGrow();
     }
-    openInline(content);
+    emit('open-agent');
   } catch (err: any) {
     error.value = err?.message || '发送失败，请稍后重试。';
   } finally {
@@ -541,6 +547,45 @@ async function send(text?: string) {
   white-space: nowrap;
 }
 .ai-chip svg { color: var(--accent); }
+/* 本对话模型：胶囊里嵌一只 mini 下拉（与抽屉输入区的模型选择同一口径），长模型名省略 */
+.ai-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(320px, 52%);
+  height: 24px;
+  padding: 0 3px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+.ai-model > svg { flex: none; color: var(--accent); }
+.ai-model :deep(.app-select) { flex: 0 1 auto; min-width: 0; }
+/* 选择器带上 .v-mini：AppSelect 的 mini 样式是三段式，少一层会被 160px 上限截断 */
+.ai-model :deep(.app-select.v-mini .app-select-trigger) {
+  height: 22px;
+  max-width: none;
+  padding: 0 4px 0 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: var(--fs-caption);
+}
+.ai-model :deep(.app-select.v-mini .app-select-trigger:hover:not(:disabled)) { background: transparent; color: var(--text); }
+.ai-model :deep(.app-select.v-mini.is-open .app-select-trigger) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.ai-model :deep(.app-select.v-mini .app-select-trigger:focus-visible) {
+  border-radius: 999px;
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+.ai-model :deep(.app-select.v-mini .app-select-label) { max-width: 250px; }
 .ai-scope { font-family: var(--cc-mono); font-size: var(--fs-caption); color: var(--text-faint); }
 .ai-hint { font-size: var(--fs-caption); color: var(--text-faint); white-space: nowrap; }
 .ai-send {
@@ -808,108 +853,11 @@ async function send(text?: string) {
   .ai-session .ai-text-btn { margin-left: 33px; }
   .home-ai { padding-bottom: 48px; }
 }
-/* ============ 主界面直转对话（2026-11-29） ============ */
-/* 看板在 inline 时把 .board-inner 变成整屏 flex 列（见 HomeBoard.vue），这里把高度一路交给对话 */
-.home-ai.inline { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-bottom: 0; }
-.home-ai.inline .ai-hero { display: none; }
-.home-ai.inline .ai-grid {
-  flex: 1;
-  min-height: 0;
-  margin-top: 8px;
-  /* 行高吃满看板给的高度，两列都拉伸；否则对话只按内容高度撑开，输入区不贴底 */
-  grid-template-rows: minmax(0, 1fr);
-  align-items: stretch;
-}
-.home-ai.inline .ai-main { display: flex; flex-direction: column; min-height: 0; }
-.home-ai.inline .ai-today { position: static; max-height: 100%; overflow-y: auto; }
-.home-ai.inline.focus .ai-grid { grid-template-columns: minmax(0, 1fr); }
-.home-ai.inline.focus .ai-today { display: none; }
-
-.ai-inline {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  /* 与问答区同一阅读宽度：超宽窗口/收起今天后不把正文拉成一整屏 */
-  width: 100%;
-  max-width: 920px;
-  margin-left: auto;
-  margin-right: auto;
-  animation: ai-inline-in 200ms var(--ease-standard);
-}
-@keyframes ai-inline-in {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: none; }
-}
-/* 抽屉头部在嵌入形态被隐藏，这一条补返回 / 会话列表 / 新会话 / 收起今天 */
-.ai-inline-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 38px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
-}
-.ai-inline-grow { flex: 1; }
-.ai-inline-vline { flex: none; width: 1px; height: 14px; background: var(--border); }
-.ai-inline-back,
-.ai-inline-icon,
-.ai-inline-focus,
-.ai-inline-new,
-.ai-inline-stop {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-height: 28px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--fs-small);
-  white-space: nowrap;
-  transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard),
-    border-color var(--motion-fast) var(--ease-standard);
-}
-.ai-inline-back:hover,
-.ai-inline-icon:hover,
-.ai-inline-focus:hover,
-.ai-inline-new:hover,
-.ai-inline-stop:hover:not(:disabled) {
-  border-color: var(--border);
-  background: var(--hover, var(--sidebar-hover));
-  color: var(--text);
-}
-.ai-inline-back { padding-left: 4px; }
-.ai-inline-icon { width: 28px; padding: 0; }
-.ai-inline-icon.on { background: var(--accent-soft); color: var(--accent); }
-.ai-inline-title {
-  min-width: 0;
-  max-width: 38%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: var(--font-sm);
-  font-weight: 600;
-}
-.ai-inline-live { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-size: var(--fs-caption); white-space: nowrap; }
-.ai-inline-stop { border-color: var(--border); color: var(--danger); }
-.ai-inline-stop:disabled { opacity: 0.55; }
-.ai-inline-focus[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
-.ai-inline-drawer { flex: 1; min-height: 0; }
-
-/* 容器窄到放不下两栏：对话独占整行，「今天」与它的开关一起藏起来 */
-@container (max-width: 980px) {
-  .home-ai.inline .ai-grid { grid-template-columns: minmax(0, 1fr); }
-  .home-ai.inline .ai-today { display: none; }
-  .ai-inline-focus { display: none; }
-}
-/* 手机：标题换到第二行，第一行只留返回 / 会话列表 / 新会话（与全屏 Agent 页的顶栏同一读法） */
+/* ============ 本对话模型（2026-11-30） ============ */
+/* 模型胶囊在窄容器里先让出「全库」标签，再自己截断：发送键与提示永远不挤掉 */
 @container (max-width: 600px) {
-  .ai-inline-bar { flex-wrap: wrap; row-gap: 4px; }
-  .ai-inline-title { order: 5; flex-basis: 100%; max-width: 100%; }
+  .ai-scope { display: none; }
+  .ai-model { max-width: 62%; }
 }
 
 @media (pointer: coarse) {
@@ -921,13 +869,9 @@ async function send(text?: string) {
   .ai-recent { min-height: 44px; }
   .ai-pane-link { min-height: 44px; }
   .ai-inbox { min-height: 44px; }
-  .ai-inline-bar { min-height: 44px; }
-  .ai-inline-back, .ai-inline-focus, .ai-inline-new, .ai-inline-stop { min-height: 40px; }
-  .ai-inline-icon { width: 40px; min-height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ai-prompt, .ai-send, .ai-go { transition: none; }
   .ai-prompt:hover { transform: none; }
-  .ai-inline { animation: none; }
 }
 </style>
