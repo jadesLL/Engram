@@ -3,7 +3,7 @@
   <div
     ref="boardEl"
     class="board"
-    :class="{ 'editing-board': store.editing, 'mobile-edit': mobileEditing }"
+    :class="{ 'editing-board': store.editing, 'mobile-edit': mobileEditing, 'ai-inline': aiInline }"
     :style="{ '--board-cols': displayColumns, '--grid-row-h': `${rowUnit}px` }"
   >
     <div class="board-cq">
@@ -32,6 +32,7 @@
 
         <HomeAi
           v-show="mode === 'ai'"
+          :inline="aiInline"
           :greeting="greeting"
           :pages="stats.pages"
           :files="stats.files"
@@ -48,6 +49,8 @@
           :sync-ok="aiSyncOk"
           @go="go"
           @note="quickNote"
+          @inline-open="openInline"
+          @inline-close="closeInline"
         />
         <div v-if="mode === 'overview'" class="board-overview">
         <header class="board-hero">
@@ -305,8 +308,10 @@ import { boardView, filterCards, EMPTY_FILTER } from '../lib/taskBoard.ts';
 import { pendingDistillOf, pendingDistillLabel, rawMaterialRoute, ratioRows } from '../lib/homeBoard.ts';
 import type { HomeCardSummary, HomeCardRow } from '../lib/homeCardPresentation.ts';
 import { useAppStore } from '../stores/app';
+import { useChatStore } from '../stores/chat';
 import { useServerUpdateStore } from '../stores/serverUpdate.ts';
 import { useRuntimeCapabilities } from '../lib/capabilities';
+import { registerBackHandler } from '../lib/androidBack';
 import { api } from '../api';
 import { syncStatusView } from '../lib/syncStatus.ts';
 import { openJobsDrawer } from '../lib/jobsDrawer';
@@ -379,6 +384,8 @@ function readHomeView(): HomeViewMode {
   try { return localStorage.getItem(HOME_VIEW_KEY) === 'overview' ? 'overview' : 'ai'; } catch { return 'ai'; }
 }
 const mode = ref<HomeViewMode>(readHomeView());
+/** AI 首页发出问题后主列转成对话：看板要给它整屏高度（.board-inner 变 flex 列） */
+const aiInline = ref(false);
 /** AI 首页要待办/收集箱；看板没放对应模块时也要拉一次，卡片切回来才有数 */
 function loadAiData() {
   if (!tasks.board && !tasks.loading) void tasks.load();
@@ -386,6 +393,8 @@ function loadAiData() {
 }
 function setMode(next: HomeViewMode) {
   if (mode.value === next) return;
+  // 离开 AI 首页就把主列对话收掉：概览是看板，不该被一只聊天界面占着高度
+  if (next !== 'ai') closeInline();
   mode.value = next;
   if (next === 'ai') store.setEditing(false);
   try { localStorage.setItem(HOME_VIEW_KEY, next); } catch { /* 隐私模式禁用存储时只影响记忆 */ }
@@ -484,7 +493,35 @@ const boardModules = computed(() => {
 const sync = useSyncStore();
 const serverUpdate = useServerUpdateStore();
 const app = useAppStore();
+const chat = useChatStore();
 const { capabilities } = useRuntimeCapabilities();
+
+/* ===== 主界面直转对话（2026-11-29） =====
+ * 首页发出问题后不再打开右侧抽屉：看板给主列整屏高度，HomeAi 在里面挂 ChatDrawer 的
+ * 嵌入形态。这里只管高度让位、返回键与「后打开者优先」——对话内容不进看板。 */
+function openInline() {
+  // 抽屉与主列对话共用一份会话：抽屉还开着就先收掉，别同屏两份聊天界面
+  if (app.chatDrawerOpen) app.toggleChat(false);
+  aiInline.value = true;
+}
+function closeInline() {
+  if (!aiInline.value) return;
+  aiInline.value = false;
+  chat.toggleSessionPanel(false);
+}
+/* 从 rail / 状态胶囊打开抽屉时主列对话让位（与窄窗口侧栏「后打开者优先」同一口径） */
+watch(
+  () => app.chatDrawerOpen,
+  (open) => {
+    if (open) closeInline();
+  }
+);
+/* 这一屏就是对话：清掉未读；同时用 body 类收掉「已最小化」胶囊，别压住输入区 */
+watch(aiInline, (on) => {
+  document.body.classList.toggle('ai-home-inline', on);
+  if (on) app.chatUnread = false;
+});
+let stopInlineBack: (() => void) | null = null;
 /** AI 首页右栏底部：运行形态 + 同步状态；没有同步配置时只说「本地模式」 */
 const aiRuntimeLabel = computed(() =>
   capabilities.value.runtime === 'desktop' ? '桌面端本地服务'
@@ -937,6 +974,16 @@ function onViewportResize() {
   viewportWidth.value = window.innerWidth;
 }
 onMounted(() => {
+  // 安卓返回键：主列对话这一层由看板消费，先收会话列表再退出对话（与 /agent 页同一层级）
+  stopInlineBack = registerBackHandler(() => {
+    if (!aiInline.value) return false;
+    if (chat.sessionPanelOpen) {
+      chat.toggleSessionPanel(false);
+      return true;
+    }
+    closeInline();
+    return true;
+  });
   if (mode.value === 'ai') {
     store.setEditing(false);
     loadAiData();
@@ -950,6 +997,10 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  stopInlineBack?.();
+  stopInlineBack = null;
+  document.body.classList.remove('ai-home-inline');
+  chat.toggleSessionPanel(false);
   summaryScope.stop();
   mobileMedia.removeEventListener('change', onBoardViewportChange);
   window.removeEventListener('resize', onViewportResize);
@@ -980,6 +1031,19 @@ onUnmounted(() => {
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
+/*
+ * 主列转成对话：看板不再自己滚，整屏高度一路交给 HomeAi → ChatDrawer（对话内部滚动）。
+ * 滚动条槽也让出来，否则 Windows 上聊天列右边会多一条 15px 空白。
+ */
+.board.ai-inline { overflow-y: hidden; scrollbar-gutter: auto; }
+.board.ai-inline .board-inner {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding-top: 24px;
+  padding-bottom: 24px;
+}
+.board.ai-inline .board-top { flex: none; }
 /*
  * 容器查询的宿主：整页可滚容器是 .board，居中则由 .board-inner 的 auto 外边距负责，
  * 所以中间再垫一层。它只做一件事——把「正文实际有多宽」暴露给下面的 @container 规则
@@ -1319,6 +1383,8 @@ onUnmounted(() => {
   .board-grid { position: relative; width: 100%; min-width: 0; }
   .board-greeting { font-size: 24px; }
   .board-inner { padding: 24px 14px 40px; }
+  /* 主列对话在手机上多吃一点高度：底栏已经由 .content 的 padding-bottom 让开 */
+  .board.ai-inline .board-inner { padding-top: 12px; padding-bottom: 10px; }
   .add-panel { grid-template-columns: 1fr; }
   .manage-bar { flex-wrap: wrap; }
   .manage-hint { width: 100%; }
@@ -1379,4 +1445,11 @@ onUnmounted(() => {
   .manage-btn,
   .add-item { transition-duration: 0.01ms; }
 }
+</style>
+
+<style>
+/* 主列对话打开时，「已最小化」胶囊是重复状态，还会压住输入区（与 /agent 页同一口径） */
+body.ai-home-inline .agent-pill { display: none; }
+/* 手机新建 FAB 会压在对话输入区的发送键上：对话态它就是第三个新建入口，收掉 */
+body.ai-home-inline .new-fab { display: none; }
 </style>
