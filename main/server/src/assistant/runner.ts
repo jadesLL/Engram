@@ -32,6 +32,7 @@ import {
   snapshot,
   stopSubagentsForRun,
   touchSession,
+  unarchiveSession,
   updateMessageMetadata,
   updateRun,
   updateSubagent,
@@ -246,6 +247,9 @@ export function submitMessage(input: {
   // 位置引用在受理前校验：失效就拒绝发送，前端保留草稿与位置 chip，用户重新引用即可。
   // 排队期间页面再被改动由 beginRun 的令牌预检兜底（Agent 会被告知位置失效，不写页面）。
   if (input.context?.positionRef) assertPositionRef(input.context.positionRef);
+  // 往已归档会话里发消息 = 继续这段对话：先恢复归档（更新时间由本轮开始时的 touchSession 写），
+  // 用户不用先手动「恢复」再发。
+  unarchiveSession(input.sessionId);
   if (runningRunForSession(input.sessionId)) return enqueue(input);
   try {
     return { run: startRun(input), queued: false };

@@ -590,6 +590,13 @@ class EngramLocalServer private constructor(private val context: Context) {
         get("/api/assistant/status") { call.proxyAgent("GET", "/api/assistant/status") }
         get("/api/assistant/sessions") { call.proxyAgent("GET", "/api/assistant/sessions") }
         post("/api/assistant/sessions") { call.proxyAgent("POST", "/api/assistant/sessions", call.receiveText()) }
+        // 会话归档：批量归档/恢复/删除与自动归档规则（手机菜单里的「已归档」「管理」都走这两条）
+        post("/api/assistant/sessions/bulk") {
+            call.proxyAgent("POST", "/api/assistant/sessions/bulk", call.receiveText())
+        }
+        put("/api/assistant/session-policy") {
+            call.proxyAgent("PUT", "/api/assistant/session-policy", call.receiveText())
+        }
         get("/api/assistant/sessions/{id}") {
             call.proxyAgent("GET", "/api/assistant/sessions/${encoded(call.parameters["id"].orEmpty())}")
         }

@@ -16,6 +16,9 @@ export const PREFERENCE_KEYS = [
   // 凭据值只在服务端同步偏好里流转，不进入 /api/settings 响应、不进日志、不下发前端；
   // Android 的 SyncPreferences.keys 不登记这两个 key，手机只忽略、不落盘。
   'doxent_config', 'doxent_session',
+  // 内置 Agent 会话的自动归档规则（JSON：{ autoArchiveDays }）：归「设置」分类。
+  // Android 不落盘这条偏好，界面经 /api/assistant/sessions 的 sessionPolicy 字段读中枢口径。
+  'agent_session_policy',
 ] as const;
 
 export function syncCategories(): Record<SyncCategory, boolean> {
