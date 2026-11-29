@@ -2,6 +2,11 @@ import { defineStore } from 'pinia';
 import { api } from '../api';
 import { useAppStore } from './app';
 import {
+  DEFAULT_AUTO_ARCHIVE_DAYS,
+  normalizeAutoArchiveDays,
+  splitSessions,
+} from '../lib/chatSessionArchive';
+import {
   buildSelectionContext,
   composeSelectionText,
   type SelectionExcerpt,
@@ -59,6 +64,8 @@ export interface ChatSession {
   titleSource?: TitleSource;
   /** 该会话当前有正在跑的一轮（服务端按 runs 表实时算） */
   running?: boolean;
+  /** 已归档：从会话主列表收进「已归档」，不删内容；发新消息会自动恢复 */
+  archived?: boolean;
   createdAt: string;
   updatedAt: string;
   /** 多端同步：产生该会话的设备（与本机节点 id 不同即「来自其他端」） */
@@ -158,6 +165,12 @@ export interface ChatSnapshot {
   questions?: ChatQuestion[];
 }
 
+/** 批量归档 / 删除的回执：skipped 说明哪些没动（不存在 / 系统会话 / 正在回复 / 状态没变） */
+export interface ChatSessionBatchResult {
+  affected: string[];
+  skipped: Array<{ id: string; reason: 'missing' | 'system' | 'running' | 'unchanged' }>;
+}
+
 /**
  * 每个运行一条 SSE 连接，放在 store 之外：EventSource 不该进 Vue 响应式代理，
  * 且切换会话时连接要保留（后台会话照常收事件、跑完标未读）。
@@ -212,6 +225,10 @@ export const useChatStore = defineStore('chat', {
     /** 会话列表面板（替换转录区显示） */
     sessionPanelOpen: false,
     sessionQuery: '',
+    /** 自动归档规则（天；0 = 关闭）：服务端偏好，随「设置」分类同步 */
+    autoArchiveDays: DEFAULT_AUTO_ARCHIVE_DAYS,
+    /** 当前服务端是否支持归档（旧中枢不带 sessionPolicy/archived）：不支持时不渲染死控件 */
+    autoArchiveSupported: false,
     /** 后台会话跑完但还没看：会话列表里标「新回复」 */
     unread: {} as Record<string, boolean>,
     /**
@@ -281,10 +298,19 @@ export const useChatStore = defineStore('chat', {
       if (state.sessions.some((session) => session.running)) return true;
       return Object.keys(state.activeRuns).length > 0;
     },
+    /** 未归档的会话（主列表；系统会话仍保留，看板提炼过程可翻） */
+    activeSessions(state): ChatSession[] {
+      return state.sessions.filter((session) => !session.archived);
+    },
+    /** 已归档会话（系统会话不进归档分组） */
+    archivedSessions(state): ChatSession[] {
+      return splitSessions(state.sessions).archived;
+    },
     filteredSessions(state): ChatSession[] {
-      const query = state.sessionQuery.trim().toLowerCase();
-      if (!query) return state.sessions;
-      return state.sessions.filter((session) => session.title.toLowerCase().includes(query));
+      return splitSessions(state.sessions, state.sessionQuery).active;
+    },
+    filteredArchivedSessions(state): ChatSession[] {
+      return splitSessions(state.sessions, state.sessionQuery).archived;
     },
   },
   actions: {
@@ -302,7 +328,10 @@ export const useChatStore = defineStore('chat', {
           await this.createSession();
         } else {
           const exists = this.sessions.some((s) => s.id === this.activeSessionId);
-          await this.selectSession(exists ? this.activeSessionId : this.sessions[0].id);
+          // 上次打开的会话被归档了也继续打开它（发消息即恢复）；没有可用的就按主列表优先
+          await this.selectSession(
+            exists ? this.activeSessionId : (this.activeSessions[0] || this.sessions[0]).id
+          );
         }
         this.initialized = true;
       } finally {
@@ -311,7 +340,15 @@ export const useChatStore = defineStore('chat', {
     },
     async loadSessions() {
       const { data } = await api.get('/api/assistant/sessions');
-      this.sessions = data.sessions;
+      this.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      // 旧服务端没有 sessionPolicy：保留本端已知值，不要每次刷新都退回默认；
+      // 同时不渲染归档规则（换了中枢后要按新中枢的事实重新判定）
+      if (data.sessionPolicy?.autoArchiveDays !== undefined) {
+        this.autoArchiveDays = normalizeAutoArchiveDays(data.sessionPolicy.autoArchiveDays);
+        this.autoArchiveSupported = true;
+      } else {
+        this.autoArchiveSupported = false;
+      }
     },
     /** 把快照/列表里的会话信息并回会话列表（标题自动更名后要立刻反映到列表） */
     mergeSession(session: ChatSession | undefined) {
@@ -356,6 +393,66 @@ export const useChatStore = defineStore('chat', {
       if (data?.session) this.mergeSession(data.session);
       if (this.snapshot?.session.id === id) this.snapshot.session = { ...this.snapshot.session, ...data.session };
     },
+    /** 单个归档 / 恢复：列表行上的按钮与「已归档」分组的恢复都走这里 */
+    async setSessionArchived(id: string, archived: boolean) {
+      const { data } = await api.patch(`/api/assistant/sessions/${encodeURIComponent(id)}`, { archived });
+      if (data?.session) this.mergeSession(data.session);
+      if (this.snapshot?.session.id === id && data?.session) {
+        this.snapshot.session = { ...this.snapshot.session, ...data.session };
+      }
+    },
+    /** 批量归档 / 恢复：服务端逐条沿用单个动作的口径（跳过正在回复的会话） */
+    async bulkArchiveSessions(ids: string[], archived: boolean): Promise<ChatSessionBatchResult> {
+      const empty: ChatSessionBatchResult = { affected: [], skipped: [] };
+      if (!ids.length) return empty;
+      const { data } = await api.post('/api/assistant/sessions/bulk', {
+        action: archived ? 'archive' : 'unarchive',
+        ids,
+      });
+      await this.loadSessions();
+      this.syncActiveArchivedFlag();
+      return {
+        affected: Array.isArray(data?.affected) ? data.affected : [],
+        skipped: Array.isArray(data?.skipped) ? data.skipped : [],
+      };
+    },
+    /** 批量删除：在跑的轮次由服务端停掉，附件按引用计数清理 */
+    async bulkDeleteSessions(ids: string[]): Promise<ChatSessionBatchResult> {
+      const empty: ChatSessionBatchResult = { affected: [], skipped: [] };
+      if (!ids.length) return empty;
+      const { data } = await api.post('/api/assistant/sessions/bulk', { action: 'delete', ids });
+      const removed = new Set(ids);
+      for (const id of removed) closeSessionConnections(id);
+      this.activeRuns = Object.fromEntries(
+        Object.entries(this.activeRuns).filter(([, sessionId]) => !removed.has(sessionId))
+      );
+      this.sessions = this.sessions.filter((session) => !removed.has(session.id));
+      if (removed.has(this.activeSessionId)) {
+        this.snapshot = null;
+        const next = this.activeSessions[0] || this.sessions[0];
+        if (next) await this.selectSession(next.id);
+        else await this.createSession();
+      }
+      return {
+        affected: Array.isArray(data?.affected) ? data.affected : [],
+        skipped: Array.isArray(data?.skipped) ? data.skipped : [],
+      };
+    },
+    /** 保存自动归档规则：服务端立刻按新规则收一次，返回这轮自动归档了哪些会话 */
+    async setAutoArchiveDays(days: number): Promise<string[]> {
+      const { data } = await api.put('/api/assistant/session-policy', { autoArchiveDays: days });
+      this.autoArchiveDays = normalizeAutoArchiveDays(data?.sessionPolicy?.autoArchiveDays ?? days);
+      await this.loadSessions();
+      this.syncActiveArchivedFlag();
+      return Array.isArray(data?.archived) ? data.archived : [];
+    },
+    /** 列表刷新后把当前打开会话的归档标记对齐（头部「已归档」chip 据此显隐） */
+    syncActiveArchivedFlag() {
+      const active = this.sessions.find((session) => session.id === this.activeSessionId);
+      if (this.snapshot?.session && active && this.snapshot.session.archived !== active.archived) {
+        this.snapshot.session = { ...this.snapshot.session, archived: active.archived };
+      }
+    },
     async deleteSession(id: string) {
       if (!id) return;
       await api.delete(`/api/assistant/sessions/${id}`);
@@ -366,7 +463,8 @@ export const useChatStore = defineStore('chat', {
       this.sessions = this.sessions.filter((session) => session.id !== id);
       if (this.activeSessionId !== id) return;
       this.snapshot = null;
-      if (this.sessions.length) await this.selectSession(this.sessions[0].id);
+      const next = this.activeSessions[0] || this.sessions[0];
+      if (next) await this.selectSession(next.id);
       else await this.createSession();
     },
     toggleSessionPanel(open?: boolean) {

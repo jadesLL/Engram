@@ -1,0 +1,226 @@
+import test, { after, before, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Fastify from 'fastify';
+import jwt from '@fastify/jwt';
+
+/**
+ * 内置 Agent 会话归档的 HTTP 面：
+ *  - GET /api/assistant/sessions 顺带执行自动归档，并下发会话的 archived 与当前规则；
+ *  - PATCH /api/assistant/sessions/:id 支持归档 / 恢复（正在回复的会话 409）；
+ *  - POST /api/assistant/sessions/bulk 批量归档 / 恢复 / 删除；
+ *  - PUT /api/assistant/session-policy 保存 0/7/30/90 天规则并立即应用。
+ *
+ * 跑法：`cd server && node --import tsx --test src/routes/assistantSessions.test.ts`
+ */
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-assistant-sessions-'));
+process.env.DATA_DIR = temp;
+
+const DAY = 24 * 60 * 60 * 1000;
+
+let app: ReturnType<typeof Fastify>;
+let db: any;
+let repo: typeof import('../assistant/repository.js');
+let token = '';
+/** 手机（Android 本地服务）只持同步成员令牌：会话交互面要放行 */
+const memberToken = 'lsync_assistant_sessions_fixture';
+
+before(async () => {
+  const dbModule = await import('../lib/db.js');
+  db = dbModule.db;
+  dbModule.migrate();
+  const { createPeer } = await import('../sync/store.js');
+  createPeer('Android 会话归档验收', memberToken);
+  repo = await import('../assistant/repository.js');
+  const { assistantRoutes } = await import('./assistant.js');
+  app = Fastify();
+  await app.register(jwt, { secret: 'assistant-sessions-route-test-secret' });
+  await app.register(assistantRoutes);
+  await app.ready();
+  token = app.jwt.sign({ sub: 'owner' });
+});
+
+after(async () => {
+  await app.close();
+  try { db.close(); } catch { /* already closed */ }
+  fs.rmSync(temp, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  db.prepare(`DELETE FROM assistant_sessions`).run();
+  db.prepare(`DELETE FROM assistant_messages`).run();
+  db.prepare(`DELETE FROM assistant_runs`).run();
+  db.prepare(`DELETE FROM settings WHERE key = 'agent_session_policy'`).run();
+});
+
+const auth = () => ({ authorization: `Bearer ${token}` });
+
+function create(title = '会话'): string {
+  return repo.createSession(title).id;
+}
+
+function age(id: string, days: number): void {
+  db.prepare(`UPDATE assistant_sessions SET updated_at = ? WHERE id = ?`)
+    .run(new Date(Date.now() - days * DAY).toISOString(), id);
+}
+
+test('列表下发 archived 与自动归档规则；成员令牌可读', async () => {
+  const id = create('归档演示');
+  const res = await app.inject({ method: 'GET', url: '/api/assistant/sessions', headers: auth() });
+  assert.equal(res.statusCode, 200);
+  const body = res.json();
+  assert.deepEqual(body.sessionPolicy, { autoArchiveDays: 7 });
+  const row = body.sessions.find((session: any) => session.id === id);
+  assert.equal(row.archived, false, '会话 DTO 缺 archived：前端分不出活跃与已归档');
+
+  const member = await app.inject({
+    method: 'GET',
+    url: '/api/assistant/sessions',
+    headers: { authorization: `Bearer ${memberToken}` },
+  });
+  assert.equal(member.statusCode, 200, '同步成员令牌应能读会话列表（手机窄代理）');
+});
+
+test('拉列表时自动归档超过 7 天没新消息的会话，且不改最后消息时间', async () => {
+  const stale = create('七天前');
+  age(stale, 8);
+  const fresh = create('今天');
+  const before = String(db.prepare(`SELECT updated_at FROM assistant_sessions WHERE id = ?`).get(stale).updated_at);
+
+  const res = await app.inject({ method: 'GET', url: '/api/assistant/sessions', headers: auth() });
+  const rows = res.json().sessions as any[];
+  assert.equal(rows.find((row) => row.id === stale).archived, true);
+  assert.equal(rows.find((row) => row.id === fresh).archived, false);
+  const after = String(db.prepare(`SELECT updated_at FROM assistant_sessions WHERE id = ?`).get(stale).updated_at);
+  assert.equal(after, before, '自动归档改动了 updated_at：会话列表的「最近活动」会失真');
+});
+
+test('PATCH 归档 / 恢复，正在回复的会话拒绝归档', async () => {
+  const id = create('待归档');
+  const archived = await app.inject({
+    method: 'PATCH',
+    url: `/api/assistant/sessions/${id}`,
+    headers: auth(),
+    payload: { archived: true },
+  });
+  assert.equal(archived.statusCode, 200);
+  assert.equal(archived.json().session.archived, true);
+
+  const restored = await app.inject({
+    method: 'PATCH',
+    url: `/api/assistant/sessions/${id}`,
+    headers: auth(),
+    payload: { archived: false },
+  });
+  assert.equal(restored.json().session.archived, false);
+
+  const message = repo.insertMessage({ sessionId: id, role: 'user', content: '跑一轮' });
+  repo.createRun({ sessionId: id, userMessageId: message.id, context: {}, status: 'running' });
+  const conflict = await app.inject({
+    method: 'PATCH',
+    url: `/api/assistant/sessions/${id}`,
+    headers: auth(),
+    payload: { archived: true },
+  });
+  assert.equal(conflict.statusCode, 409);
+  assert.match(conflict.json().error, /正在回复/);
+});
+
+test('批量归档 / 恢复：跳过不存在、系统会话与正在回复的会话', async () => {
+  const a = create('A');
+  const b = create('B');
+  const system = repo.createSession('任务看板', 'task_board').id;
+  const running = create('回复中');
+  const message = repo.insertMessage({ sessionId: running, role: 'user', content: '跑一轮' });
+  repo.createRun({ sessionId: running, userMessageId: message.id, context: {}, status: 'queued' });
+
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/assistant/sessions/bulk',
+    headers: auth(),
+    payload: { action: 'archive', ids: [a, b, a, system, running, 'missing'] },
+  });
+  assert.equal(res.statusCode, 200);
+  const body = res.json();
+  assert.deepEqual(body.affected.sort(), [a, b].sort());
+  const skipped = new Map(body.skipped.map((item: any) => [item.id, item.reason]));
+  assert.equal(skipped.get(system), 'system');
+  assert.equal(skipped.get(running), 'running');
+  assert.equal(skipped.get('missing'), 'missing');
+  assert.equal(repo.getSession(a)?.archived, true);
+  assert.equal(repo.getSession(b)?.archived, true);
+
+  const restore = await app.inject({
+    method: 'POST',
+    url: '/api/assistant/sessions/bulk',
+    headers: auth(),
+    payload: { action: 'unarchive', ids: [a, b] },
+  });
+  assert.deepEqual(restore.json().affected.sort(), [a, b].sort());
+  assert.equal(repo.getSession(a)?.archived, false);
+});
+
+test('批量删除：删掉的会话连同消息与轮次一起消失，不存在的记 skipped', async () => {
+  const a = create('删 A');
+  const b = create('删 B');
+  repo.insertMessage({ sessionId: a, role: 'user', content: 'hello' });
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/assistant/sessions/bulk',
+    headers: auth(),
+    payload: { action: 'delete', ids: [a, 'missing'] },
+  });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json().affected, [a]);
+  assert.deepEqual(res.json().skipped, [{ id: 'missing', reason: 'missing' }]);
+  assert.equal(repo.getSession(a), null);
+  assert.equal(repo.getSession(b)?.title, '删 B');
+  const left = db.prepare(`SELECT COUNT(*) AS n FROM assistant_messages WHERE session_id = ?`).get(a).n;
+  assert.equal(Number(left), 0, '删会话没清掉消息');
+});
+
+test('批量接口参数校验：空列表 / 未知动作 400', async () => {
+  const empty = await app.inject({
+    method: 'POST',
+    url: '/api/assistant/sessions/bulk',
+    headers: auth(),
+    payload: { action: 'archive', ids: [] },
+  });
+  assert.equal(empty.statusCode, 400);
+  const unknown = await app.inject({
+    method: 'POST',
+    url: '/api/assistant/sessions/bulk',
+    headers: auth(),
+    payload: { action: 'rename', ids: [create('x')] },
+  });
+  assert.equal(unknown.statusCode, 400);
+});
+
+test('保存自动归档规则：立即按新规则收一次，非法值 400 且不改已存规则', async () => {
+  const stale = create('三十天前');
+  age(stale, 31);
+  const bad = await app.inject({
+    method: 'PUT',
+    url: '/api/assistant/session-policy',
+    headers: auth(),
+    payload: { autoArchiveDays: 14 },
+  });
+  assert.equal(bad.statusCode, 400);
+
+  const res = await app.inject({
+    method: 'PUT',
+    url: '/api/assistant/session-policy',
+    headers: auth(),
+    payload: { autoArchiveDays: 30 },
+  });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json().sessionPolicy, { autoArchiveDays: 30 });
+  assert.deepEqual(res.json().archived, [stale], '改成 30 天时应当立即收走 31 天前的会话');
+  assert.equal(repo.getSession(stale)?.archived, true);
+
+  const listed = await app.inject({ method: 'GET', url: '/api/assistant/sessions', headers: auth() });
+  assert.deepEqual(listed.json().sessionPolicy, { autoArchiveDays: 30 });
+});

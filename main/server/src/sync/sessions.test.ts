@@ -610,3 +610,25 @@ test('合并快照：名字以推来的那份为准（中枢改名后跟着变�
   assert.equal(row.origin_node_id, 'node-plain');
   assert.equal(row.origin_node_label, '别的设备');
 });
+
+test('归档状态随会话快照同步：同一时间戳的归档也生效，更晚的恢复能覆盖回来', () => {
+  newSession('s-arch');
+  newMessage('m-arch', 's-arch', null, 'user', '一条内容');
+  const snapshot = sessions.collectSessionSnapshot('s-arch')!;
+
+  // 自动归档不改 updated_at（最后消息时间不变），对端要靠同一时间戳的 archived 落地
+  snapshot.session.archived = 1;
+  sessions.mergeSessionSnapshot(snapshot, 'node-peer', '客厅 NAS');
+  let row = db.prepare('SELECT archived, updated_at FROM assistant_sessions WHERE id = ?').get('s-arch');
+  assert.equal(Number(row.archived), 1, '同一时间戳的归档没有同步过来');
+  assert.equal(row.updated_at, ISO);
+
+  // 别端手动恢复会刷新 updated_at：更晚的恢复必须能覆盖归档
+  snapshot.session.archived = 0;
+  snapshot.session.updatedAt = at(9);
+  sessions.mergeSessionSnapshot(snapshot, 'node-peer', '客厅 NAS');
+  row = db.prepare('SELECT archived, updated_at FROM assistant_sessions WHERE id = ?').get('s-arch');
+  assert.equal(Number(row.archived), 0);
+  assert.equal(row.updated_at, at(9));
+});
+

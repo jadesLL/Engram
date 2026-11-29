@@ -31,6 +31,13 @@ import {
 import { clampDreamIntervalDays, parseClock, writeDreamConfig } from '../assistant/dreamConfig.js';
 import { dreamStatus, settleDreamRun, startDreamRun } from '../assistant/dreamCycle.js';
 import * as repo from '../assistant/repository.js';
+import {
+  autoArchiveIdleSessions,
+  getSessionPolicy,
+  isAutoArchiveDays,
+  saveSessionPolicy,
+  setSessionsArchived,
+} from '../assistant/sessionArchive.js';
 import type { InterfaceContext } from '../assistant/prompts.js';
 import { requireAssistantAccess } from '../assistant/access.js';
 import { customerResearchRetryTask, bindCustomerResearchRetry, CustomerResearchError } from '../research/customerResearch.js';
@@ -48,6 +55,20 @@ const DREAM_REASON_TEXT: Record<string, string> = {
   'not-due': '还没到计划时间',
   maintenance: '正在进行数据维护（清库 / 恢复），等它结束再跑',
 };
+
+/**
+ * 删除一个会话（单个与批量共用）：停掉正在跑的轮次、清掉不再被引用的对话附件、
+ * 走同步门面留墓碑并广播（否则对端手里的旧副本会在对账时把它复活）。
+ */
+async function deleteSessionById(id: string): Promise<void> {
+  const active = repo.activeRunForSession(id);
+  if (active) await cancelRun(active.id);
+  // 先记下本会话引用过的对话附件：消息删掉后就再查不到了。
+  // 只删没有被其它会话再引用的文件；仍被引用的保留（用户可能回到旧会话再让 Agent 看）。
+  const attachments = collectSessionChatAttachments(id);
+  recordSessionDelete(id);
+  deleteChatAttachments(attachments);
+}
 
 /**
  * 内置 Agent（聊天抽屉）的 HTTP 面：会话 CRUD + 运行 + SSE 事件流 + 停止/重试/沉淀。
@@ -227,7 +248,12 @@ export async function assistantRoutes(app: FastifyInstance) {
 
   // ---------- 会话 ----------
 
-  app.get('/api/assistant/sessions', async () => ({ sessions: repo.listSessions() }));
+  app.get('/api/assistant/sessions', async () => {
+    // 拉列表时顺带执行自动归档：桌面 / Docker / 手机（窄代理到中枢）都会走到，
+    // 不依赖常驻定时器，也不要求用户先打开设置页。
+    autoArchiveIdleSessions();
+    return { sessions: repo.listSessions(), sessionPolicy: getSessionPolicy() };
+  });
 
   app.post('/api/assistant/sessions', async (req) => {
     const body = (req.body || {}) as { title?: string };
@@ -242,26 +268,74 @@ export async function assistantRoutes(app: FastifyInstance) {
 
   app.patch('/api/assistant/sessions/:id', async (req, reply) => {
     const id = (req.params as any).id;
-    if (!repo.getSession(id)) return reply.code(404).send({ error: '会话不存在' });
-    const body = (req.body || {}) as { title?: string };
+    const session = repo.getSession(id);
+    if (!session) return reply.code(404).send({ error: '会话不存在' });
+    const body = (req.body || {}) as { title?: string; archived?: unknown };
+    // 正在回复（含排队）的会话不让归档：它一收口还会推内容，先停止或等它跑完
+    if (body.archived === true && !session.archived && repo.activeRunForSession(id)) {
+      return reply.code(409).send({ error: '会话正在回复，停止或等它跑完再归档' });
+    }
+    let changed = false;
     if (typeof body.title === 'string') {
       repo.renameSession(id, body.title);
-      // 改名也是会话内容变化：对账只补推「中枢没有的会话」，不通知一次就永远到不了别端
-      recordSessionChange(id);
+      changed = true;
     }
+    if (typeof body.archived === 'boolean' && session.archived !== body.archived) {
+      repo.setSessionArchived(id, body.archived);
+      changed = true;
+    }
+    // 改名/归档都是会话内容变化：对账只补推「中枢没有的会话」，不通知一次就永远到不了别端
+    if (changed) recordSessionChange(id);
     return { ok: true, session: repo.getSession(id) };
   });
 
+  /**
+   * 批量归档 / 恢复 / 删除（会话列表的「管理」模式一次提交）。
+   * 逐条沿用单个动作的口径：归档跳过系统会话与正在回复的会话，删除会停掉在跑的轮次。
+   */
+  app.post('/api/assistant/sessions/bulk', async (req, reply) => {
+    const body = (req.body || {}) as { action?: unknown; ids?: unknown };
+    const action = String(body.action || '');
+    const ids = Array.isArray(body.ids)
+      ? [...new Set(body.ids.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 500)
+      : [];
+    if (!ids.length) return reply.code(400).send({ error: '请选择要操作的会话' });
+    if (action === 'archive' || action === 'unarchive') {
+      const result = setSessionsArchived(ids, action === 'archive');
+      return { ok: true, action, ...result };
+    }
+    if (action === 'delete') {
+      const affected: string[] = [];
+      const skipped: Array<{ id: string; reason: string }> = [];
+      for (const id of ids) {
+        if (!repo.getSession(id)) {
+          skipped.push({ id, reason: 'missing' });
+          continue;
+        }
+        await deleteSessionById(id);
+        affected.push(id);
+      }
+      return { ok: true, action, affected, skipped };
+    }
+    return reply.code(400).send({ error: '不支持的批量操作' });
+  });
+
+  /**
+   * 会话自动归档规则：0 = 关闭，7 / 30 / 90 = 多少天没有新消息就自动归档。
+   * 规则归「设置」分类跨端同步；保存后立刻按新规则收一次，不用等下次刷新列表。
+   */
+  app.put('/api/assistant/session-policy', async (req, reply) => {
+    const body = (req.body || {}) as { autoArchiveDays?: unknown };
+    if (!isAutoArchiveDays(body.autoArchiveDays)) {
+      return reply.code(400).send({ error: '自动归档规则无效' });
+    }
+    const sessionPolicy = saveSessionPolicy(body.autoArchiveDays);
+    const archived = autoArchiveIdleSessions();
+    return { ok: true, sessionPolicy, archived };
+  });
+
   app.delete('/api/assistant/sessions/:id', async (req) => {
-    const id = (req.params as any).id;
-    const active = repo.activeRunForSession(id);
-    if (active) await cancelRun(active.id);
-    // 先记下本会话引用过的对话附件：消息删掉后就再查不到了。
-    // 只删没有被其它会话再引用的文件；仍被引用的保留（用户可能回到旧会话再让 Agent 看）。
-    const attachments = collectSessionChatAttachments(id);
-    // 走同步门面删除：删本地副本 + 记墓碑 + 广播（否则对端手里的旧副本会在对账时把它复活）
-    recordSessionDelete(id);
-    deleteChatAttachments(attachments);
+    await deleteSessionById((req.params as any).id);
     return { ok: true };
   });
 

@@ -20,6 +20,8 @@ export interface SessionDto {
   titleSource: TitleSource;
   /** 该会话当前是否有正在跑的一轮（会话列表据此显示「回复中」） */
   running: boolean;
+  /** 已归档：从会话主列表收进「已归档」，内容不动；发新消息会自动恢复 */
+  archived: boolean;
   dshSessionId: string;
   createdAt: string;
   updatedAt: string;
@@ -139,6 +141,7 @@ function toSession(row: any, running = false): SessionDto {
     title: row.title,
     titleSource: titleSourceOf(row),
     running,
+    archived: Number(row.archived || 0) === 1,
     dshSessionId: row.dsh_session_id || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -336,6 +339,26 @@ export function setSessionTitleIfAuto(id: string, title: string): boolean {
 
 export function touchSession(id: string): void {
   db.prepare(`UPDATE assistant_sessions SET updated_at = ? WHERE id = ?`).run(now(), id);
+}
+
+/**
+ * 手动归档 / 恢复：更新时间跟着动，让「最后一次操作」在跨端合并里胜出。
+ * 自动归档走 sessionArchive.ts 的批处理，**不动 updated_at**（那会让「最近活动」失真，
+ * 也会让长期离线设备手里的旧副本看起来比中枢的新对话还新）。
+ */
+export function setSessionArchived(id: string, archived: boolean): boolean {
+  const result = db
+    .prepare(`UPDATE assistant_sessions SET archived = ?, updated_at = ? WHERE id = ?`)
+    .run(archived ? 1 : 0, now(), id);
+  return result.changes > 0;
+}
+
+/** 发新消息即恢复归档：只翻标记，更新时间交给本轮开始时的 touchSession */
+export function unarchiveSession(id: string): boolean {
+  const result = db
+    .prepare(`UPDATE assistant_sessions SET archived = 0 WHERE id = ? AND COALESCE(archived, 0) <> 0`)
+    .run(id);
+  return result.changes > 0;
 }
 
 export function deleteSession(id: string): void {

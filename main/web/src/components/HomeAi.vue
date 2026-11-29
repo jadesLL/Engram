@@ -257,7 +257,8 @@ function runTool(tool: AiTool) {
 }
 
 const lastSession = computed(() => {
-  const sessions = (chat.sessions || []).filter((session) => !session.systemKey);
+  // 已归档的会话不再当「上次会话」：用户收起来的就是不常看的，继续入口要跟着藏
+  const sessions = (chat.sessions || []).filter((session) => !session.systemKey && !session.archived);
   return [...sessions].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0] || null;
 });
 onMounted(() => {

@@ -13,6 +13,8 @@
         <h1 class="ab-title">Agent</h1>
         <!-- 来源标记：这一页跑在哪儿（手机不跑模型，对话在中枢或随包 dsh 上执行） -->
         <span class="ab-src" :class="'kind-' + sourceKind" :title="sourceTip">{{ sourceLabel }}</span>
+        <!-- 打开的是已归档会话：说明会随新消息自动恢复，和桌面抽屉头部的 chip 同一口径 -->
+        <span v-if="chat.snapshot?.session.archived" class="ab-archived" title="已归档：发送消息会自动恢复">已归档</span>
       </div>
 
       <div class="ab-actions">
@@ -365,6 +367,18 @@ onUnmounted(() => {
 .ab-src.kind-off {
   background: var(--warn-soft);
   color: var(--warning);
+}
+
+.ab-archived {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-faint);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  line-height: var(--lh-ui);
+  white-space: nowrap;
 }
 
 /* 停止：视觉 36px 高，热区靠伪元素补到 48px（顶栏每高一行都吃正文） */
