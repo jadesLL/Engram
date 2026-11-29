@@ -113,6 +113,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   'update:modelValue': [value: T];
   change: [value: T];
+  /** 菜单展开（消费方据此按需加载远程选项，例如聊天里的模型列表） */
+  open: [];
 }>();
 
 const uid = useId();
@@ -147,6 +149,7 @@ function openMenu(): void {
   const selected = props.options.findIndex((option) => option.value === props.modelValue && !option.disabled);
   activeIndex.value = selected >= 0 ? selected : firstEnabled();
   bindGlobalListeners();
+  emit('open');
   void nextTick(() => {
     place();
     requestAnimationFrame(() => {

@@ -5,6 +5,7 @@ import { saveChat } from '../lib/chat.js';
 import { subscribeRun } from '../assistant/events.js';
 import { AgentNotConfiguredError, cancelRun, isRunning, RunConflictError, submitMessage } from '../assistant/runner.js';
 import { agentRuntimeStatus } from '../assistant/dshRuntime.js';
+import { chatModelsPayload } from '../assistant/chatModels.js';
 import { AgentQuestionError, answerAgentQuestion } from '../assistant/questions.js';
 import { PositionRefError } from '../assistant/positions.js';
 import {
@@ -45,6 +46,19 @@ import { recordSessionChange, recordSessionDelete } from '../sync/index.js';
 import { collectSessionChatAttachments, deleteChatAttachments } from '../lib/chatAttachments.js';
 
 const TERMINAL = ['completed', 'failed', 'cancelled', 'interrupted'];
+
+/**
+ * PATCH 里的 `model` 字段：null = 跟随默认；{provider, model} = 本对话指定。
+ * 返回 undefined 表示参数非法（400），不要静默当成「没传」——用户会以为切换成功了。
+ */
+function sessionModelBody(value: unknown): { provider: string; model: string } | null | undefined {
+  if (value === null) return null;
+  if (!value || typeof value !== 'object') return undefined;
+  const provider = typeof (value as any).provider === 'string' ? (value as any).provider.trim() : '';
+  const model = typeof (value as any).model === 'string' ? (value as any).model.trim() : '';
+  if (!provider || !model || provider.length > 120 || model.length > 200) return undefined;
+  return { provider, model };
+}
 
 /** 起不了轮时给用户的一句人话（按原因查表，界面直接显示） */
 const DREAM_REASON_TEXT: Record<string, string> = {
@@ -106,6 +120,13 @@ export async function assistantRoutes(app: FastifyInstance) {
       },
     };
   });
+
+  /**
+   * 本对话可选的模型：官方目录 + 自定义提供商，外加当前有效默认模型。
+   * 刻意不经过控制台进程（不 ensureConsole）：聊天抽屉打开模型菜单不该顺带拉起一个 dsh web；
+   * 配置真源是 profile patch 与 dsh 的 dump-config（有效默认），两者都不依赖控制台在跑。
+   */
+  app.get('/api/assistant/models', async () => chatModelsPayload());
 
   // ---------- 内置 Agent 控制台（DSH 原生插件页 / 设置页） ----------
 
@@ -270,7 +291,7 @@ export async function assistantRoutes(app: FastifyInstance) {
     const id = (req.params as any).id;
     const session = repo.getSession(id);
     if (!session) return reply.code(404).send({ error: '会话不存在' });
-    const body = (req.body || {}) as { title?: string; archived?: unknown };
+    const body = (req.body || {}) as { title?: string; archived?: unknown; model?: unknown };
     // 正在回复（含排队）的会话不让归档：它一收口还会推内容，先停止或等它跑完
     if (body.archived === true && !session.archived && repo.activeRunForSession(id)) {
       return reply.code(409).send({ error: '会话正在回复，停止或等它跑完再归档' });
@@ -283,6 +304,14 @@ export async function assistantRoutes(app: FastifyInstance) {
     if (typeof body.archived === 'boolean' && session.archived !== body.archived) {
       repo.setSessionArchived(id, body.archived);
       changed = true;
+    }
+    // 对话模型：null = 跟随默认；{provider, model} = 本对话指定。只落本机，不触发会话同步。
+    if (Object.prototype.hasOwnProperty.call(body, 'model')) {
+      const route = sessionModelBody(body.model);
+      if (route === undefined) {
+        return reply.code(400).send({ error: '模型参数无效：provider 与 model 都要是非空字符串' });
+      }
+      repo.setSessionModelRoute(id, route);
     }
     // 改名/归档都是会话内容变化：对账只补推「中枢没有的会话」，不通知一次就永远到不了别端
     if (changed) recordSessionChange(id);

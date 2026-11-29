@@ -588,6 +588,8 @@ class EngramLocalServer private constructor(private val context: Context) {
 
         // Docker 内置 Agent：Android 只代理交互面，模型配置、dsh 进程和长任务仍留在中枢。
         get("/api/assistant/status") { call.proxyAgent("GET", "/api/assistant/status") }
+        // 本对话模型下拉：读中枢的模型目录与默认模型；切换写回 PATCH 会话（同一份中枢数据）
+        get("/api/assistant/models") { call.proxyAgent("GET", "/api/assistant/models") }
         get("/api/assistant/sessions") { call.proxyAgent("GET", "/api/assistant/sessions") }
         post("/api/assistant/sessions") { call.proxyAgent("POST", "/api/assistant/sessions", call.receiveText()) }
         // 会话归档：批量归档/恢复/删除与自动归档规则（手机菜单里的「已归档」「管理」都走这两条）

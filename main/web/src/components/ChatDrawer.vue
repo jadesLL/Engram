@@ -846,6 +846,24 @@
           >
             <Icon name="inbox" :size="14" />
           </button>
+          <!-- 本对话模型：切换只影响这个会话，下一轮生效；默认模型仍由控制台统一配置 -->
+          <span
+            v-if="modelPickerVisible"
+            class="composer-model"
+            v-tooltip="'本对话使用的模型：切换后下一轮生效；「跟随默认」用内置 Agent 控制台里的默认模型'"
+          >
+            <AppSelect
+              :model-value="sessionModelValue"
+              :options="sessionModelOptions"
+              variant="mini"
+              aria-label="本对话模型"
+              placeholder="默认模型"
+              :disabled="savingSessionModel"
+              empty-text="读不到模型列表"
+              @open="loadChatModels()"
+              @change="onSessionModelChange"
+            />
+          </span>
           <input
             ref="fileInput"
             class="composer-file-input"
@@ -892,6 +910,14 @@ import LiveDuration from './ui/LiveDuration.vue';
 import InboxFilePicker from './InboxFilePicker.vue';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
+import {
+  chatModelRouteLabel,
+  chatModelSelectOptions,
+  modelChoiceValue,
+  normalizeChatModelsPayload,
+  parseModelChoiceValue,
+  type ChatModelsPayload,
+} from '../lib/chatModel';
 import {
   AUTO_ARCHIVE_DAY_OPTIONS,
   autoArchiveLabel,
@@ -1088,6 +1114,59 @@ const fileInput = ref<HTMLInputElement | null>(null);
 const canSend = computed(
   () => Boolean((draft.value.trim() || attachments.value.length) && !conversionActive.value)
 );
+
+/* ===== 本对话模型：只影响当前会话，切换后下一轮生效；不参与多端同步 ===== */
+const chatModels = ref<ChatModelsPayload | null>(null);
+const chatModelsLoading = ref(false);
+const savingSessionModel = ref(false);
+let chatModelsLoadedAt = 0;
+
+const sessionModel = computed(() => chat.snapshot?.session.model ?? null);
+const sessionModelValue = computed(() => modelChoiceValue(sessionModel.value));
+const sessionModelOptions = computed(() => chatModelSelectOptions(chatModels.value, sessionModel.value));
+const modelPickerVisible = computed(
+  () => Boolean(chat.snapshot) && capabilities.value.features.agentConsole
+);
+
+/**
+ * 模型目录按需加载：展开下拉时才拉（60 秒内复用），不打开菜单就不会发任何请求。
+ * 走 /api/assistant/models（profile patch + dump-config），不会顺带拉起控制台进程。
+ */
+async function loadChatModels(force = false): Promise<void> {
+  if (chatModelsLoading.value) return;
+  if (!force && chatModels.value && Date.now() - chatModelsLoadedAt < 60_000) return;
+  chatModelsLoading.value = true;
+  try {
+    const { data } = await api.get('/api/assistant/models');
+    chatModels.value = normalizeChatModelsPayload(data);
+    chatModelsLoadedAt = Date.now();
+  } catch {
+    // 旧服务端 / 临时失败：保留已有目录；首次失败时下拉只剩「跟随默认」，不影响发消息
+  } finally {
+    chatModelsLoading.value = false;
+  }
+}
+
+async function onSessionModelChange(value: string): Promise<void> {
+  const id = chat.snapshot?.session.id;
+  if (!id || savingSessionModel.value) return;
+  const next = parseModelChoiceValue(value);
+  const current = sessionModel.value;
+  if ((next?.provider || '') === (current?.provider || '') && (next?.model || '') === (current?.model || '')) return;
+  savingSessionModel.value = true;
+  try {
+    await chat.setSessionModel(id, next);
+    notify.success(
+      next
+        ? `已切换到 ${chatModelRouteLabel(chatModels.value, next)}，下一轮生效`
+        : '已恢复跟随默认模型，下一轮生效'
+    );
+  } catch (error) {
+    notify.error(errorMessage(error, '切换模型失败'));
+  } finally {
+    savingSessionModel.value = false;
+  }
+}
 
 /**
  * 逐条消息的渲染记忆：每个流式增量都会重渲整条转录，而 lib/markdown 的全局缓存是
@@ -4770,6 +4849,19 @@ onUnmounted(() => {
   align-items: center;
   gap: 2px;
   margin-right: auto;
+}
+
+/* 本对话模型：与工具按钮同排，左侧发丝线隔开；窄窗口只压缩标签，不换行 */
+.composer-model {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
+
+.composer-model :deep(.app-select-trigger) {
+  max-width: 168px;
 }
 
 .composer-file-input {

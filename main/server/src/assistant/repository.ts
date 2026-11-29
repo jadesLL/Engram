@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { db, now } from '../lib/db.js';
 import { resolveOriginLabel, stampSessionOrigin } from '../sync/deviceLabel.js';
 import { addUsage, type UsageDto, type UsageStep } from './usage.js';
+import type { AgentModelRoute } from './agentModelRoute.js';
 
 /**
  * 内置 Agent 的持久层：复用库里既有的 assistant_* 表（v1.1 聊天功能的表结构，
@@ -31,6 +32,8 @@ export interface SessionDto {
   originNodeLabel: string;
   /** 系统会话标记（当前只有 task_board）：看板自己的会话，不参与会话同步 */
   systemKey: string;
+  /** 本对话指定的模型（只在本机生效、不参与会话同步）；null = 跟随控制台默认模型 */
+  model: AgentModelRoute | null;
 }
 
 export interface MessageDto {
@@ -135,6 +138,20 @@ function titleSourceOf(row: any): TitleSource {
   return value === 'auto' || value === 'user' ? value : 'default';
 }
 
+/** 会话行里存的模型覆盖（JSON {provider, model}）；空/坏值一律 null（跟随默认模型） */
+function parseSessionModel(raw: unknown): AgentModelRoute | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const provider = typeof parsed.provider === 'string' ? parsed.provider.trim() : '';
+    const model = typeof parsed.model === 'string' ? parsed.model.trim() : '';
+    return provider && model ? { provider, model } : null;
+  } catch {
+    return null;
+  }
+}
+
 function toSession(row: any, running = false): SessionDto {
   return {
     id: row.id,
@@ -150,6 +167,7 @@ function toSession(row: any, running = false): SessionDto {
     // 容器 ID），成员在中枢改名也不会回头改历史行——界面要显示的始终是用户认得的那个名字
     originNodeLabel: resolveOriginLabel(row.origin_node_id || '', row.origin_node_label || ''),
     systemKey: row.system_key || '',
+    model: parseSessionModel(row.model_route),
   };
 }
 
@@ -319,6 +337,24 @@ export function markSessionSystem(id: string, systemKey: string): void {
 export function renameSession(id: string, title: string): void {
   db.prepare(`UPDATE assistant_sessions SET title = ?, title_source = 'user', updated_at = ? WHERE id = ?`)
     .run(title.trim() || '新对话', now(), id);
+}
+
+/**
+ * 本对话指定的模型（null = 跟随控制台默认模型）。
+ * 不写 updated_at：换模型只是运行配置，不该把会话顶到列表最前、也不该触发会话同步。
+ */
+export function setSessionModelRoute(id: string, model: AgentModelRoute | null): boolean {
+  const value = model ? JSON.stringify({ provider: model.provider, model: model.model }) : '';
+  const result = db.prepare(`UPDATE assistant_sessions SET model_route = ? WHERE id = ?`).run(value, id);
+  return result.changes > 0;
+}
+
+/** 读本对话指定的模型；行不存在或没有覆盖时返回 null */
+export function getSessionModelRoute(id: string): AgentModelRoute | null {
+  const row = db.prepare(`SELECT model_route FROM assistant_sessions WHERE id = ?`).get(id) as
+    | { model_route?: string | null }
+    | undefined;
+  return parseSessionModel(row?.model_route);
 }
 
 /**

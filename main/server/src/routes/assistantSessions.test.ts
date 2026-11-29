@@ -224,3 +224,44 @@ test('保存自动归档规则：立即按新规则收一次，非法值 400 且
   const listed = await app.inject({ method: 'GET', url: '/api/assistant/sessions', headers: auth() });
   assert.deepEqual(listed.json().sessionPolicy, { autoArchiveDays: 30 });
 });
+
+test('PATCH 本对话模型：设置 / 清除 / 非法值 400；成员令牌可切换（手机窄代理），且不改 updated_at', async () => {
+  const id = create('换模型');
+  const before = String(db.prepare(`SELECT updated_at FROM assistant_sessions WHERE id = ?`).get(id).updated_at);
+  const route = { provider: 'dashscope', model: 'qwen3.8-omni-flash' };
+
+  // 手机经同步成员令牌代理进来：会话交互面本来就放行，模型切换也得能用
+  const saved = await app.inject({
+    method: 'PATCH',
+    url: `/api/assistant/sessions/${id}`,
+    headers: { authorization: `Bearer ${memberToken}` },
+    payload: { model: route },
+  });
+  assert.equal(saved.statusCode, 200);
+  assert.deepEqual(saved.json().session.model, route);
+
+  const after = String(db.prepare(`SELECT updated_at FROM assistant_sessions WHERE id = ?`).get(id).updated_at);
+  assert.equal(after, before, '换模型只是运行配置，不该顶动会话的「最近活动」');
+
+  const listed = await app.inject({ method: 'GET', url: '/api/assistant/sessions', headers: auth() });
+  assert.deepEqual(listed.json().sessions.find((session: any) => session.id === id)?.model, route);
+
+  const bad = await app.inject({
+    method: 'PATCH',
+    url: `/api/assistant/sessions/${id}`,
+    headers: auth(),
+    payload: { model: { provider: '', model: 'qwen' } },
+  });
+  assert.equal(bad.statusCode, 400);
+  assert.deepEqual(repo.getSession(id)?.model, route, '非法输入不能把已选模型清掉');
+
+  const cleared = await app.inject({
+    method: 'PATCH',
+    url: `/api/assistant/sessions/${id}`,
+    headers: auth(),
+    payload: { model: null },
+  });
+  assert.equal(cleared.statusCode, 200);
+  assert.equal(cleared.json().session.model, null);
+  assert.equal(repo.getSession(id)?.model, null);
+});
