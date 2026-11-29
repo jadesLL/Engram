@@ -1,14 +1,17 @@
 # 内置 Agent 模型配置多端同步（agent-model-sync）
 
-> 状态：本轮实现（2026-11-08）。目标版本 v1.6.x。分支 `feat/agent-model-sync`。
+> 状态：本轮实现（2026-11-08）；2026-11-29 调整同步范围。目标版本 v1.6.x。分支 `feat/agent-model-sync`。
 > 背景：用户报「视频理解模型的 API Key 多端同步没有生效」。现状：视频理解复用 dsh 控制台的模型配置
 > （`$DSH_HOME/profiles/web/cordis.patch.yml` + `$DSH_HOME/.credentials.yaml`），而「模型 Key 与 Agent 配置」
 > 按设计不进同步（`docs/USER-GUIDE.md` 原「同步范围之外」一节）。用户已确认：**要把内置 Agent 控制台的
-> 模型配置（提供商 / 官方配置 / 默认模型 / 相关 API Key）纳入多端同步**，视频理解随之在每端可用。
+> 模型配置（提供商 / 官方配置 / 相关 API Key）纳入多端同步**，视频理解随之在每端可用。
+>
+> **2026-11-29 范围调整**：**默认模型与对话模型不参与多端同步**。提供商目录、官方目录与 Key 仍同步；
+> 每个端自己选默认模型（控制台），对话里切换的模型只写本机会话行（`assistant_sessions.model_route`）。
 
 ## 目标
 
-1. 任一端在「内置 Agent 控制台 → 模型」保存的配置（提供商、官方 DeepSeek 配置、默认模型、相关 API Key）
+1. 任一端在「内置 Agent 控制台 → 模型」保存的配置（提供商、官方 DeepSeek 配置、相关 API Key）
    随「多端同步」的**设置**分类下发到同步群组内其他设备（成员 ⇄ 中枢双向）。
 2. 收到配置的一端把它写进本机 dsh 的模型配置，**聊天 Agent 与视频理解都直接用上**；
    对端没有本机 Key 时视频理解也能用（不依赖 dsh 写入成功，见「视频侧回退」）。
@@ -19,6 +22,8 @@
 ## 非目标
 
 - 不同步插件 / Agent 预设 / 权限模式 / Session Log 等其它 dsh 设置（仍各端自配）。
+- **不同步默认模型**（`agent-default-model`）：每个端按自己的控制台选择跑，避免手机/桌面互相顶掉。
+- **不同步对话模型**：会话级 `model_route` 只在本机生效（会话同步投影不含该列）。
 - 不同步 dsh 的其它凭据（如 `client-connection/browser-session`）：**只同步模型提供商引用到的 Key**。
 - Android 手机不持有模型 Key：手机不跑 dsh，视频提炼与聊天都在中枢执行（手机只经窄代理读状态、改中枢配置）。
   Kotlin 侧**不加**这些 preference key（未知 key 按现有逻辑跳过，属预期；在 ANDROID.md 写清楚）。
@@ -47,7 +52,7 @@ interface SyncedAgentModelConfig {
     apiKeyEnv?: string;           // 缺省 = <ID>_API_KEY
     models: Array<{ id: string; name?: string; contextWindow?: number; input?: string[] }>;
   }>;
-  /** 默认模型（agent-default-model） */
+  /** 默认模型：历史字段，**不参与同步**（解析时一律清空、写回时不碰 agent-default-model） */
   default: { provider: string; model: string; reasoningEffort?: string };
   /** 只含上面 provider/official 引用到的 Key（ref → 明文），绝不出接口、不进日志 */
   keys: Record<string, string>;
@@ -68,6 +73,7 @@ interface SyncedAgentModelConfig {
   （每个 provider 读 displayName / api / baseURL / apiKeyEnv / models[{id,name,contextWindow,input}]）。
 - 官方：顶层 `llm-deepseek` 的 config（apiKeyEnv / baseURL / maxTokens / models）。
 - 默认模型：顶层 `agent-default-model` 的 config（provider/model/reasoningEffort）。
+  **只用于本机功能（视频成文 / 语音 / 聊天运行时），镜像前会清空，不进同步载荷。**
 - Key：`.credentials.yaml` 的 `refs`，**只取** `official.apiKeyEnv` 与各 provider 的 apiKeyEnv（缺省推导
   `<ID>_API_KEY`）。取不到本地 ref 时可回退同名环境变量（与 `resolveVideoModel` 同口径）。
 - 纯读文件、不启动 dsh；读不到就当空（不抛）。JSON 解析失败按空配置。
@@ -76,10 +82,10 @@ interface SyncedAgentModelConfig {
 
 **直接改 dsh 的两个文件**（不在同步回调里起 dsh 进程，避免 origin / 权限耦合）：
 
-1. `profiles/web/cordis.patch.yml`：只处理三个顶层条目
+1. `profiles/web/cordis.patch.yml`：只处理两个顶层条目
    - `llm-pi-ai`：`config.providers` 与远端合并（同 id 远端胜；本机独有保留）；
    - `llm-deepseek`：远端有值才覆盖对应字段（baseURL / maxTokens / models / apiKeyEnv）；
-   - `agent-default-model`：远端有值才覆盖 provider/model/reasoningEffort。
+   - **不写 `agent-default-model`**：默认模型是各端本地选择，同步载荷里的 `default` 一律忽略。
    其余顶层条目、注释、缩进逐字保留（复用 `findTopLevelEntry` + 行列替换；写入前备份
    `cordis.patch.yml.engram-bak`，同一次写覆盖旧备份）。
 2. `.credentials.yaml`：只重写顶层 `refs:` 段（保留 `version`/`records` 等其它段），
@@ -92,8 +98,8 @@ interface SyncedAgentModelConfig {
 
 ## 合并与回声抑制
 
-- 合并 = **并集**：本机 ∪ 远端；同 provider id / 同 key ref 远端胜；official/default 远端有值才覆盖；
-  `keys` 并集。删除不传播。
+- 合并 = **并集**：本机 ∪ 远端；同 provider id / 同 key ref 远端胜；official 远端有值才覆盖；
+  `keys` 并集；`default` 恒为空（不同步）。删除不传播。
 - 回声抑制：维护设置 `agent_model_sync_digest` = 最近一次「已知内容」的 sha256（稳定序列化）。
   - 镜像前：读本机配置 → 若 digest 与存储值相同 → 不写偏好、不入队。
   - 应用远端后：把合并结果写回设置 `agent_model_config`（value = 合并后 JSON），把
@@ -144,9 +150,11 @@ interface SyncedAgentModelConfig {
 
 ## 测试清单
 
-- `lib/agentModelConfig.test.ts`：读 patch/凭据（含 flow map 与块状 refs）；合并并集/远端胜；写 patch 保留其它条目与注释；
+- `lib/agentModelConfig.test.ts`：读 patch/凭据（含 flow map 与块状 refs）；合并并集/远端胜；默认模型不同步
+  （解析丢弃、写回不新增/不改 `agent-default-model`）；写 patch 保留其它条目与注释；
   写 refs 保留 records；digest 稳定；坏输入不抛。
-- `sync/agentModelSync.test.ts`：镜像写偏好 + 入队 + digest 抑制重复；应用远端写文件并写回偏好；本机独有内容只回推一次；
+- `sync/agentModelSync.test.ts`：镜像写偏好 + 入队 + digest 抑制重复（载荷 default 恒为空）；
+  应用远端写文件并写回偏好（本机默认模型不被远端旧载荷覆盖）；本机独有内容只回推一次；
   写入失败记 pending。
 - `lib/preferences.test.ts` / `sync/categories.test.ts`：新增 key 在 `settings` 分类下允许；关闭分类不允许；`video_config` 同。
 - `lib/videoConfig.test.ts`：本机无 Key + 同步配置有 Key → `configured` 且 `keySource='synced'`；本机有 Key → `local`。

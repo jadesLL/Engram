@@ -26,6 +26,10 @@ import {
  * 缩进与 `records` 等段落逐字保留；写前各留一份 `*.engram-bak`。不做整份 YAML 重排——
  * dsh 的 patch 允许用户手写 `!!js` 等标签，引入 YAML 依赖或全量序列化都可能把用户配置改坏。
  *
+ * 同步范围：只同步提供商目录、官方目录与凭据；**默认模型不同步**（各端自己选，见
+ * withoutDefaultModel），**对话模型也不同步**（存会话行 `assistant_sessions.model_route`，
+ * 只在本机生效）。`readAgentModelConfig` 仍会读出本机默认模型，供视频成文 / 语音等本机功能使用。
+ *
  * 所有解析都容忍坏输入：文件不存在 / JSON 不是对象 / 行结构不认识 → 当空配置返回，绝不抛。
  */
 
@@ -477,12 +481,9 @@ export function normalizeAgentModelConfig(input: unknown): SyncedAgentModelConfi
     }
   }
   const official = isPlainObject(input.official) ? normalizeOfficial(input.official) : {};
-  const defaultRaw = isPlainObject(input.default) ? input.default : {};
-  const defaultModel: SyncedDefaultModel = {
-    provider: trimmedText(defaultRaw.provider),
-    model: trimmedText(defaultRaw.model),
-    ...(trimmedText(defaultRaw.reasoningEffort) ? { reasoningEffort: trimmedText(defaultRaw.reasoningEffort) } : {}),
-  };
+  // 默认模型不参与多端同步（每个端自己选，见 withoutDefaultModel）：老载荷里的 default
+  // 也要丢弃，否则新端一收到旧端的偏好就会把本机默认模型顶掉。
+  const defaultModel: SyncedDefaultModel = { provider: '', model: '' };
   const keys: Record<string, string> = {};
   if (isPlainObject(input.keys)) {
     for (const [ref, value] of Object.entries(input.keys)) {
@@ -524,7 +525,10 @@ function mergeProvider(local: SyncedProviderConfig, remote: SyncedProviderConfig
 
 /**
  * 合并口径 = 并集：本机独有保留；同 provider id / 同 key ref 远端胜；
- * official / default 只在远端有值时才覆盖；删除不传播（删掉的提供商会由对端带回来）。
+ * official 只在远端有值时才覆盖；删除不传播（删掉的提供商会由对端带回来）。
+ *
+ * 默认模型不参与同步：结果里的 `default` 恒为空，写回时也不会碰 `agent-default-model`。
+ * 对话模型（会话行 `model_route`）是另一条本地数据，根本不进同步载荷。
  */
 export function mergeAgentModelConfig(
   local: SyncedAgentModelConfig,
@@ -540,20 +544,22 @@ export function mergeAgentModelConfig(
   if (remote.official.baseURL !== undefined) official.baseURL = remote.official.baseURL;
   if (remote.official.maxTokens !== undefined) official.maxTokens = remote.official.maxTokens;
   if (remote.official.models !== undefined) official.models = remote.official.models.map((model) => ({ ...model }));
-  const defaultModel: SyncedDefaultModel = remote.default.provider && remote.default.model
-    ? {
-        provider: remote.default.provider,
-        model: remote.default.model,
-        ...(remote.default.reasoningEffort ? { reasoningEffort: remote.default.reasoningEffort } : {}),
-      }
-    : { ...local.default };
   return {
     version: 1,
     official,
     providers,
-    default: defaultModel,
+    default: { provider: '', model: '' },
     keys: { ...local.keys, ...remote.keys },
   };
+}
+
+/**
+ * 同步载荷只保留会跨端共享的部分：提供商目录 / 官方目录 / 凭据。
+ * 默认模型留在各端自己选（控制台），不跟着偏好走。
+ */
+export function withoutDefaultModel(config: SyncedAgentModelConfig): SyncedAgentModelConfig {
+  if (!config.default.provider && !config.default.model && !config.default.reasoningEffort) return config;
+  return { ...config, default: { provider: '', model: '' } };
 }
 
 /** 稳定序列化（对象 key 排序）：digest 与偏好值都用它，避免 key 顺序造成「假变化」 */
@@ -837,24 +843,16 @@ function editOfficialEntry(lines: string[], official: SyncedOfficialConfig): str
   return out;
 }
 
-/** 把同步结构里的 default 合并进 agent-default-model（远端有值才覆盖） */
-function editDefaultEntry(lines: string[], defaultModel: SyncedDefaultModel): string[] {
-  if (!defaultModel.provider || !defaultModel.model) return lines;
-  let out = ensureEntryWithConfig(lines, 'agent-default-model');
-  out = setEntryScalar(out, 'agent-default-model', 'provider', yamlScalar(defaultModel.provider));
-  out = setEntryScalar(out, 'agent-default-model', 'model', yamlScalar(defaultModel.model));
-  if (defaultModel.reasoningEffort) {
-    out = setEntryScalar(out, 'agent-default-model', 'reasoningEffort', yamlScalar(defaultModel.reasoningEffort));
-  }
-  return out;
-}
-
-/** 同步结构 → 新的 patch 文本（只改三个模型条目，其余逐字保留） */
+/**
+ * 同步结构 → 新的 patch 文本（只改目录条目，其余逐字保留）。
+ *
+ * 刻意不写 `agent-default-model`：默认模型属于各端本地选择，同步一直线上可能同时有桌面、
+ * Docker、手机三种偏好，谁都不该替别人决定「下一轮用哪个模型」。
+ */
 export function applyAgentModelConfigToPatch(text: string, config: SyncedAgentModelConfig): string {
   let lines = splitLines(text);
   if (Object.keys(config.providers).length) lines = editProvidersEntry(lines, config.providers);
   if (Object.keys(config.official).length) lines = editOfficialEntry(lines, config.official);
-  lines = editDefaultEntry(lines, config.default);
   // 只去掉我们编辑过程中可能留下的尾部空行，保留用户原有的结尾注释
   while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
   if (!lines.length) return '';

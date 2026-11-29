@@ -14,6 +14,7 @@ import {
   parseAgentModelConfig,
   readAgentModelConfig,
   stableStringify,
+  withoutDefaultModel,
   writeAgentModelConfig,
   type SyncedAgentModelConfig,
 } from './agentModelConfig.js';
@@ -24,7 +25,8 @@ import {
  * 锁住四件事：
  *  1) 只读解析能认出 dsh 设置页写入的 llm-pi-ai / llm-deepseek / agent-default-model +
  *     .credentials.yaml 的 refs（flow 与块状两种写法），并且只取被引用到的 Key；
- *  2) 合并是并集：本机独有保留、同 id 同 ref 远端胜、official/default 远端有值才覆盖；
+ *  2) 合并是并集：本机独有保留、同 id 同 ref 远端胜、official 远端有值才覆盖；
+ *     默认模型不参与同步（各端自己选），对话模型存会话行、根本不进载荷；
  *  3) 写回是文本级保守编辑：其它顶层条目、注释、records 段逐字保留，写前留 .engram-bak；
  *  4) digest 稳定（对象 key 顺序不影响），坏输入不抛。
  */
@@ -222,7 +224,7 @@ test('readAgentModelConfig：凭据文件缺 ref 时回退同名环境变量（�
   }
 });
 
-test('mergeAgentModelConfig：并集合并——本机独有保留、同 id / 同 ref 远端胜、official/default 远端胜', () => {
+test('mergeAgentModelConfig：并集合并——本机独有保留、同 id / 同 ref 远端胜、official 远端胜、默认模型不同步', () => {
   seedHome();
   const local = readAgentModelConfig(home);
   const remote = remoteConfig();
@@ -240,27 +242,41 @@ test('mergeAgentModelConfig：并集合并——本机独有保留、同 id / �
   assert.equal(merged.official.baseURL, '');
   assert.equal(merged.official.maxTokens, 16384);
   assert.deepEqual(merged.official.models?.map((model) => model.id), ['deepseek-reasoner']);
-  // default 远端胜
-  assert.deepEqual(merged.default, {
-    provider: 'dashscope',
-    model: 'qwen3.8-omni-flash',
-    reasoningEffort: 'high',
-  });
+  // 默认模型不参与同步：远端旧载荷里的 default 也不采纳
+  assert.deepEqual(merged.default, { provider: '', model: '' });
   // keys 并集：同 ref 远端胜，本机独有 Key 保留
   assert.equal(merged.keys.DASHSCOPE_API_KEY, 'sk-dashscope-remote');
   assert.equal(merged.keys.DEEPSEEK_API_KEY, 'sk-deepseek-local');
   assert.equal(merged.keys.COMMANDCODE_API_KEY, 'sk-commandcode');
 });
 
-test('mergeAgentModelConfig：远端没有的字段不覆盖本机（official 为空、default 为空时保留本机）', () => {
+test('mergeAgentModelConfig：远端没有的字段不覆盖本机（official 为空保留本机；默认模型恒为空）', () => {
   seedHome();
   const local = readAgentModelConfig(home);
   const emptyRemote = normalizeAgentModelConfig({ version: 1, providers: {}, official: {}, default: {}, keys: {} });
   assert.ok(emptyRemote);
   const merged = mergeAgentModelConfig(local, emptyRemote as SyncedAgentModelConfig);
   assert.equal(merged.official.maxTokens, 8192);
-  assert.deepEqual(merged.default, { provider: 'deepseek-official', model: 'deepseek-chat' });
+  assert.deepEqual(merged.default, { provider: '', model: '' });
   assert.equal(merged.providers['local-only'].displayName, '本机独有提供商');
+});
+
+test('默认模型不进同步载荷：readAgentModelConfig 仍读本机默认，withoutDefaultModel 清空后才用于比较/上传', () => {
+  seedHome();
+  const local = readAgentModelConfig(home);
+  assert.deepEqual(local.default, { provider: 'deepseek-official', model: 'deepseek-chat' });
+  assert.deepEqual(withoutDefaultModel(local).default, { provider: '', model: '' });
+  assert.equal(withoutDefaultModel(local).official.maxTokens, 8192, '只清默认模型，目录与凭据保留');
+
+  // 旧载荷带 default：解析时直接丢弃，避免新端被旧端的默认模型顶掉
+  const legacy = normalizeAgentModelConfig({
+    version: 1,
+    providers: {},
+    official: {},
+    default: { provider: 'dashscope', model: 'qwen3.8-omni-flash' },
+    keys: {},
+  });
+  assert.deepEqual(legacy?.default, { provider: '', model: '' });
 });
 
 test('digest / stableStringify：对象 key 顺序不影响指纹，内容变化会变指纹', () => {
@@ -278,7 +294,7 @@ test('digest / stableStringify：对象 key 顺序不影响指纹，内容变化
   assert.notEqual(agentModelConfigDigest(local), agentModelConfigDigest(changed));
 });
 
-test('applyAgentModelConfigToPatch：只动三类条目，其它条目 / 注释保留；写回的配置能再次解析', () => {
+test('applyAgentModelConfigToPatch：只动目录条目，其它条目 / 注释保留；默认模型条目原样不动', () => {
   seedHome();
   const local = readAgentModelConfig(home);
   const merged = mergeAgentModelConfig(local, remoteConfig());
@@ -293,14 +309,17 @@ test('applyAgentModelConfigToPatch：只动三类条目，其它条目 / 注释�
   // 远端内容写入
   assert.ok(next.includes('commandcode:'));
   assert.ok(next.includes('https://dashscope.example/v1'));
-  assert.ok(next.includes('provider: dashscope'));
-  assert.ok(next.includes('reasoningEffort: high'));
+  // 本机的默认模型条目不被远端载荷改写（默认模型不同步）
+  assert.ok(next.includes('- id: agent-default-model'));
+  assert.ok(next.includes('provider: deepseek-official'));
+  assert.ok(next.includes('model: deepseek-chat'));
+  assert.ok(!next.includes('reasoningEffort: high'), '远端旧载荷的 reasoningEffort 不该被写进默认模型');
   // 写回文本能再次被解析成同样的合并结果
   fs.writeFileSync(patchPath(), next, 'utf8');
   const reparsed = readAgentModelConfig(home);
   assert.deepEqual(Object.keys(reparsed.providers).sort(), ['commandcode', 'dashscope', 'local-only']);
   assert.equal(reparsed.providers.dashscope.baseURL, 'https://dashscope.example/v1');
-  assert.equal(reparsed.default.provider, 'dashscope');
+  assert.deepEqual(reparsed.default, { provider: 'deepseek-official', model: 'deepseek-chat' });
   assert.equal(reparsed.official.maxTokens, 16384);
   // baseURL: '' 表示官方地址：写回时清掉本机自定义地址
   assert.equal(reparsed.official.baseURL, undefined);
@@ -324,7 +343,7 @@ test('applyAgentModelConfigToPatch：补写缺失条目（llm-pi-ai 与 llm-deep
   const next = applyAgentModelConfigToPatch(patch, config);
   assert.ok(next.includes('- id: llm-pi-ai'));
   assert.ok(next.includes('- id: llm-deepseek'));
-  assert.ok(next.includes('- id: agent-default-model'));
+  assert.ok(!next.includes('- id: agent-default-model'), '同步不应新建默认模型条目');
   assert.ok(next.includes('# 只有注释与别的条目'), '新建条目时保留原文件注释');
   assert.ok(!next.includes('cloud'), '不应引入无关内容');
 
@@ -336,7 +355,7 @@ test('applyAgentModelConfigToPatch：补写缺失条目（llm-pi-ai 与 llm-deep
     assert.equal(config2.providers.dashscope.displayName, '远端 DashScope');
     assert.deepEqual(config2.providers.dashscope.models[0].input, ['text', 'video']);
     assert.equal(config2.official.apiKeyEnv, 'DEEPSEEK_API_KEY');
-    assert.equal(config2.default.model, 'qwen3.8-omni-flash');
+    assert.deepEqual(config2.default, { provider: '', model: '' });
   } finally {
     fs.rmSync(tempHome, { recursive: true, force: true });
   }

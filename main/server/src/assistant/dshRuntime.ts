@@ -37,6 +37,8 @@ import { mapNotification, type AgentEvent } from './mapping.js';
  * 一律当纯文本（图片/截图进不了上下文，控制台里勾的「图片」也不生效）。所以这里用
  * agentModelRoute.ts 按控制台同一口径读出有效默认模型（dump-config：bundle 默认值或用户在
  * 控制台保存的 `agent-default-model`），显式交给 SDK；读不到才回退 SDK 默认路由。
+ * 会话行里存了本对话指定的模型（`model_route`）时优先用它——切换模型就是换这个本地值，
+ * 下一轮 acquireRuntime 指纹变化，旧进程回收重开（新会话 id + Engram 历史衔接）。
  *
  * 事件面：`onNotification` 按会话日志顺序推 `session.event`（turn/step/assistant.message/
  * tool.call/tool.result）；粒度是"按步提交"，没有逐字增量。映射逻辑在 mapping.ts。
@@ -57,6 +59,8 @@ export interface AgentTurnOptions {
   task: string;
   /** 事件回调（流式） */
   onEvent: (event: AgentEvent) => void;
+  /** 本对话指定的模型；null/缺省 = 跟随控制台默认模型。只对本机这个会话生效，不参与同步 */
+  model?: AgentModelRoute | null;
 }
 
 export interface AgentTurn {
@@ -130,7 +134,7 @@ process.once('SIGTERM', closeAllRuntimes);
 process.once('SIGINT', closeAllRuntimes);
 
 /** 取（或新建）本会话的运行时：新建时连 dsh 会话 id 一起铸 */
-function acquireRuntime(key: string): RuntimeEntry {
+function acquireRuntime(key: string, model: AgentModelRoute | null = null): RuntimeEntry {
   // 桌面端：dsh 必须用真实 Node 拉起来（Electron 36 的运行时不被 dsh 原生模块支持，见 agentNode.ts）
   const node = ensureAgentNodeRuntime();
   if (!node.ok) throw new AgentRuntimeUnavailableError(node.error);
@@ -139,11 +143,14 @@ function acquireRuntime(key: string): RuntimeEntry {
   const dshBin = config.dshPath || bundledDshExecutable();
   if (!dshBin) throw new AgentRuntimeUnavailableError('未找到随包 dsh 运行时（@deepseek-ai/dsh 依赖缺失）');
   const routeOptions = { node: node.path, dshBin, home, version: bundledDshVersion() };
+  // 本对话指定了模型就用它（会话行里的本地值）；否则按控制台有效默认模型。
+  // 两者都进 runtimeConfigKey：换模型 = 旧进程按旧模型跑，必须回收重开。
+  const route = model ?? resolveAgentModelRoute(routeOptions);
   const existing = runtimes.get(key);
   if (existing) {
     // 控制台保存默认模型会重写 profile patch → 指纹（含路由）变化 → 回收旧进程重开；
     // 复用期间这次 resolve 命中缓存，不会每次对话都起 dump 子进程。
-    const configKey = runtimeConfigKey(config, home, node.path, dshBin, resolveAgentModelRoute(routeOptions));
+    const configKey = runtimeConfigKey(config, home, node.path, dshBin, route);
     if (existing.configKey === configKey) {
       if (existing.idleTimer) clearTimeout(existing.idleTimer);
       return existing;
@@ -168,10 +175,12 @@ function acquireRuntime(key: string): RuntimeEntry {
   } catch (error) {
     console.warn('[agent] engram CLI 初始化失败（本轮 Agent 将无法访问知识库）', error);
   }
-  // 有效默认模型（控制台口径）：显式交给 SDK，否则它会兜底成目录外的 deepseek-v4-flash（纯文本）
-  const route = resolveAgentModelRoute(routeOptions);
+  // 路由口径：本对话指定优先，否则控制台有效默认模型（见上面 route）。
+  // 读不到时显式不传，SDK 会兜底成目录外的 deepseek-v4-flash（纯文本，图片进不了上下文）。
   if (route) {
-    console.info(`[agent] 聊天运行时模型路由：${route.provider} / ${route.model}（控制台默认模型）`);
+    console.info(
+      `[agent] 聊天运行时模型路由：${route.provider} / ${route.model}（${model ? '对话指定' : '控制台默认模型'}）`
+    );
   } else {
     console.warn('[agent] 读不到控制台默认模型，聊天运行时回退 dsh SDK 默认路由（目录外模型没有图片能力）');
   }
@@ -204,7 +213,8 @@ function acquireRuntime(key: string): RuntimeEntry {
     initializeTimeoutMs: INITIALIZE_TIMEOUT_MS, // SDK 默认 10s 扛不住升级后的冷启动
     // 显式给 dsh 入口：安装包里是 app.asar.unpacked 的真实路径（真实 Node 读不了 asar）
     dshBin,
-    // 控制台的默认模型（见 agentModelRoute.ts）；读不到时不传，SDK 用自带兜底路由
+    // 控制台的默认模型或本对话指定的模型（见 agentModelRoute.ts / 会话 model_route）；
+    // 读不到时不传，SDK 用自带兜底路由
     ...(route ? { provider: route.provider, model: route.model } : {}),
   });
 
@@ -227,7 +237,7 @@ function armIdleTimer(key: string, entry: RuntimeEntry): void {
 export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
   let entry: RuntimeEntry;
   try {
-    entry = acquireRuntime(options.key);
+    entry = acquireRuntime(options.key, options.model ?? null);
   } catch (error) {
     // 起不了运行时是「环境问题」（例如桌面端缺真实 Node），不该冒到 HTTP 层变 500：
     // 直接把原因交给聊天界面显示一句人话（与运行中失败同一路径）。
