@@ -394,12 +394,12 @@ import { isTouchPointer, useTouchPointer } from '../lib/pointer';
 import { syncStatusView } from '../lib/syncStatus';
 import { syncChannelView } from '../lib/syncChannel';
 import { windowSizeClassFor } from '../lib/windowSizeClass';
+import { openAgentChat } from '../lib/agentOpen';
 import { registerBackHandler } from '../lib/androidBack';
 import {
   CONTENT_RAIL_INSET,
   CONTENT_SIDEBAR_INSET,
   MIN_CONTENT_WITH_DOCK,
-  chatDrawerModeForContext,
   dockContentRoom,
   preferredDrawerWidth,
 } from '../lib/chatDrawer';
@@ -808,16 +808,10 @@ function go(path: string) {
  * expanded（平板/桌面）按当前页面选形态（2026-11-29 用户口径）：
  *  - 文档 / 文章页 → 右侧侧边栏，正文仍是主角；
  *  - 首页、设置等页面 → 满窗，一点 rail ✨ 就是整屏对话。
+ * 具体分支在 lib/agentOpen 里，与 AI 首页提问、命令面板共用同一入口。
  */
 function openAgent() {
-  if (sizeClass.value === 'expanded') {
-    app.setChatDrawerMode(
-      chatDrawerModeForContext({ pageId: route.params.id, filePath: route.query.file })
-    );
-    app.toggleChat(true);
-    return;
-  }
-  go('/agent');
+  openAgentChat(router, app, { pageId: route.params.id, filePath: route.query.file });
 }
 
 const navItems = computed(() => [
