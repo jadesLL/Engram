@@ -695,6 +695,18 @@ function writeRemotePage(relPath: string, raw: string): void {
   }
 }
 
+/** 原子写远端文件（收集箱 .md 等非页面路径：不做页面规范化、不建 pages 行） */
+function writeRemoteFile(relPath: string, raw: string): void {
+  const abs = safeJoin(relPath);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  const temp = `${abs}.${Date.now()}.sync.tmp`;
+  fs.writeFileSync(temp, raw);
+  fs.renameSync(temp, abs);
+  // 自己写的：文件系统监听据此跳过回声
+  noteAppWrite(abs);
+  emit('file-changed', { path: relPath });
+}
+
 /** 应用远端页面内容：内容相同只推进版本号（回声抑制），不同则落盘 */
 function applyRemotePage(relPath: string, raw: string, revision: number): void {
   if (!syncAllowed('page', relPath)) return;
@@ -703,7 +715,12 @@ function applyRemotePage(relPath: string, raw: string, revision: number): void {
     setPageSyncRevision(relPath, revision);
     return;
   }
-  writeRemotePage(relPath, raw);
+  // 收集箱里的 .md（占位稿 / 转换产物）不是页面：旧版中枢会把它们当页面广播，
+  // 这里按文件落地——不补 id/创建日期、不重排 YAML、不建 pages 行。
+  // 走页面规范化会改写出不同的 frontmatter，下次对账又被推回中枢，最终生成「原名-时间戳」冲突副本，
+  // 收集箱里多出一份产物，已入库条目就会被判回未入库。
+  if (isInboxPath(relPath)) writeRemoteFile(relPath, raw);
+  else writeRemotePage(relPath, raw);
   setPageSyncRevision(relPath, revision);
 }
 

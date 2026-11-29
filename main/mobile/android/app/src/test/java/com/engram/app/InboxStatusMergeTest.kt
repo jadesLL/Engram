@@ -35,6 +35,17 @@ class InboxStatusMergeTest {
     }
 
     @Test
+    fun adoptedOnDiskIsNeverDowngradedByHubConverted() {
+        // 本机磁盘上入库副本还在，中枢（旧版按最新产物同名判定）误报「已转换」：保留已入库
+        val local = listOf(status(original, InboxItemStatus.ADOPTED, derived, adopted))
+        val hub = listOf(status(original, InboxItemStatus.CONVERTED, derived, updatedAt = 2_000L))
+        val merged = InboxStatusMerge.merge(local, emptyList(), hub)[original]!!
+        assertEquals(InboxItemStatus.ADOPTED, merged.status)
+        assertEquals(adopted, merged.adoptedPath)
+        assertEquals(derived, merged.derivedPath)
+    }
+
+    @Test
     fun offlineUsesLastKnownCacheInsteadOfPending() {
         // 中枢请求失败（hub = null）：用上次成功响应落盘的缓存，不能倒回待整理
         val local = listOf(status(original, InboxItemStatus.PENDING))

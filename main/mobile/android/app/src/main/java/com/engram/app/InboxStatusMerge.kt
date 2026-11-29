@@ -10,8 +10,8 @@ package com.engram.app
  *
  * 这里的规则：
  *  1. 中枢成功响应（最新）> 本地缓存（updatedAt 新者）> 本地磁盘推导；
- *  2. 任何情况下「磁盘上转换产物 / 入库副本确实存在」都不得显示 pending——
- *     这是用户看得见的事实，比任何远端状态都可信；
+ *  2. 任何情况下「磁盘上转换产物 / 入库副本确实存在」都不得显示 pending，
+ *     也不得把本机已入库降回已转换——这是用户看得见的事实，比任何远端状态都可信；
  *  3. 中枢没返回的路径保留缓存/本地结果（中枢可能只是暂时没这份原件）。
  *
  * 纯逻辑的原因：合并规则要能被 JVM 单测覆盖，不依赖 SQLite / 网络 / JSON。
@@ -80,6 +80,19 @@ internal object InboxStatusMerge {
      */
     private fun preferHub(hub: InboxItemStatus, local: InboxItemStatus, base: InboxItemStatus): InboxItemStatus {
         if (hub.status != InboxItemStatus.PENDING) {
+            // 中枢说「已转换」但本机磁盘上入库副本确实在：以磁盘事实为准，不把已入库降回未入库。
+            // 旧版中枢按「最新产物同名副本」判定，重新转换换标题或同步带回冲突副本时会误报未入库；
+            // 这类误报不能反过来盖掉本机看得见的入库副本。
+            if (hub.status == InboxItemStatus.CONVERTED &&
+                local.status == InboxItemStatus.ADOPTED &&
+                local.adoptedPath != null
+            ) {
+                return hub.copy(
+                    status = InboxItemStatus.ADOPTED,
+                    derivedPath = hub.derivedPath ?: local.derivedPath,
+                    adoptedPath = local.adoptedPath,
+                )
+            }
             // 中枢已入库/已转换但没带路径（旧中枢字段缺失）时，用本地已知路径补全展示
             val derivedPath = hub.derivedPath ?: local.derivedPath ?: base.derivedPath
             val adoptedPath = hub.adoptedPath

@@ -481,6 +481,37 @@ export function applyPush(push: PushPayload, actorId: string): PushApplyResult {
     const target = String(push.target || '');
     const raw = String(push.content ?? '');
     const base = Number(push.base_revision || 0);
+    // 收集箱里的 .md（占位稿 / 转换产物）不是页面，只能走文件通道。
+    // 旧版本成员或中枢可能把它们当页面推上来：页面冲突裁决会在原目录生成「原名-时间戳」副本，
+    // 收集箱里于是多出一份产物，「按最新产物判定」的入库状态就被顶回未入库
+    // （用户报障：入库后又显示未入库，像是被同步回来了）。
+    // 这里把误发的页面推送降级为文件推送：按 mtime 最新者胜覆盖，不建页面行、不生成冲突副本。
+    if (classifyBrainEntry(target) === 'file') {
+      const theirsMs = Number(push.mtime || 0);
+      const currentRaw = readPageRaw(target);
+      if (currentRaw === null || !theirsMs || theirsMs >= mtimeMsOf(target)) {
+        writeRawFile(target, Buffer.from(raw, 'utf8'));
+        const result = commit('file', target, actorId);
+        emit('file-changed', { path: target });
+        return {
+          ok: true,
+          seq: Number(result.seq),
+          revision: Number(result.revision),
+          content: raw,
+          merge: 'direct',
+          op: summarizeFileChange(target, 0, Buffer.byteLength(raw, 'utf8')),
+        };
+      }
+      // 中枢这份更新：回中枢内容让成员写回，不生成副本
+      return {
+        ok: true,
+        seq: 0,
+        revision: getPageSyncRevision(target),
+        content: currentRaw,
+        merge: 'stale',
+        op: summarizeFileChange(target, 0, sizeBefore(target)),
+      };
+    }
     if (push.evidence) applyEvidenceSnapshot(push.evidence);
     const cur = getPageSyncRevision(target);
     // 页面在中枢已被删除：迟到的旧稿（mtime 早于删除时刻）不能把它复活。

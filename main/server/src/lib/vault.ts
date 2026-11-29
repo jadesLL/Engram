@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
 import { BRAIN_DIR, normalizeDir, isPageDir } from '../config.js';
-import { isInboxPath, isNestedVaultPath, VAULT_DIR_NAME } from './brainPaths.js';
+import { INBOX_DIR, isInboxPath, isNestedVaultPath, VAULT_DIR_NAME } from './brainPaths.js';
 import { RAW_SECTION_NAMES } from './rawSections.js';
 import { db, getSetting, newId, now, setSetting } from './db.js';
 import { ftsSegment } from './fts.js';
@@ -590,6 +590,28 @@ export function purgeNestedVaultRows(): { pages: number; files: number } {
 }
 
 /**
+ * 隐藏历史遗留的「收集箱页面」行。
+ *
+ * 收集箱里的 .md（视频链接占位稿、转换产物）从来不是页面；旧版本在同步落地时曾把它们
+ * 当页面规范化，补 id/创建日期并建 pages 行，随后又被当成页面推送，在中枢按页面冲突裁决
+ * 生成「原名-时间戳」副本——收集箱里多出一份转换产物，已入库条目就会被判回未入库。
+ * 新代码不再建行、也不再按页面推送（vaultWatch / 同步落地均已拦截）；这里把旧行标删。
+ * 只在本端标删：不删磁盘文件、不发同步删除，副本与资产保持原样。
+ */
+export function purgeInboxPageRows(): number {
+  const rows = db
+    .prepare(`SELECT id, path FROM pages WHERE deleted = 0 AND (path = ? OR path LIKE ?)`)
+    .all(INBOX_DIR, `${INBOX_DIR}/%`) as { id: string; path: string }[];
+  const dropFts = db.prepare(`DELETE FROM pages_fts WHERE page_id = ?`);
+  for (const row of rows) {
+    markPageDeleted(row.path);
+    // 页面行标删后 FTS 行也要清：检索是按 pages_fts 命中的，留着就会搜到一份收集箱产物
+    dropFts.run(row.id);
+  }
+  return rows.length;
+}
+
+/**
  * 启动扫描第一阶段（listen 前调用，必须幂等可重复执行）：
  * 页面 walk → 逐个 stat 比对持久化指纹，未变更的页面跳过重解析与 FTS 重写；
  * 变更/新增/软删/索引缺失的页面走 syncPageFile 全量收口；最后对账缺失文件标删。
@@ -642,12 +664,17 @@ export async function scanVaultPages(): Promise<ScanVaultPagesResult> {
   walk(BRAIN_DIR);
   // 先隐藏历史嵌套行，再对账缺文件：否则对账会拿嵌套路径去 safeJoin（已拒绝）而抛错
   const purged = purgeNestedVaultRows();
+  // 收集箱里的 .md 不是页面：旧版本遗留的 pages 行一并隐藏，避免继续被当作页面推送
+  const purgedInbox = purgeInboxPageRows();
   reconcileMissingPages();
   if (purged.pages || purged.files) {
     console.warn(
       `[vault] 已隐藏历史嵌套副本记录：页面 ${purged.pages} 条、文件 ${purged.files} 条`
       + '（磁盘副本仍在，可按上方路径清理）'
     );
+  }
+  if (purgedInbox) {
+    console.warn(`[vault] 已隐藏历史收集箱页面记录：${purgedInbox} 条（收集箱 .md 不作为页面收录）`);
   }
   return result;
 }

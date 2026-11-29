@@ -188,6 +188,38 @@ test('中枢 applyPush 在 cur === 0 但磁盘已有不同正文时走冲突裁�
   assert.match(fs.readFileSync(abs, 'utf8'), /成员离线新建的同名内容/);
 });
 
+test('中枢把误发的收集箱页面推送降级为文件推送，不生成页面冲突副本', () => {
+  const target = '收集箱/转换结果/2026.11.29_方案.md';
+  fs.mkdirSync(vault.safeJoin('收集箱/转换结果'), { recursive: true });
+  fs.writeFileSync(vault.safeJoin(target), '---\n来源: 收集箱/方案.md\n---\n\n中枢版本\n', 'utf8');
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(vault.safeJoin(target), old, old);
+  clearEvents();
+
+  const res = hub.applyPush({
+    node_id: 'member-old',
+    kind: 'page',
+    target,
+    content: '---\n来源: 收集箱/方案.md\n---\n\n成员版本\n',
+    mtime: Date.now() + 10_000,
+  }, 'member-old');
+
+  assert.equal(res.merge, 'direct');
+  assert.equal(res.copyPath, undefined, '文件通道不应生成页面冲突副本');
+  assert.deepEqual(
+    fs.readdirSync(vault.safeJoin('收集箱/转换结果')),
+    ['2026.11.29_方案.md'],
+    '收集箱产物目录里不能多出「原名-时间戳」副本'
+  );
+  assert.match(fs.readFileSync(vault.safeJoin(target), 'utf8'), /成员版本/);
+  assert.equal(
+    dbModule.db.prepare('SELECT id FROM pages WHERE path = ?').get(target),
+    undefined,
+    '收集箱 .md 不能被登记成页面'
+  );
+  assert.ok(snapshotEvents().some((e) => e.event === 'file-changed' && e.data?.path === target));
+});
+
 test('vaultWatch 对应用自身 moveToTrash 不产生回声，带外删除正常对账', async () => {
   const relSelf = 'Wiki/概念/应用内删除.md';
   vault.writePage(relSelf, '# 应用内删除\n\n正文', { title: '应用内删除' }, 'sync');
