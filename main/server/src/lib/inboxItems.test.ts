@@ -40,11 +40,16 @@ function plant(name: string, content = '原件正文'): string {
   return rel;
 }
 
-function insertJob(rel: string, status: string, error: string | null = null): number {
+function insertJob(
+  rel: string,
+  status: string,
+  error: string | null = null,
+  updatedAt = new Date().toISOString()
+): number {
   const result = db.prepare(
     `INSERT INTO jobs(kind,payload,status,error,created_at,stage,progress,detail,updated_at)
      VALUES('inbox_convert',? ,?,?,?, '语义转换', 60, '', ?)`
-  ).run(JSON.stringify({ path: rel }), status, error, new Date().toISOString(), new Date().toISOString());
+  ).run(JSON.stringify({ path: rel }), status, error, updatedAt, updatedAt);
   return Number(result.lastInsertRowid);
 }
 
@@ -57,7 +62,8 @@ beforeEach(() => {
 
 test('失败任务之后 Agent 通道补写了产物：列表显示已转换，不再显示失败', () => {
   const rel = plant('业绩表.xlsx');
-  const jobId = insertJob(rel, 'failed', '模型没有返回内容');
+  // 任务时间明确早于产物写入：容器 overlayfs 的 mtime 粒度较粗，不钉住会偶发「失败晚于产物」
+  const jobId = insertJob(rel, 'failed', '模型没有返回内容', new Date(Date.now() - 60_000).toISOString());
   writeInboxMarkdown(rel, '# 业绩表\n\n数据', undefined, { title: '业绩表' });
 
   const item = listInboxItems().items.find((entry) => entry.path === rel);
@@ -185,4 +191,57 @@ test('删掉序号靠前的副本、留下后面的：仍然算已入库', () =>
   const item = listInboxItems().items.find((entry) => entry.path === rel);
   assert.equal(item?.status, 'adopted');
   assert.equal(item?.adoptedPath, second.pagePath);
+});
+
+test('同步带回一份未入库的重复产物：已入库状态不回退，最新产物仍可取用', () => {
+  const rel = plant('视频.md', '视频链接占位稿');
+  const written = writeInboxMarkdown(rel, '# 电感式编码器\n\n正文', undefined, { title: '电感式编码器原理' });
+  const adopted = adoptInboxItem(rel);
+  // 旧版中枢按页面冲突裁决生成的副本（原名-时间戳，来源相同、内容近似）：mtime 更新，按「最新产物」会胜出
+  const stem = path.posix.basename(written.derivedPath).replace(/\.md$/i, '');
+  const conflictRel = `收集箱/转换结果/${stem}-20261129T113101.md`;
+  fs.writeFileSync(
+    path.join(BRAIN_DIR, ...conflictRel.split('/')),
+    `---\n标题: 电感式编码器原理\n类型: note\n来源: ${rel}\n转换日期: 2026-11-29T11:31:01.601Z\n---\n\n正文\n`,
+    'utf8'
+  );
+  const future = new Date(Date.now() + 60_000);
+  fs.utimesSync(path.join(BRAIN_DIR, ...conflictRel.split('/')), future, future);
+
+  const item = listInboxItems().items.find((entry) => entry.path === rel);
+  assert.equal(item?.status, 'adopted', '已入库不能被一份未入库的重复产物顶回未入库');
+  assert.equal(item?.adoptedPath, adopted.pagePath);
+  assert.equal(item?.derivedPath, conflictRel, '产物预览仍跟随最新一份');
+});
+
+test('重新转换换了标题、旧产物被替换：按副本来源仍认已入库', () => {
+  const rel = plant('方案.txt', '方案正文');
+  const first = writeInboxMarkdown(rel, '# 方案\n\n第一版', undefined, { title: '第一版方案' });
+  const adopted = adoptInboxItem(rel);
+  // 第二次转换语义标题变了：writeInboxMarkdown 会把旧产物删掉，新产物没有同名副本
+  const second = writeInboxMarkdown(rel, '# 方案\n\n第二版', undefined, { title: '第二版方案' });
+  assert.notEqual(second.derivedPath, first.derivedPath);
+  assert.equal(fs.existsSync(path.join(BRAIN_DIR, ...first.derivedPath.split('/'))), false);
+
+  const item = listInboxItems().items.find((entry) => entry.path === rel);
+  assert.equal(item?.status, 'adopted', '副本 frontmatter 的来源仍指向这份原件');
+  assert.equal(item?.adoptedPath, adopted.pagePath);
+  assert.equal(item?.derivedPath, second.derivedPath, '预览跟随新产物');
+});
+
+test('历史遗留的收集箱页面行只标删：磁盘产物与入库副本都不动', async () => {
+  const rel = plant('遗留.md', '原件');
+  const productRel = '收集箱/转换结果/遗留产物.md';
+  fs.writeFileSync(path.join(BRAIN_DIR, ...productRel.split('/')), '---\n来源: 收集箱/遗留.md\n---\n\n正文\n', 'utf8');
+  db.prepare(
+    `INSERT INTO pages(id, path, title, type, tags, summary, created_at, updated_at, deleted, word_count)
+     VALUES('legacy-inbox-page', ?, '遗留产物', 'note', '[]', '', ?, ?, 0, 0)`
+  ).run(productRel, new Date().toISOString(), new Date().toISOString());
+
+  const { purgeInboxPageRows } = await import('./vault.js');
+  assert.equal(purgeInboxPageRows(), 1);
+  const row = db.prepare(`SELECT deleted FROM pages WHERE path = ?`).get(productRel) as { deleted: number };
+  assert.equal(row.deleted, 1);
+  assert.ok(fs.existsSync(path.join(BRAIN_DIR, ...productRel.split('/'))), '磁盘上的产物不能动');
+  assert.ok(fs.existsSync(path.join(BRAIN_DIR, ...rel.split('/'))), '原文不能动');
 });

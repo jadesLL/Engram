@@ -35,6 +35,9 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
     private val appContext = context.applicationContext
     /** sync_log 当前行数（-1 = 还没数过）；只为「攒满上限再删一次」服务，不要求绝对精确 */
     private var logRows = -1
+    /** 入库副本来源索引缓存：目录签名（mtime:文件数）+ 来源→副本（见 adoptedSourceIndex） */
+    private var adoptedSourceCacheKey: String? = null
+    private var adoptedSourceCacheValue: Map<String, File> = emptyMap()
 
     init {
         root.mkdirs()
@@ -818,12 +821,13 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
      *  - 转换产物：`收集箱/转换结果/` 下 frontmatter「来源」== 原件路径的 md；同一原件多份产物
      *    取 mtime 最新（mtime 相同按文件名取大，保证多端稳定）；
      *  - 已入库：`原始资料/文档/` 下与产物同名（「 (N)」后缀归一）且 frontmatter「来源」== 原件的副本，
-     *    同名多份按文件名排序取第一份（与 server 的稳定口径一致）；产物不在但入库副本还在时也认已入库；
+     *    同名多份按文件名排序取第一份（与 server 的稳定口径一致）；产物不在、或产物重新转换换了标题时，
+     *    再按副本的「来源」反查兜底——只要这份原件在知识库里已有副本就算已入库；
      *  - 状态：有入库副本 → adopted；只有产物 → converted；都没有 → pending。
      *    converting / failed 只有中枢任务队列知道，由中枢状态合并（InboxStatusMerge）补上。
      *
-     * 开销：只 readdir `收集箱/转换结果` 与 `原始资料/文档` 两层，frontmatter 只对撞名候选/产物读，
-     * 不扫整棵 原始资料（与 server 同策略）。
+     * 开销：只 readdir `收集箱/转换结果` 与 `原始资料/文档` 两层；来源索引按目录签名缓存，
+     * 目录没有新增/删除/改名时不重复读正文，也不扫整棵 原始资料（与 server 同策略）。
      */
     fun inboxStatuses(): List<InboxItemStatus> = synchronized(lock) { inboxStatusesInternal().values.toList() }
 
@@ -838,38 +842,24 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
                 derivedBySource[source] = candidate
             }
         }
+        val docFiles = File(brain, "原始资料/文档").listFiles()
+            ?.filter { it.isFile && !it.name.startsWith('.') && isMarkdownName(it) }
+            ?: emptyList()
         val adoptedByStem = HashMap<String, MutableList<File>>()
-        File(brain, "原始资料/文档").listFiles()?.forEach { candidate ->
-            if (!candidate.isFile || candidate.name.startsWith('.') || !isMarkdownName(candidate)) return@forEach
+        for (candidate in docFiles) {
             adoptedByStem.getOrPut(inboxStemKey(candidate.nameWithoutExtension)) { mutableListOf() } += candidate
         }
-        // 产物缺失但入库副本还在（用户本地删过产物 / 产物没同步下来）时的兜底索引：
-        // 只在这种情况下才读整个 文档 目录的 frontmatter，正常路径零额外 IO。
-        var adoptedBySourceLazy: Map<String, File>? = null
-        fun adoptedBySource(source: String): File? {
-            var index = adoptedBySourceLazy
-            if (index == null) {
-                val built = HashMap<String, File>()
-                for (files in adoptedByStem.values) {
-                    for (candidate in files.sortedBy { it.name }) {
-                        val candidateSource = frontmatterSource(candidate) ?: continue
-                        built.putIfAbsent(candidateSource, candidate)
-                    }
-                }
-                index = built
-                adoptedBySourceLazy = built
-            }
-            return index[source]
-        }
+        val adoptedBySource: Map<String, File> by lazy { adoptedSourceIndex(docFiles) }
         val out = LinkedHashMap<String, InboxItemStatus>()
         InboxFiles.originals(brain).forEach { original ->
             val rel = relative(original)
             val product = derivedBySource[rel]
             val derivedPath = product?.let { "收集箱/转换结果/" + it.name }
-            val adoptedCopy = when {
-                product != null -> adoptedCopyFor(adoptedByStem, inboxStemKey(product.nameWithoutExtension), rel)
-                else -> adoptedBySource(rel)
-            }
+            // 先按产物同名找副本；产物被重新转换替换（换了标题）或本地已删时，按副本来源兜底。
+            // 只认「最新产物同名副本」会让已入库在重新转换/重启后倒回未入库（用户报障）。
+            val adoptedCopy = product
+                ?.let { adoptedCopyFor(adoptedByStem, inboxStemKey(it.nameWithoutExtension), rel) }
+                ?: adoptedBySource[rel]
             val adoptedPath = adoptedCopy?.let { relative(it) }
             val status = when {
                 adoptedPath != null -> InboxItemStatus.ADOPTED
@@ -890,6 +880,29 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
 
     private fun adoptedCopyFor(copies: Map<String, MutableList<File>>, stem: String, source: String): File? =
         copies[stem]?.sortedBy { it.name }?.firstOrNull { frontmatterSource(it) == source }
+
+    /**
+     * 入库副本的来源索引：frontmatter「来源」→ 副本文件（同来源多份按文件名取第一份）。
+     *
+     * 为什么需要：重新转换会换语义标题并替换旧产物，只按「产物同名」找副本会把已入库
+     * 判回未转换；视频重新提炼还会按链接清掉上一代产物。副本 frontmatter 始终带着原件来源，
+     * 按来源反查才是稳定口径（与 server adoptedPathForSource 一致）。
+     * 按 原始资料/文档 目录签名（mtime + 文件数）缓存：目录没有增删改名时不重复读正文。
+     */
+    private fun adoptedSourceIndex(files: List<File>): Map<String, File> {
+        val dir = File(brain, "原始资料/文档")
+        val key = "${dir.lastModified()}:${files.size}"
+        if (adoptedSourceCacheKey == key) return adoptedSourceCacheValue
+        val built = HashMap<String, File>()
+        for (candidate in files.sortedBy { it.name }) {
+            val source = frontmatterSource(candidate) ?: continue
+            if (!source.startsWith("收集箱/")) continue
+            built.putIfAbsent(source, candidate)
+        }
+        adoptedSourceCacheKey = key
+        adoptedSourceCacheValue = built
+        return built
+    }
 
     private fun isMarkdownName(file: File): Boolean =
         file.extension.equals("md", true) || file.extension.equals("markdown", true)

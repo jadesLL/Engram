@@ -3,7 +3,7 @@ import path from 'node:path';
 import { db } from './db.js';
 import { safeJoin } from './vault.js';
 import { INBOX_DIR, isInboxDerivedPath } from './brainPaths.js';
-import { inboxProductsBySource, derivedPathForSource } from './inboxDerived.js';
+import { inboxProductsBySource, derivedPathForSource, adoptedPathForSource } from './inboxDerived.js';
 import { isVideoLinkPlaceholder } from '../pipeline/inboxConvert.js';
 import { parseVideoLinkMarkdown } from './videoLink.js';
 import { capabilityHint, convertCapability, type ConvertCapability } from '../pipeline/inboxConvert.js';
@@ -17,7 +17,9 @@ import { capabilityHint, convertCapability, type ConvertCapability } from '../pi
  * 只有正在跑的任务才显示 converting；没有产物时失败任务才显示 failed。
  *
  * 三个用户可见状态：待整理（pending）/ 已转换（converted）/ 已入库（adopted）。
- * 已入库 = 产物已经复制进 原始资料/文档/（判定见 lib/inboxDerived），界面默认不展示。
+ * 已入库 = 产物已经复制进 原始资料/文档/（判定见 lib/inboxDerived），界面默认不展示；
+ * 判定按**原件**算：任一产物有副本、或副本按 frontmatter 来源能对上这份原件，就算已入库——
+ * 重新转换换标题、同步带回冲突副本都不会把已入库顶回已转换。
  * 已转换 / 已入库条目重新转换失败时状态不变（旧产物仍可用），只有失败晚于当前产物时
  * 才通过 `error` 带出原因，界面据此显示「上次重新转换失败」。
  */
@@ -152,9 +154,16 @@ export function listInboxItems(): InboxListing {
       const abs = safeJoin(rel);
       const stat = fs.statSync(abs);
       const name = path.posix.basename(rel);
-      const product = products.get(rel)?.[0] || null;
+      const productList = products.get(rel) || [];
+      const product = productList[0] || null;
       const derivedPath = product?.path || null;
-      const adoptedPath = product?.adoptedPath || null;
+      // 已入库按原件判定：只要这份原件的任一产物在知识库里已有副本就算已入库。
+      // 只认最新产物会把状态顶回「已转换」——重新转换换标题、或者同步带回一份冲突副本时，
+      // 新产物自己没有副本，用户就会看到「入库后又回到未入库」。副本按来源兜底，
+      // 旧产物被替换/删掉后也仍然认已入库（见 lib/inboxDerived）。
+      const adoptedPath = productList.find((entry) => entry.adoptedPath)?.adoptedPath
+        || adoptedPathForSource(rel)
+        || null;
       const job = jobs.get(rel);
       const capability = convertCapability(rel);
       // 磁盘上的转换产物是「已转换」的唯一事实来源：Agent 通道直接写产物时没有 job 行，
