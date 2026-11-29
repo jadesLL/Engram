@@ -1,8 +1,9 @@
 <template>
-  <!-- AI 首页：先问，右侧常驻「今天」。外壳/侧栏/标题栏都不在这里，保持与看板同一页 -->
-  <section class="home-ai" aria-label="AI 首页">
+  <!-- AI 首页：先问，右侧常驻「今天」。外壳/侧栏/标题栏都不在这里，保持与看板同一页。
+       提问发出后不打开右侧抽屉：输入区让位，主列原地换成对话流（ChatDrawer 嵌入形态）。 -->
+  <section class="home-ai" :class="{ inline, focus: inline && focusToday }" aria-label="AI 首页">
     <!-- 问候语是横跨两栏的页眉：右栏从 ASK 同一高度起，不再顶到问候语（用户口径：右边和 ask 等高） -->
-    <header class="ai-hero">
+    <header v-if="!inline" class="ai-hero">
       <h2 class="ai-greeting">{{ greeting }}</h2>
       <p class="ai-sub">
         库里有 <b>{{ pages }}</b> 个页面、<b>{{ files }}</b> 份原始资料<span class="ai-sub-extra"><span class="sep" aria-hidden="true">·</span> {{ taskCount }} 项待办<span class="sep" aria-hidden="true">·</span> 本周新增 <b>{{ weekly }}</b></span>
@@ -11,6 +12,7 @@
 
     <div class="ai-grid">
       <div class="ai-main">
+        <template v-if="!inline">
         <section class="ai-ask" aria-label="向 Engram 提问">
           <div class="ai-kicker"><span>ASK</span><span class="ai-kicker-rest">内置 Agent · 全库 · 会附上出处</span></div>
           <form class="ai-composer" @submit.prevent="send()">
@@ -24,6 +26,7 @@
                 rows="1"
                 placeholder="问你的知识库，或让我做点什么…"
                 aria-label="向 Engram 提问"
+                @focus="prefetchInlineChat"
                 @input="autoGrow"
                 @keydown="onKey"
               />
@@ -102,11 +105,50 @@
               <div class="ai-session-title">还没有会话</div>
               <div class="ai-session-meta">和 {{ agentName || '内置 Agent' }} 开始第一次对话</div>
             </div>
-            <button class="ai-text-btn" type="button" @click="app.toggleChat(true)">打开对话</button>
+            <button class="ai-text-btn" type="button" @click="openLast">打开对话</button>
           </div>
         </section>
 
         <p class="ai-foot"><b>Enter</b> 发送<span class="sep" aria-hidden="true">·</span><b>Shift</b>+<b>Enter</b> 换行<span class="sep" aria-hidden="true">·</span><b>Ctrl</b>+<b>K</b> 搜索</p>
+        </template>
+
+        <!-- 对话态：主列原地换成对话流，右侧「今天」继续可见；顶栏只补抽屉头部给不了的动作 -->
+        <div v-else class="ai-inline">
+          <header class="ai-inline-bar">
+            <button class="ai-inline-back" type="button" @click="exitInline">
+              <Icon name="chevron-left" :size="16" />返回首页
+            </button>
+            <span class="ai-inline-vline" aria-hidden="true" />
+            <span class="ai-inline-title" :title="inlineHeading">{{ inlineHeading }}</span>
+            <span v-if="chat.currentRun" class="ai-inline-live">
+              <AppSpinner :size="11" /><span>回复中</span>
+            </span>
+            <button v-if="chat.currentRun" class="ai-inline-stop" type="button" :disabled="stopping" @click="stopInlineRun">
+              <Icon name="square" :size="11" />{{ stopping ? '停止中' : '停止' }}
+            </button>
+            <span class="ai-inline-grow" />
+            <button
+              class="ai-inline-icon"
+              type="button"
+              :class="{ on: chat.sessionPanelOpen }"
+              :aria-pressed="chat.sessionPanelOpen"
+              aria-label="会话列表"
+              v-tooltip="'会话列表'"
+              @click="chat.toggleSessionPanel()"
+            >
+              <Icon name="messages" :size="16" />
+            </button>
+            <button class="ai-inline-focus" type="button" :aria-pressed="focusToday" @click="focusToday = !focusToday">
+              {{ focusToday ? '显示今天' : '收起今天' }}
+            </button>
+            <button class="ai-inline-new" type="button" @click="newInlineSession">
+              <Icon name="plus" :size="14" />新会话
+            </button>
+          </header>
+          <!-- 转录 / 工具卡 / 子代理 / 附件 / 排队 / 流式 / 停止全部复用 ChatDrawer，
+               这里只提供宿主顶栏与高度；不再把聊天逻辑复制一份到首页 -->
+          <ChatDrawer ref="inlineDrawer" embedded class="ai-inline-drawer" />
+        </div>
       </div>
 
       <aside class="ai-today" aria-label="今天">
@@ -171,7 +213,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import AppSpinner from './ui/AppSpinner.vue';
 import { useChatStore } from '../stores/chat';
@@ -181,6 +223,15 @@ import { documentTitleParts } from '../lib/documentTitle';
 import { taskCardKey, type TaskCard } from '../lib/taskBoard';
 import type { HomeAiPrompt } from '../lib/homeAiPrompts';
 import { APP_VERSION } from '../version';
+
+/** 对话态复用抽屉：内嵌形态只差宿主顶栏与高度，转录/流式/停止都走它原来的实现 */
+const ChatDrawer = defineAsyncComponent(() => import('./ChatDrawer.vue'));
+/** 输入框聚焦时预热对话 chunk：首问按下发送就要滑出对话，别等那一刻才下载 */
+let chatChunkWarm: Promise<unknown> | null = null;
+function prefetchInlineChat() {
+  // 预热失败不抛：真正的加载失败由 defineAsyncComponent 决定怎么呈现，别留一条未处理的 rejection
+  chatChunkWarm ||= import('./ChatDrawer.vue').catch(() => null);
+}
 
 interface AiTool {
   icon: string;
@@ -205,11 +256,15 @@ const props = defineProps<{
   runtimeLabel: string;
   syncLabel: string;
   syncOk: boolean;
+  /** 主列是否已经转成对话（由看板决定，看板还要给对话让出整屏高度） */
+  inline?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'go', path: string): void;
   (e: 'note'): void;
+  (e: 'inline-open'): void;
+  (e: 'inline-close'): void;
 }>();
 
 const chat = useChatStore();
@@ -221,6 +276,79 @@ const error = ref('');
 const inputEl = ref<HTMLTextAreaElement | null>(null);
 const batch = ref(0);
 const canSend = computed(() => draft.value.trim().length > 0);
+
+/* ===== 主界面直转对话 =====
+ * 对话仍然完全属于 ChatDrawer（转录、流式、停止、附件、排队），首页只是把它从「右侧卡片」
+ * 换成「主列正文」：内嵌形态不画抽屉头部，下面这条窄栏补返回、会话列表、新会话与收起今天。 */
+const inlineTitle = ref('');
+const activeSession = computed(() => (chat.sessions || []).find((s) => s.id === chat.activeSessionId) || null);
+/** 顶栏标题以当前会话为准（列表里改名/切换要跟着走）；标题还没生成时先用刚发的问题 */
+const inlineHeading = computed(() => {
+  const fromSession = activeSession.value?.title;
+  if (fromSession && fromSession !== '新会话') return fromSession;
+  return inlineTitle.value || fromSession || '对话';
+});
+const focusToday = ref(false);
+const stopping = ref(false);
+const inlineDrawer = ref<{
+  newSession: () => Promise<void> | void;
+  stopRun: () => Promise<void> | void;
+} | null>(null);
+
+function openInline(title: string) {
+  inlineTitle.value = title || '对话';
+  focusToday.value = false;
+  // 会话列表面板是抽屉里的一层：进主列对话先回到转录，别一开门就是列表
+  chat.toggleSessionPanel(false);
+  // 抽屉与主列对话是同一份会话：别让两边同时挂一只聊天界面
+  if (app.chatDrawerOpen) app.toggleChat(false);
+  emit('inline-open');
+}
+
+function exitInline() {
+  chat.toggleSessionPanel(false);
+  focusToday.value = false;
+  emit('inline-close');
+}
+
+/** 新会话：走抽屉自己的实现（清草稿与附件），随后回到问答位——首页就是新会话的输入面 */
+async function newInlineSession() {
+  try {
+    if (inlineDrawer.value) await inlineDrawer.value.newSession();
+    else await chat.createSession();
+  } finally {
+    exitInline();
+  }
+}
+
+async function stopInlineRun() {
+  if (stopping.value) return;
+  stopping.value = true;
+  try {
+    await inlineDrawer.value?.stopRun();
+  } finally {
+    stopping.value = false;
+  }
+}
+
+watch(
+  () => props.inline,
+  (on) => {
+    if (on) {
+      app.chatUnread = false;
+      return;
+    }
+    focusToday.value = false;
+    chat.toggleSessionPanel(false);
+  }
+);
+/** 这一屏就是对话本身：会话跑完别再给 rail 点亮「新回复」（与 /agent 页同一口径） */
+watch(
+  () => app.chatUnread,
+  (unread) => {
+    if (unread && props.inline) app.chatUnread = false;
+  }
+);
 
 const topTasks = computed(() => (props.tasks || []).slice(0, 3));
 const topRecent = computed(() => (props.recent || []).slice(0, 3));
@@ -267,8 +395,15 @@ onMounted(() => {
 });
 function openLast() {
   const session = lastSession.value;
-  if (session) void chat.selectSession(session.id).catch(() => {});
-  app.toggleChat(true);
+  if (session) {
+    void chat
+      .selectSession(session.id)
+      .then(() => openInline(session.title || '对话'))
+      .catch(() => {});
+    return;
+  }
+  // 还没有任何会话：直接进对话态，抽屉的 init 会创建第一条会话
+  openInline('新对话');
 }
 
 function titleOf(page: any): string {
@@ -293,8 +428,8 @@ function onKey(event: KeyboardEvent) {
 }
 
 /**
- * 发送后沿用现有 ChatDrawer：首页只负责「把问题递出去并打开对话」，
- * 附件、引用位置、工具轨迹与来源都在抽屉里，不另造一套聊天界面。
+ * 发送后不打开右侧抽屉：主列直接转成对话（ChatDrawer 内嵌形态）。
+ * 首页只负责「把问题递出去并切视图」，附件、引用位置、工具轨迹与来源都留在对话里。
  */
 async function send(text?: string) {
   if (busy.value) return;
@@ -314,7 +449,7 @@ async function send(text?: string) {
       await nextTick();
       autoGrow();
     }
-    app.toggleChat(true);
+    openInline(content);
   } catch (err: any) {
     error.value = err?.message || '发送失败，请稍后重试。';
   } finally {
@@ -673,6 +808,110 @@ async function send(text?: string) {
   .ai-session .ai-text-btn { margin-left: 33px; }
   .home-ai { padding-bottom: 48px; }
 }
+/* ============ 主界面直转对话（2026-11-29） ============ */
+/* 看板在 inline 时把 .board-inner 变成整屏 flex 列（见 HomeBoard.vue），这里把高度一路交给对话 */
+.home-ai.inline { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-bottom: 0; }
+.home-ai.inline .ai-hero { display: none; }
+.home-ai.inline .ai-grid {
+  flex: 1;
+  min-height: 0;
+  margin-top: 8px;
+  /* 行高吃满看板给的高度，两列都拉伸；否则对话只按内容高度撑开，输入区不贴底 */
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+}
+.home-ai.inline .ai-main { display: flex; flex-direction: column; min-height: 0; }
+.home-ai.inline .ai-today { position: static; max-height: 100%; overflow-y: auto; }
+.home-ai.inline.focus .ai-grid { grid-template-columns: minmax(0, 1fr); }
+.home-ai.inline.focus .ai-today { display: none; }
+
+.ai-inline {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  /* 与问答区同一阅读宽度：超宽窗口/收起今天后不把正文拉成一整屏 */
+  width: 100%;
+  max-width: 920px;
+  margin-left: auto;
+  margin-right: auto;
+  animation: ai-inline-in 200ms var(--ease-standard);
+}
+@keyframes ai-inline-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+/* 抽屉头部在嵌入形态被隐藏，这一条补返回 / 会话列表 / 新会话 / 收起今天 */
+.ai-inline-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.ai-inline-grow { flex: 1; }
+.ai-inline-vline { flex: none; width: 1px; height: 14px; background: var(--border); }
+.ai-inline-back,
+.ai-inline-icon,
+.ai-inline-focus,
+.ai-inline-new,
+.ai-inline-stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard);
+}
+.ai-inline-back:hover,
+.ai-inline-icon:hover,
+.ai-inline-focus:hover,
+.ai-inline-new:hover,
+.ai-inline-stop:hover:not(:disabled) {
+  border-color: var(--border);
+  background: var(--hover, var(--sidebar-hover));
+  color: var(--text);
+}
+.ai-inline-back { padding-left: 4px; }
+.ai-inline-icon { width: 28px; padding: 0; }
+.ai-inline-icon.on { background: var(--accent-soft); color: var(--accent); }
+.ai-inline-title {
+  min-width: 0;
+  max-width: 38%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--font-sm);
+  font-weight: 600;
+}
+.ai-inline-live { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-size: var(--fs-caption); white-space: nowrap; }
+.ai-inline-stop { border-color: var(--border); color: var(--danger); }
+.ai-inline-stop:disabled { opacity: 0.55; }
+.ai-inline-focus[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.ai-inline-drawer { flex: 1; min-height: 0; }
+
+/* 容器窄到放不下两栏：对话独占整行，「今天」与它的开关一起藏起来 */
+@container (max-width: 980px) {
+  .home-ai.inline .ai-grid { grid-template-columns: minmax(0, 1fr); }
+  .home-ai.inline .ai-today { display: none; }
+  .ai-inline-focus { display: none; }
+}
+/* 手机：标题换到第二行，第一行只留返回 / 会话列表 / 新会话（与全屏 Agent 页的顶栏同一读法） */
+@container (max-width: 600px) {
+  .ai-inline-bar { flex-wrap: wrap; row-gap: 4px; }
+  .ai-inline-title { order: 5; flex-basis: 100%; max-width: 100%; }
+}
+
 @media (pointer: coarse) {
   .ai-prompt { min-height: 48px; }
   .ai-tool { height: 58px; }
@@ -682,9 +921,13 @@ async function send(text?: string) {
   .ai-recent { min-height: 44px; }
   .ai-pane-link { min-height: 44px; }
   .ai-inbox { min-height: 44px; }
+  .ai-inline-bar { min-height: 44px; }
+  .ai-inline-back, .ai-inline-focus, .ai-inline-new, .ai-inline-stop { min-height: 40px; }
+  .ai-inline-icon { width: 40px; min-height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ai-prompt, .ai-send, .ai-go { transition: none; }
   .ai-prompt:hover { transform: none; }
+  .ai-inline { animation: none; }
 }
 </style>
