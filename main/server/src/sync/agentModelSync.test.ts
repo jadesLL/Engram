@@ -9,7 +9,9 @@ import path from 'node:path';
  *
  * 锁住四件事：
  *  1) 镜像：本机 dsh 配置 → 偏好 agent_model_config，digest 抑制重复上传；
+ *     默认模型不随偏好上传（各端自己选），对话模型也不在载荷里；
  *  2) 应用：收到远端偏好后并集合并写回本机两个文件，本机独有内容只回推一次（收敛）；
+ *     远端旧载荷里的 default 不写回、不覆盖本机默认模型；
  *  3) 回声抑制：应用后把合并结果写回偏好并更新 digest，对端再合并就与本地一致；
  *  4) 写失败：payload 暂存 agent_model_sync_pending，下一次重试成功。
  *
@@ -29,6 +31,12 @@ let home = '';
 
 const PATCH = [
   '# dsh profile patch（测试用）',
+  // 默认模型放在最前面：后面的用例会在文件末尾追加 provider，末尾必须是 llm-pi-ai 的 models
+  '- id: agent-default-model',
+  '  config:',
+  '    provider: deepseek-official',
+  '    model: deepseek-chat',
+  '',
   '- id: llm-pi-ai',
   '  config:',
   '    providers:',
@@ -155,6 +163,7 @@ test('镜像：本机配置写入偏好 + 入队，digest 不变时不再写', (
   assert.ok(parsed);
   assert.deepEqual(Object.keys(parsed!.providers).sort(), ['dashscope', 'local-only']);
   assert.equal(parsed!.keys.DASHSCOPE_API_KEY, 'sk-local-dashscope');
+  assert.deepEqual(parsed!.default, { provider: '', model: '' }, '默认模型只留在本机，不进同步载荷');
   assert.ok(getSetting('agent_model_sync_digest'), '应记录 digest');
   assert.equal(oplogCount(), before + 1, '变化时入队一次');
 
@@ -206,7 +215,10 @@ test('应用远端偏好：并集合并写文件、写回合并值、本机独�
   // 同 id 远端胜
   assert.ok(patchText.includes('远端 DashScope'));
   assert.ok(patchText.includes('https://dashscope.example/v1'));
-  // 官方配置与默认模型落盘
+  // 官方配置落盘；默认模型不被远端旧载荷改写（本机仍是 deepseek-chat）
+  assert.ok(patchText.includes("model: deepseek-chat"), '本机默认模型应保留');
+  assert.ok(patchText.includes('provider: deepseek-official'), '本机默认模型 provider 应保留');
+  assert.ok(!patchText.includes('provider: dashscope'), '远端默认模型不该被写进 agent-default-model');
   const credentialsText = fs.readFileSync(credentialsPath(), 'utf8');
   assert.ok(credentialsText.includes("COMMANDCODE_API_KEY: 'sk-remote-commandcode'"));
   assert.ok(credentialsText.includes('records:'), '凭据文件其它段落保留');
@@ -218,6 +230,7 @@ test('应用远端偏好：并集合并写文件、写回合并值、本机独�
   assert.ok(parsed);
   assert.deepEqual(Object.keys(parsed!.providers).sort(), ['another', 'commandcode', 'dashscope', 'local-only']);
   assert.equal(parsed!.keys.DASHSCOPE_API_KEY, 'sk-remote-dashscope');
+  assert.deepEqual(parsed!.default, { provider: '', model: '' }, '回推的偏好里也不能带默认模型');
   assert.ok(preference!.updatedAt > remoteUpdatedAt, '本机回推的 updatedAt 要比远端新');
   assert.equal(preference!.nodeId, (await import('./store.js')).currentNodeId());
   const digest = agentModelConfig.agentModelConfigDigest(parsed!);

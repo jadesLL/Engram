@@ -421,6 +421,8 @@ function beginRun(input: {
   const turn = startAgentTurn({
     key: input.sessionId,
     task,
+    // 本对话指定的模型（会话行里的本地值）；null = 跟随控制台默认模型（见 dshRuntime.acquireRuntime）
+    model: getSession(input.sessionId)?.model ?? null,
     onEvent: (event) => {
       const current = getRun(run.id);
       if (!current || ['completed', 'failed', 'cancelled'].includes(current.status)) return;

@@ -115,6 +115,22 @@ test('推理段不上车：思考过程是过程不是内容', () => {
   assert.deepEqual(snapshot.messages.map((m: any) => m.id), ['m-u', 'm-ans']);
 });
 
+test('对话模型不进会话同步：快照不含 model，换模型不改 hash / 清单指纹（不触发对账）', () => {
+  newSession('s-model');
+  newMessage('m-model', 's-model', null, 'user', '一个问题', '{}', at(1));
+  const before = sessions.collectSessionSnapshot('s-model')!;
+  const hashBefore = sessions.snapshotHash(before);
+  const fingerprintBefore = sessions.sessionFingerprint('s-model');
+
+  db.prepare(`UPDATE assistant_sessions SET model_route = ? WHERE id = ?`)
+    .run(JSON.stringify({ provider: 'dashscope', model: 'qwen3.8-omni-flash' }), 's-model');
+
+  const after = sessions.collectSessionSnapshot('s-model')!;
+  assert.equal(Object.prototype.hasOwnProperty.call(after.session, 'model'), false, '同步快照不能带会话模型');
+  assert.equal(sessions.snapshotHash(after), hashBefore, '换模型不该让对端重拉整段会话');
+  assert.equal(sessions.sessionFingerprint('s-model'), fingerprintBefore, '换模型不该改变对账指纹');
+});
+
 test('并集合并幂等：同一份快照应用两次，行数与内容 hash 都不变', () => {
   newSession('s-merge', { title: '别端会话' });
   newMessage('m-b1', 's-merge', 'r-b1', 'user', '别端问的');

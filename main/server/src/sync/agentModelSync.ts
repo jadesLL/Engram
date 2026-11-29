@@ -9,6 +9,7 @@ import {
   parseAgentModelConfig,
   readAgentModelConfig,
   stableStringify,
+  withoutDefaultModel,
   writeAgentModelConfig,
   type SyncedAgentModelConfig,
 } from '../lib/agentModelConfig.js';
@@ -79,8 +80,10 @@ async function restartConsoleAfterConfigWrite(): Promise<void> {
  */
 function applyRemoteConfig(remote: SyncedAgentModelConfig, remoteUpdatedAt: number): boolean {
   const home = bundledDshHome();
-  const local = readAgentModelConfig(home);
-  const merged = mergeAgentModelConfig(local, remote);
+  // 默认模型不同步：本机 / 远端都按「载荷里没有 default」比较，否则本机默认值会让
+  // digest 永远对不上，每轮同步都回推一次（还会把对端的默认模型顶掉）。
+  const local = withoutDefaultModel(readAgentModelConfig(home));
+  const merged = withoutDefaultModel(mergeAgentModelConfig(local, remote));
   const localDigest = agentModelConfigDigest(local);
   const mergedDigest = agentModelConfigDigest(merged);
   const remoteDigest = agentModelConfigDigest(remote);
@@ -183,7 +186,8 @@ export function mirrorAgentModelConfig(home = bundledDshHome()): boolean {
   try {
     // 上次写失败还没补上时先重试；仍失败就本轮不镜像（本机文件还是旧内容，不能拿它覆盖远端）
     if (!retryPendingSync()) return false;
-    const config = readAgentModelConfig(home);
+    // 默认模型只留在本机（控制台里各端自己选），同步载荷里恒为空
+    const config = withoutDefaultModel(readAgentModelConfig(home));
     if (!hasAgentModelConfig(config)) return false;
     const value = stableStringify(config);
     if (Buffer.byteLength(value, 'utf8') > AGENT_MODEL_CONFIG_MAX_BYTES) {

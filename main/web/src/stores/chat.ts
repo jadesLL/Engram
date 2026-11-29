@@ -58,6 +58,12 @@ export interface ChatContext {
 
 export type TitleSource = 'default' | 'auto' | 'user';
 
+/** 本对话指定的模型（只存本机会话行，不参与多端同步） */
+export interface ChatModelRoute {
+  provider: string;
+  model: string;
+}
+
 export interface ChatSession {
   id: string;
   title: string;
@@ -73,6 +79,8 @@ export interface ChatSession {
   originNodeLabel?: string;
   /** 系统会话标记（task_board）：看板自己的会话，不参与会话同步 */
   systemKey?: string;
+  /** 本对话指定的模型；null/缺省 = 跟随控制台默认模型 */
+  model?: ChatModelRoute | null;
 }
 
 export interface ChatMessage {
@@ -396,6 +404,14 @@ export const useChatStore = defineStore('chat', {
     /** 单个归档 / 恢复：列表行上的按钮与「已归档」分组的恢复都走这里 */
     async setSessionArchived(id: string, archived: boolean) {
       const { data } = await api.patch(`/api/assistant/sessions/${encodeURIComponent(id)}`, { archived });
+      if (data?.session) this.mergeSession(data.session);
+      if (this.snapshot?.session.id === id && data?.session) {
+        this.snapshot.session = { ...this.snapshot.session, ...data.session };
+      }
+    },
+    /** 本对话切换模型：null = 跟随控制台默认模型。只写本机会话行，不参与同步 */
+    async setSessionModel(id: string, model: ChatModelRoute | null) {
+      const { data } = await api.patch(`/api/assistant/sessions/${encodeURIComponent(id)}`, { model });
       if (data?.session) this.mergeSession(data.session);
       if (this.snapshot?.session.id === id && data?.session) {
         this.snapshot.session = { ...this.snapshot.session, ...data.session };

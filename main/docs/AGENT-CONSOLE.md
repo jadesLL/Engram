@@ -122,15 +122,24 @@ MCP/工具结果里的图片被投影成占位文本（`model "..." does not dec
 所以「模型目录里勾图片」只对目录中的模型条目有效，**还要把控制台的默认模型指向该条目**，
 聊天抽屉才会真的能读图片与截图。
 
+### 对话内切换模型（2026-11-29）
+
+聊天输入框左下角有「本对话模型」下拉：选项来自 `GET /api/assistant/models`（官方目录 + 自定义
+提供商 + 当前有效默认模型，纯读 profile patch 与 dump-config，不启动控制台进程）。选择写入会话行
+`assistant_sessions.model_route`（`PATCH /api/assistant/sessions/:id` 的 `model` 字段；`null` = 跟随
+默认模型），聊天运行时下一轮 `acquireRuntime` 时按它覆盖默认模型——模型变了就回收旧进程、用新会话 id
+重开，历史仍由 Engram 侧拼接。会话级这一列**不参与会话同步**，各端各用各的；手机经窄代理读写中枢会话。
+
 ## 模型配置多端同步（2026-11）
 
 > 起因：用户报「视频理解模型的 API Key 多端同步没有生效」——视频理解复用控制台的 dsh 模型配置，而这份配置原先按设计不进同步（旧版 `USER-GUIDE` 的「同步范围之外」一节）。
-> 用户确认后，把「内置 Agent 控制台 → 模型」里的配置（提供商 / 官方 DeepSeek 配置 / 默认模型 / 相关 API Key）纳入多端同步的**设置**分类，视频理解随之在每端可用。完整契约见 [`AGENT-MODEL-SYNC.md`](./AGENT-MODEL-SYNC.md)。
+> 用户确认后，把「内置 Agent 控制台 → 模型」里的提供商 / 官方 DeepSeek 配置 / 相关 API Key 纳入多端同步的**设置**分类，视频理解随之在每端可用。完整契约见 [`AGENT-MODEL-SYNC.md`](./AGENT-MODEL-SYNC.md)。
+> **2026-11-29 起**：默认模型（`agent-default-model`）与对话模型不再同步——各端自己选默认模型，对话里切换的模型只存本机会话行。
 
-- **同步什么**：自定义提供商（`llm-pi-ai` 的 `config.providers.*`：displayName / api / baseURL / apiKeyEnv / models）、官方 DeepSeek 配置（`llm-deepseek` 的 apiKeyEnv / baseURL / maxTokens / models）、默认模型（`agent-default-model`），以及**只被这些提供商引用到的** Key（`.credentials.yaml` 的 `refs`）。插件 / Agent 预设 / 权限模式 / dsh 的其它凭据仍各端自配。
+- **同步什么**：自定义提供商（`llm-pi-ai` 的 `config.providers.*`：displayName / api / baseURL / apiKeyEnv / models）、官方 DeepSeek 配置（`llm-deepseek` 的 apiKeyEnv / baseURL / maxTokens / models），以及**只被这些提供商引用到的** Key（`.credentials.yaml` 的 `refs`）。**默认模型不同步**（每端按自己的控制台选择跑）；插件 / Agent 预设 / 权限模式 / dsh 的其它凭据仍各端自配。
 - **走哪条管道**：偏好项 `agent_model_config`（JSON 字符串，`version: 1`），归属「设置」分类——设置 → 多端同步 → 同步内容 里关掉「设置」就不再收发；分类开关按设备保存。`video_config` 的开关同样登记进偏好项，两端开着视频理解才一致。
-- **合并口径：并集**。本机独有内容保留；同 provider id / 同 Key 引用远端胜；official / default 只在远端有值时才覆盖。**删除不跨端**：一端删掉某个提供商，会被另一端的并集带回来，需要各端各自删。应用远端后把合并结果写回同一偏好项，并用 digest（设置 `agent_model_sync_digest`）抑制回声——只有「合并结果与远端不同」时才回推一次，收敛即停。
-- **写入本机的方式**：不在同步回调里起 dsh，直接改它读的两个文件——`profiles/web/cordis.patch.yml`（只动上面三类顶层条目，其余条目 / 注释 / 缩进逐字保留）与 `.credentials.yaml`（只重写顶层 `refs:` 段），写前各留一份 `*.engram-bak`。写完若控制台在跑就重启它；聊天运行时按配置指纹变化在下一轮自动重开。写失败不打断同步轮：payload 暂存设置 `agent_model_sync_pending`，下次启动 / 读取 / 保存时重试。
+- **合并口径：并集**。本机独有内容保留；同 provider id / 同 Key 引用远端胜；official 只在远端有值时才覆盖；`default` 恒为空（不同步，旧载荷里的 default 也会被丢弃）。**删除不跨端**：一端删掉某个提供商，会被另一端的并集带回来，需要各端各自删。应用远端后把合并结果写回同一偏好项，并用 digest（设置 `agent_model_sync_digest`）抑制回声——只有「合并结果与远端不同」时才回推一次，收敛即停。
+- **写入本机的方式**：不在同步回调里起 dsh，直接改它读的两个文件——`profiles/web/cordis.patch.yml`（只动 `llm-pi-ai` / `llm-deepseek` 两个顶层条目，其余条目 / 注释 / 缩进逐字保留；**不碰 `agent-default-model`**）与 `.credentials.yaml`（只重写顶层 `refs:` 段），写前各留一份 `*.engram-bak`。写完若控制台在跑就重启它；聊天运行时按配置指纹变化在下一轮自动重开。写失败不打断同步轮：payload 暂存设置 `agent_model_sync_pending`，下次启动 / 读取 / 保存时重试。
 - **视频侧回退**：视频解析先读本机 dsh 配置，缺 Key（或本机根本没有 dashscope 提供商）时用同步设置里的 `providers.dashscope` + 对应 Key 补上——对端只同步到了配置、dsh 还没重读时视频理解也能直接用。面板按 `status.keySource` 显示「本机控制台已配置 / 来自多端同步（本机未配置）/ 未配置」，只显示来源、不显示 Key。
 - **手机端**：不参与、也不落模型 Key——Kotlin 侧不加这些 preference key，未知 key 按现有逻辑跳过；手机上看到的是中枢那份配置与状态（窄代理），视频提炼与聊天都在中枢执行。
 - **安全**：任何接口都不回显 Key（沿用 `hasKey` / `keySource`）；同步日志只记偏好项的中文名「内置 Agent 模型配置」、不记值。同步数据里含 Key 明文，只发给同步群组内的设备——群组设备本身互信（能改对方模型指向），与既有同步模型一致。

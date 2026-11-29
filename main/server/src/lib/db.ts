@@ -652,6 +652,9 @@ export function migrate() {
   ensureColumn('assistant_sessions', 'origin_node_label', `TEXT NOT NULL DEFAULT ''`);
   // 系统会话标记（当前只有 task_board）：这类会话不参与会话同步，否则每台设备各留一份「任务看板」会话
   ensureColumn('assistant_sessions', 'system_key', `TEXT NOT NULL DEFAULT ''`);
+  // 本对话指定的模型（JSON {provider, model}）：只在本机生效，空 = 跟随控制台默认模型。
+  // 刻意不进会话同步投影——对话模型属于「当前这台设备正在怎么跑」，跟到别的端会互相顶掉。
+  ensureColumn('assistant_sessions', 'model_route', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('ingest_candidates', 'evidence_eligible', `INTEGER NOT NULL DEFAULT 0`);
   ensureColumn('semantic_events', 'status', `TEXT NOT NULL DEFAULT 'succeeded'`);
   ensureColumn('semantic_events', 'error', `TEXT NOT NULL DEFAULT ''`);
