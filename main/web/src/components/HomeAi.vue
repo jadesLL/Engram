@@ -1,15 +1,16 @@
 <template>
   <!-- AI 首页：先问，右侧常驻「今天」。外壳/侧栏/标题栏都不在这里，保持与看板同一页 -->
   <section class="home-ai" aria-label="AI 首页">
+    <!-- 问候语是横跨两栏的页眉：右栏从 ASK 同一高度起，不再顶到问候语（用户口径：右边和 ask 等高） -->
+    <header class="ai-hero">
+      <h2 class="ai-greeting">{{ greeting }}</h2>
+      <p class="ai-sub">
+        库里有 <b>{{ pages }}</b> 个页面、<b>{{ files }}</b> 份原始资料<span class="ai-sub-extra"><span class="sep" aria-hidden="true">·</span> {{ taskCount }} 项待办<span class="sep" aria-hidden="true">·</span> 本周新增 <b>{{ weekly }}</b></span>
+      </p>
+    </header>
+
     <div class="ai-grid">
       <div class="ai-main">
-        <header class="ai-hero">
-          <h2 class="ai-greeting">{{ greeting }}</h2>
-          <p class="ai-sub">
-            库里有 <b>{{ pages }}</b> 个页面、<b>{{ files }}</b> 份原始资料<span class="ai-sub-extra"><span class="sep" aria-hidden="true">·</span> {{ taskCount }} 项待办<span class="sep" aria-hidden="true">·</span> 本周新增 <b>{{ weekly }}</b></span>
-          </p>
-        </header>
-
         <section class="ai-ask" aria-label="向 Engram 提问">
           <div class="ai-kicker"><span>ASK</span><span class="ai-kicker-rest">内置 Agent · 全库 · 会附上出处</span></div>
           <form class="ai-composer" @submit.prevent="send()">
@@ -329,11 +330,11 @@ async function send(text?: string) {
   grid-template-columns: minmax(0, 1fr) 318px;
   gap: 18px;
   align-items: start;
-  margin-top: 34px;
+  /* 页眉（问候语）已经在上方独占一行，这里只留它到两栏的间距：右栏与 ASK 同一高度起 */
+  margin-top: 24px;
 }
 .ai-main { min-width: 0; }
-.ai-hero { min-width: 0; }
-/* 右栏与问候语同顶：h2 的默认外边距会把左栏整体压低，导致「今天」看起来高出一头 */
+.ai-hero { min-width: 0; margin-top: 34px; }
 .ai-greeting { margin: 0; font-size: clamp(28px, 2.6vw, 34px); font-weight: 600; letter-spacing: -0.02em; line-height: 1.18; }
 .ai-sub { margin: 7px 0 0; font-size: var(--font-sm); color: var(--text-secondary); }
 .ai-sub b { font-weight: 600; color: var(--text); }
@@ -354,7 +355,7 @@ async function send(text?: string) {
 .ai-kicker em { font-style: normal; font-weight: 400; letter-spacing: 0.04em; text-transform: none; }
 .ai-kicker-rest { font-family: inherit; font-size: var(--fs-caption); font-weight: 400; letter-spacing: 0; text-transform: none; }
 
-.ai-ask { margin-top: 24px; }
+.ai-ask { margin-top: 0; }
 .ai-ask > .ai-kicker { display: flex; margin-bottom: 8px; }
 .ai-ask .ai-kicker-rest { margin-left: auto; }
 .ai-composer {
@@ -642,7 +643,8 @@ async function send(text?: string) {
   .ai-status { grid-column: 1 / -1; }
 }
 @container (max-width: 600px) {
-  .ai-grid { margin-top: 26px; gap: 14px; }
+  .ai-hero { margin-top: 26px; }
+  .ai-grid { gap: 14px; }
   .ai-sub-extra { display: none; }
   .ai-greeting { font-size: clamp(24px, 6vw, 26px); }
   .ai-prompt { min-height: 40px; padding: 8px 9px; }
