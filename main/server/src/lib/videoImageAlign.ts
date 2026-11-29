@@ -7,20 +7,20 @@ import {
   extractFrames,
   formatFrameTimestamp,
   parseFramePlaceholders,
-  replaceFramePlaceholdersInOrder,
   type ExtractedFrame,
   type FramePlaceholder,
 } from './videoFrames.js';
 
 /**
- * 图-文对齐校验。
+ * 图-文对齐与配图落位。
  *
  * 为什么需要：文本模型写 `frame:MM:SS` 时，时间点来自视频模型的估算笔记；
  * 它可能把图放在“下一段”后面，或时间点差几秒，抽出来的帧就和段落对不上。
- * 这里在抽帧后把「上一段文字 + 图注 + 若干候选帧」交给视频模型（它本来就能看图），
- * 让它选最匹配的一帧；0 表示都不匹配，直接删图。这样同时兜住：
- *  - 时间点估偏：候选窗口覆盖前后几秒；
- *  - 放错段：判断的是占位前面真正那段文字，而不是模型原本想配的时间点。
+ * 这里在抽帧后把「同一小节的段落编号 + 图注 + 若干候选帧」交给视频模型，
+ * 让它同时选“这一帧说明哪一段”和“哪一帧最匹配”；图片会移动到所选段落之后。
+ * 这样同时兜住：
+ *  - 时间点估偏：候选窗口覆盖本节到下一节；
+ *  - 放错段：不是只校验占位前一段，而是让模型在同一小节的段落里重新定位。
  */
 
 export interface AlignVideo {
@@ -107,13 +107,57 @@ export function paragraphBeforePlaceholder(markdown: string, start: number): str
   return '';
 }
 
+export interface SectionParagraph {
+  /** 在原文里的区间（不含尾随空白）；图片插到 end 之后 */
+  start: number;
+  end: number;
+  text: string;
+}
+
+function cleanParagraphText(block: string): string {
+  return block
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/^\s*\d+[.)]\s+/gm, '')
+    .replace(/[`*_~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
- * 按观看笔记的“本节时间点 → 下个时间点”扩候选。
- *
- * 只看 ±9 秒会漏掉小节后半段才出现的画面（例如方向判断的 A/B 线圈、芯片框图）。
- * 这里以占位时间点最近的笔记时间点为起点，到下个笔记时间点为止均匀取 7 帧；
- * 没有笔记时间点或跨度太大时退回固定窗口。
+ * 取占位所在小节的正文段落（编号从 1 开始），用于让模型判断“图应该放在哪段之后”。
+ * 跳过标题、图片、表格、代码块、引用和分隔线；只保留有实际文字的段落。
  */
+export function sectionParagraphs(markdown: string, placeholderStart: number): SectionParagraph[] {
+  const article = String(markdown || '');
+  const start = Math.max(0, Math.min(placeholderStart, article.length));
+  const sectionStart = Math.max(0, article.lastIndexOf('\n## ', start) + 1);
+  const nextHeading = article.indexOf('\n## ', start);
+  const sectionEnd = nextHeading >= 0 ? nextHeading : article.length;
+  const section = article.slice(sectionStart, sectionEnd);
+  const paragraphs: SectionParagraph[] = [];
+  const blockRe = /(?:^|\n{2,})([\s\S]*?)(?=\n{2,}|$)/g;
+  for (const match of section.matchAll(blockRe)) {
+    const raw = match[1] || '';
+    const leading = raw.length - raw.trimStart().length;
+    const block = raw.trim();
+    if (!block) continue;
+    if (/^#{1,6}\s/.test(block)) continue;
+    if (/^(?:---+|\*\*\*+|___+)$/.test(block)) continue;
+    if (/^!\[[^\]]*\]\([^)]*\)$/.test(block)) continue;
+    if (/^>/.test(block)) continue;
+    if (/^\|/.test(block)) continue;
+    if (/^```/.test(block)) continue;
+    const text = cleanParagraphText(block);
+    if (text.length < 4) continue;
+    const blockStart = sectionStart + (match.index ?? 0) + (match[0].startsWith('\n\n') ? 2 : 0) + leading;
+    paragraphs.push({ start: blockStart, end: blockStart + block.length, text: text.slice(0, 1200) });
+  }
+  return paragraphs.slice(0, 8);
+}
+
 export function buildSectionCandidateTimes(
   baseSeconds: number,
   durationSec = 0,
@@ -157,6 +201,8 @@ export function buildSectionCandidateTimes(
   }
   return [...times].sort((a, b) => a - b);
 }
+
+/** 旧版单值解析：仍保留给旧调用/测试；新链路用 parsePlacementChoice */
 export function parseAlignmentChoice(text: string, count: number): number | null {
   const normalized = String(text || '')
     .replace(/[０-９]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
@@ -221,10 +267,125 @@ export function buildAlignmentParts(
   return parts;
 }
 
+export interface PlacementChoice {
+  /** 1..段落数；0 = 没有合适的段落 */
+  paragraph: number;
+  /** 1..候选数；0 = 没有合适的截图 */
+  candidate: number;
+}
+
+/** 解析模型输出的“段落号,候选号”；支持中文逗号、“段落 2 候选 3”等写法 */
+export function parsePlacementChoice(
+  text: string,
+  paragraphCount: number,
+  candidateCount: number
+): PlacementChoice | null {
+  const normalized = String(text || '')
+    .replace(/[０-９]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
+    .replace(/[，、；;]/g, ',')
+    .replace(/第\s*(\d{1,2})\s*段/g, '段落 $1')
+    .replace(/第\s*(\d{1,2})\s*(?:张|号|个)/g, '候选 $1')
+    .trim();
+  if (!normalized) return null;
+  if (/都不匹配|没有匹配|0\s*,\s*0/.test(normalized)) return { paragraph: 0, candidate: 0 };
+  const toChoice = (rawParagraph: string, rawCandidate: string): PlacementChoice | null => {
+    const paragraph = Number(rawParagraph);
+    const candidate = Number(rawCandidate);
+    if (!Number.isFinite(paragraph) || !Number.isFinite(candidate)) return null;
+    if (paragraph === 0 && candidate === 0) return { paragraph: 0, candidate: 0 };
+    if (paragraph < 1 || paragraph > paragraphCount) return null;
+    if (candidate < 1 || candidate > candidateCount) return null;
+    return { paragraph, candidate };
+  };
+  let match = /(\d{1,2})\s*,\s*(\d{1,2})/.exec(normalized);
+  if (match) return toChoice(match[1], match[2]);
+  match = /段落\s*(\d{1,2})[\s\S]*?候选\s*(\d{1,2})/.exec(normalized);
+  if (match) return toChoice(match[1], match[2]);
+  match = /候选\s*(\d{1,2})[\s\S]*?段落\s*(\d{1,2})/.exec(normalized);
+  if (match) return toChoice(match[2], match[1]);
+  match = /^\s*(\d{1,2})\s+(\d{1,2})\s*$/.exec(normalized);
+  if (match) return toChoice(match[1], match[2]);
+  return null;
+}
+
+/** 组装“小节段落 + 候选帧”的请求：让模型同时选段落和截图 */
+export function buildPlacementParts(
+  paragraphs: SectionParagraph[],
+  alt: string,
+  candidates: AlignmentCandidate[]
+): ChatContentPart[] {
+  const lines = [
+    '你是视频编辑，要为一篇文章选一张截图，并确定它放在哪一段之后。',
+    '图注：' + (String(alt || '').trim() || '视频截图'),
+    '',
+    '下面是同一小节里的段落（编号）：',
+    ...paragraphs.map((paragraph, index) => `段落 ${index + 1}：${paragraph.text}`),
+    '',
+    `候选截图按时间顺序编号 1..${candidates.length}。`,
+    '请同时判断：',
+    '1) 这张截图最能说明哪一段？图片应放在该段之后；',
+    '2) 哪一张候选截图最匹配？画面里的物体、图表、动作、读数或演示状态要与段落对应，不要只看画质。',
+    '只输出两个数字，用逗号分隔：段落号,候选号；都不匹配输出 0,0。不要解释。',
+  ];
+  const parts: ChatContentPart[] = [{ type: 'text', text: lines.join('\n') }];
+  candidates.forEach((candidate, index) => {
+    parts.push({ type: 'text', text: `候选 ${index + 1}（${formatFrameTimestamp(candidate.seconds)}）：` });
+    parts.push({
+      type: 'image_url',
+      image_url: { url: 'data:image/jpeg;base64,' + candidate.base64 },
+    });
+  });
+  return parts;
+}
+
+export interface FramePlacement {
+  placeholder: FramePlaceholder;
+  url: string | null;
+  /** 插到这段之后；不传表示原位置替换 */
+  target?: SectionParagraph;
+}
+
 /**
- * 对每个 `frame:` 占位抽一小组候选帧，让视频模型选最匹配的一帧，再按顺序替换。
- * 任何单张校验失败都退回原时间点那张（或删掉），不影响整篇文章。
+ * 把选中的图片移动到目标段落之后，并删掉原来的 `frame:` 占位。
+ * 用一次扫描处理所有删除/插入，避免多张图互相影响位置。
  */
+export function placeFrameImages(article: string, placements: FramePlacement[]): string {
+  const source = String(article || '');
+  type Event = { at: number; order: number; kind: 'remove' | 'insert'; end?: number; text?: string };
+  const events: Event[] = [];
+  for (const placement of placements) {
+    const image = placement.url ? `![${placement.placeholder.alt}](${placement.url})` : '';
+    if (image) {
+      events.push({
+        at: placement.target ? placement.target.end : placement.placeholder.end,
+        order: 1,
+        kind: 'insert',
+        text: '\n\n' + image + '\n\n',
+      });
+    }
+    events.push({
+      at: placement.placeholder.start,
+      order: 0,
+      kind: 'remove',
+      end: placement.placeholder.end,
+    });
+  }
+  events.sort((a, b) => a.at - b.at || a.order - b.order);
+  let cursor = 0;
+  let result = '';
+  for (const event of events) {
+    if (event.at < cursor) continue; // 落在已删除的占位区间内
+    result += source.slice(cursor, event.at);
+    if (event.kind === 'remove') {
+      cursor = event.end ?? event.at;
+    } else {
+      result += event.text || '';
+      cursor = event.at;
+    }
+  }
+  result += source.slice(cursor);
+  return result.replace(/\n{3,}/g, '\n\n').trim();
+}
 export async function alignAndReplaceFrames(options: AlignFrameOptions): Promise<AlignFrameResult> {
   const article = String(options.article || '');
   const placeholders = parseFramePlaceholders(article);
@@ -233,7 +394,7 @@ export async function alignAndReplaceFrames(options: AlignFrameOptions): Promise
   const windowSec = Math.max(0, Number(options.candidateWindowSec ?? 9));
   const stepSec = Math.max(1, Number(options.candidateStepSec ?? 3));
   const maxWidth = Math.max(320, Number(options.maxWidth ?? 960));
-  const urls: Array<string | null> = [];
+  const placements: FramePlacement[] = [];
   const tempDirs: string[] = [];
   let dropped = 0;
 
@@ -241,7 +402,12 @@ export async function alignAndReplaceFrames(options: AlignFrameOptions): Promise
     for (let index = 0; index < placeholders.length; index += 1) {
       options.signal?.throwIfAborted();
       const placeholder = placeholders[index];
-      const paragraph = paragraphBeforePlaceholder(article, placeholder.start);
+      /** 放弃这张图时也要登记一次删除，否则占位符会留在正文里 */
+      const drop = () => {
+        placements.push({ placeholder, url: null });
+        dropped += 1;
+      };
+      const paragraphs = sectionParagraphs(article, placeholder.start);
       const times = options.noteTimepoints?.length
         ? buildSectionCandidateTimes(placeholder.seconds, options.video.durationSec || 0, options.noteTimepoints, 6)
         : buildCandidateTimes(placeholder.seconds, options.video.durationSec || 0, windowSec, stepSec);
@@ -259,60 +425,64 @@ export async function alignAndReplaceFrames(options: AlignFrameOptions): Promise
       } catch (error: any) {
         options.signal?.throwIfAborted();
         options.onProgress?.('配图校验', '候选帧抽取失败：' + (error?.message || String(error)));
-        urls[index] = null;
+        drop();
         continue;
       }
       if (!frames.length) {
         options.onProgress?.('配图校验', '没有抽到候选帧，移除这张配图');
-        urls[index] = null;
+        drop();
         continue;
       }
 
+      const fallbackTarget =
+        paragraphs.filter((paragraph) => paragraph.end <= placeholder.start).pop() || paragraphs[0];
       let chosen: ExtractedFrame | null = null;
+      let target: SectionParagraph | undefined;
       if (frames.length === 1) {
         chosen = frames[0];
+        target = fallbackTarget;
+      } else if (!paragraphs.length) {
+        options.onProgress?.('配图校验', '找不到可判断的段落，移除这张配图');
+        drop();
+        continue;
       } else {
         try {
           const candidates = frames.map((frame) => ({
             seconds: frame.seconds,
             base64: fs.readFileSync(frame.path).toString('base64'),
           }));
-          const answer = await options.choose(buildAlignmentParts(paragraph, placeholder.alt, candidates));
+          const answer = await options.choose(buildPlacementParts(paragraphs, placeholder.alt, candidates));
           options.signal?.throwIfAborted();
-          const choice = parseAlignmentChoice(answer, frames.length);
-          if (choice === 0) {
-            options.onProgress?.('配图校验', '模型判断候选帧都不匹配，移除这张配图');
-            urls[index] = null;
-            dropped += 1;
+          const choice = parsePlacementChoice(answer, paragraphs.length, frames.length);
+          if (!choice || choice.candidate === 0 || choice.paragraph === 0) {
+            options.onProgress?.('配图校验', '模型判断没有匹配的段落/截图，移除这张配图');
+            drop();
             continue;
           }
-          if (choice !== null) {
-            chosen = frames[choice - 1];
-            options.onProgress?.(
-              '配图校验',
-              `选中候选 ${choice}（${formatFrameTimestamp(chosen.seconds)}）`
-            );
-          } else {
-            // 模型没有给出可解析编号：宁可不配图，也不把未确认的截图塞进去
-            options.onProgress?.('配图校验', '校验未返回明确编号，移除这张配图');
-            urls[index] = null;
-            dropped += 1;
-            continue;
-          }
+          chosen = frames[choice.candidate - 1];
+          target = paragraphs[choice.paragraph - 1];
+          options.onProgress?.(
+            '配图校验',
+            `选中段落 ${choice.paragraph} / 候选 ${choice.candidate}（${formatFrameTimestamp(chosen.seconds)}）`
+          );
         } catch (error: any) {
           options.signal?.throwIfAborted();
           options.onProgress?.('配图校验', '校验请求失败，移除未确认的配图：' + (error?.message || String(error)));
-          urls[index] = null;
-          dropped += 1;
+          drop();
           continue;
         }
       }
 
       if (!chosen) {
-        urls[index] = null;
+        drop();
         continue;
       }
-      urls[index] = options.saveFrame(chosen, placeholder, index);
+      const url = options.saveFrame(chosen, placeholder, index);
+      if (!url) {
+        drop();
+        continue;
+      }
+      placements.push({ placeholder, url, ...(target ? { target } : {}) });
     }
   } finally {
     for (const dir of tempDirs) {
@@ -324,6 +494,9 @@ export async function alignAndReplaceFrames(options: AlignFrameOptions): Promise
     }
   }
 
-  const replaced = replaceFramePlaceholdersInOrder(article, urls);
-  return { article: replaced.markdown, count: replaced.replaced, dropped };
+  return {
+    article: placeFrameImages(article, placements),
+    count: placements.filter((placement) => Boolean(placement.url)).length,
+    dropped,
+  };
 }
