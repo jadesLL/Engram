@@ -32,10 +32,6 @@ test('pageCommandsOf：认 pages 的读写动作，跳过全局开关与命令�
       { action: 'write', target: 'Wiki/概念/甲.md' },
     ]
   );
-  assert.deepEqual(
-    pageCommandsOf('engram pages insert pos_ab12cd34ef --file -'),
-    [{ action: 'insert', target: 'pos_ab12cd34ef' }]
-  );
   // 不是 engram / 不是 pages：不给预览添乱
   assert.deepEqual(pageCommandsOf('git status'), []);
   assert.deepEqual(pageCommandsOf('engram search 甲'), []);
@@ -44,7 +40,6 @@ test('pageCommandsOf：认 pages 的读写动作，跳过全局开关与命令�
 test('writePathOf：标题引用不算可预览路径', () => {
   assert.equal(writePathOf({ action: 'write', target: 'Wiki/概念/甲.md' }), 'Wiki/概念/甲.md');
   assert.equal(writePathOf({ action: 'write', target: '甲概念' }), '');
-  assert.equal(writePathOf({ action: 'insert', target: 'pos_ab12cd34ef' }), '');
 });
 
 test('probeOfMarkdownLine：去掉 Markdown 标记，留下渲染后的文字', () => {

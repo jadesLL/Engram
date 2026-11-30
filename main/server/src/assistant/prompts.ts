@@ -7,7 +7,6 @@
 
 import path from 'node:path';
 import { findPlaybook, findPlaybookById } from './playbooks.js';
-import type { PositionRefInput } from './positions.js';
 import {
   INBOX_DIR,
   isChatAttachmentPath,
@@ -89,7 +88,7 @@ const CHAT_ATTACHMENT_NOTE = [
  * 用户从知识库里挑选的整份文件（Wiki 页面 / 原始资料）。
  *
  * 与收集箱附件是两条通道：收集箱是用户还没整理的暂存输入，知识库文件是正式内容，
- * 因此提示词按知识库的读/写规则说明（Wiki 可整页写，原始资料只允许位置插入）。
+ * 因此提示词按知识库的读/写规则说明（Wiki 可整页写，原始资料只读）。
  */
 export interface ChatLibraryFile {
   /** vault 相对路径：Wiki/概念/产品.md 或 原始资料/文档/年报.pdf */
@@ -141,12 +140,12 @@ export function normalizeLibraryFiles(context?: InterfaceContext): ChatLibraryFi
 
 /**
  * 知识库文件引用的处理口径（可信指令）：
- * 允许 Agent 读整份内容；写入仍按既有边界——Wiki 可整页写，原始资料只允许位置令牌插入。
+ * 允许 Agent 读整份内容；写入仍按既有边界——Wiki 可整页写，原始资料只读。
  */
 const LIBRARY_FILES_NOTE = [
   '本次消息附带的是用户在知识库里选定的文件（知识库内容，不是收集箱）：',
   '读：Wiki 页面用 `engram pages read <路径>`；原始资料文件用 `engram files read <路径>`（没有提取文本时用 `engram files raw <路径> --out <临时文件>` 取原件，图片再用你自己的图片读取工具看）。',
-  '改：Wiki 页面可按既有规则用 `engram pages write`；原始资料 Markdown 只允许在用户引用正文位置后用 `engram pages insert` 局部插入，其它原始资料文件不要直接改；不要移动、改名或删除这些文件，除非用户明确要求。',
+  '改：Wiki 页面可按既有规则用 `engram pages write`；原始资料文件不要直接改，也不要移动、改名或删除，除非用户明确要求。',
   '用户没有说明要做什么时，先简要说明每份文件讲了什么，不要自行入库或改写。',
 ].join('');
 
@@ -155,15 +154,6 @@ export interface InterfaceContext {
   currentPage?: { id?: string; title?: string; path?: string };
   currentFile?: { path?: string; name?: string };
   selection?: string;
-  /**
-   * 用户在编辑页引用的正文位置（「让 Agent 写在这里」）。
-   * 起跑时由 runner 校验并换成一枚 pos_xxx 令牌，令牌才是指令；引用本身是不可信定位线索。
-   */
-  positionRef?: PositionRefInput;
-  /** 服务端生成的位置令牌（只进任务文本，不落 run context） */
-  positionToken?: string;
-  /** 位置在起跑前就失效时的原因：告知 Agent 不要写页面、请用户重新引用 */
-  positionError?: string;
   /** 随消息附上的对话附件 / 收集箱文件（规整口径见 normalizeInboxFiles；按路径区分两类） */
   inboxFiles?: ChatInboxFile[];
   /** 随消息引用的知识库文件（整份交给 Agent 读，必要时按知识库规则修改） */
@@ -180,7 +170,7 @@ export interface InterfaceContext {
 
 const STANDING_RULES = [
   '【Engram 内置 Agent 约定】（Engram 是个人知识大脑，不内置 AI：读、写、提炼都由你完成）',
-  '1. 读写知识库只用 `engram` 命令（已在 PATH 里；连接信息由 ~/.engram/config.json 提供，`engram status` 可看连接与计数）：search / pages list|read|related|evidence|write|insert|rename|move|delete|asset / files list|read|raw|add / inbox list|read|raw|add|write|convert / names check|propose|list|audit|answer / chat save / research begin|submit。不要用文件或 shell 工具直接改知识库目录，也不要把知识库内容拷到工作目录再改；加 `--json` 拿机器可读输出。',
+  '1. 读写知识库只用 `engram` 命令（已在 PATH 里；连接信息由 ~/.engram/config.json 提供，`engram status` 可看连接与计数）：search / pages list|read|related|evidence|write|rename|move|delete|asset / files list|read|raw|add / inbox list|read|raw|add|write|convert / names check|propose|list|audit|answer / chat save / research begin|submit。不要用文件或 shell 工具直接改知识库目录，也不要把知识库内容拷到工作目录再改；加 `--json` 拿机器可读输出。',
   '2. 需要作业规范时先跑 `engram guide`（完整流程 Map→Normalize→Retrieve→Plan→Critic→Compose→Verify→Commit 与页面模板）；具体作业手法与纪律用 `engram skill list` 看清单，再 `engram skill show <name>` 取全文。',
   '3. 引用事实必须逐字来自命令返回的原文；写页面走 `engram pages write`（服务端会逐字校验证据并做两来源门禁：新建概念/实体页需 ≥2 个不同原始资料路径各 1 条引文，或单一来源 ≥2 条；已有页面增量更新不受限）。',
   '4. 用中文回答：先给结论，再给依据；不确定就说不确定。',
@@ -199,7 +189,7 @@ const STANDING_RULES = [
   // 图片是 md 父项的私有资产：CLI 只能把它落成文件，识别仍由 Agent 自己的图片工具做。
   '10. 需要看图时用 `engram pages asset <页面引用> --out <临时文件>`（正文里的 `/media/<父项id>/<文件名>` 引用）或 `engram files raw <原始资料路径> --out <临时文件>` 把原件落成文件，再用你自己的图片读取工具看；没有全局图片清单，图片也不会出现在 files/pages 清单里。图片不能作为原始资料上传，你也不需要为它建页。',
   '11. 任何写操作前先读 `AIWorks/log/log.md`（`engram pages read AIWorks/log/log.md`）了解最近状态；你的写操作由服务端自动记入操作日志，无需手工记录。提炼作业收到指令后先 `engram files list --pending` 索引待提炼清单，然后逐份串行处理：读一份、`engram pages write` 提交成功，再处理下一份，不要批量读完统一写页。',
-  '12. AIWorks 对 Agent 是只读区；整页写入与改名/移动/删除只允许 `Wiki/`。原始资料 Markdown 只能通过用户引用的位置令牌做局部插入（`engram pages insert`），不能用 `engram pages write` 覆盖。删除用 `engram pages delete`（只做软删除入回收站，可恢复；不提供清空回收站）。页面改名/移动用 `engram pages rename` / `engram pages move`（保持页面 ID 与图谱边，重命名会重定向引用双链）。实体页固定结构：## 当前理解 / ## 相关页面 / ## 时间线；改写不搬运、无依据不编造；[[双链]] 只指已有或本次新建页。',
+  '12. AIWorks 对 Agent 是只读区；整页写入与改名/移动/删除只允许 `Wiki/`。原始资料（含 `原始资料/` 下的 Markdown）对 Agent 是只读区，不能用 `engram pages write` 覆盖，也不做局部插入。删除用 `engram pages delete`（只做软删除入回收站，可恢复；不提供清空回收站）。页面改名/移动用 `engram pages rename` / `engram pages move`（保持页面 ID 与图谱边，重命名会重定向引用双链）。实体页固定结构：## 当前理解 / ## 相关页面 / ## 时间线；改写不搬运、无依据不编造；[[双链]] 只指已有或本次新建页。',
   '13. 资料里查不到、又必须有个说法时（同名主体区分、客户身份口径等）：能自查的先自查（`engram search` 全库、读原文比对），仍无定论就按证据取最可信的写法落页，并在正文标注「待核实」与依据——不编造、不空等。',
   // 公司工商全名是唯一允许打断用户的场景（与 lib/entityNameChecks.ts、engram guide 同口径）：
   // 核查 → 问许可 → 回填 → 联网查 → 回填全名 → 再问改名 → 由服务端执行改名。
@@ -235,22 +225,6 @@ export function buildTask(
   if (context?.selection?.trim()) {
     lines.push(`用户选中文字：\n${context.selection.trim().slice(0, 4000)}`);
   }
-  if (context?.positionRef) {
-    const ref = context.positionRef;
-    const heading = (Array.isArray(ref.headingPath) ? ref.headingPath : [])
-      .map((item) => String(item ?? '').trim())
-      .filter(Boolean)
-      .join(' → ');
-    const positionLines = [`用户引用了正文位置：《${ref.pageTitle || '(未命名页面)'}》${heading ? ` · ${heading}` : ''}`];
-    if (ref.anchorText) positionLines.push(`锚点原文：\n${String(ref.anchorText).trim().slice(0, 1200)}`);
-    if (ref.before) positionLines.push(`上文摘录：${String(ref.before).trim().slice(-160)}`);
-    if (ref.after) positionLines.push(`下文摘录：${String(ref.after).trim().slice(0, 160)}`);
-    if (context.positionToken) positionLines.push(`位置标记：${context.positionToken}`);
-    lines.push(positionLines.join('\n'));
-  }
-  if (context?.positionError) {
-    lines.push(`用户引用的正文位置已失效：${context.positionError}`);
-  }
   // 附件路径只当定位线索放进不可信块；「该怎么处理」作为可信说明单独追加在后面。
   // 对话附件与收集箱文件分开说：前者只是本轮输入，后者是用户待整理的暂存资产。
   const attachments = normalizeInboxFiles(context);
@@ -278,22 +252,6 @@ export function buildTask(
   if (chatAttachments.length) parts.push(CHAT_ATTACHMENT_NOTE);
   if (inboxFiles.length) parts.push(INBOX_FILES_NOTE);
   if (libraryFiles.length) parts.push(LIBRARY_FILES_NOTE);
-  if (context?.positionToken) {
-    parts.push([
-      '【本轮位置写入】用户把光标停在正文的某个块之后，并把位置引用随这条消息发了过来。',
-      `需要往正文写内容时，用 \`engram pages insert ${context.positionToken} --file -\` 提交 Markdown（正文走 stdin 或 --file）；`,
-      '它只把内容插到引用的块之后，不会整页重写。不要用 `engram pages write` 覆盖整页，也不要猜位置或按字符偏移硬写。',
-      '引用的页面可能是 `Wiki/` 页面，也可能是 `原始资料/` 下的 Markdown：两种都用 `engram pages insert` 落笔；原始资料对 `pages write` 仍是只读区，绝不整页覆盖。',
-      '写入前先用 `engram pages read <页面引用>` 看一眼上下文；写完在回答里说清楚插到了哪一节。',
-      '位置标记一次有效；工具返回「锚点失效 / 前文后文已变化」说明页面已被改动，不要硬写，先用 `engram ask` 请用户重新引用位置。',
-    ].join(''));
-  }
-  if (context?.positionError) {
-    parts.push([
-      '【本轮位置写入】用户引用了正文位置，但起跑时校验失败（位置已失效）。',
-      '本轮不要写页面，也不要猜位置；先在回答里说明位置失效，请用户重新引用。',
-    ].join(''));
-  }
   if (history.length) {
     // 助手正文按步分段落库，同一轮的连续段落并回一条再进 transcript
     const merged: Array<{ role: 'user' | 'assistant'; content: string }> = [];
