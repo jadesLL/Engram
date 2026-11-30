@@ -6,7 +6,7 @@
       'sidebar-full': app.sidebarFull,
       'sidebar-resizing': sidebarResizing,
       'chat-dock-open': chatDockOpen,
-      /* AI 首页的 Agent 工作台：左栏知识库/历史对话 + 中栏对话 + 右侧修改预览 */
+      /* 满窗 Agent 的工作台：左栏知识库/历史对话 + 中栏对话 + 右侧修改预览（不限进入页面） */
       'agent-workspace': agentWorkspace,
       'agent-preview-on': workspacePreviewOn,
       'chat-dragging': app.chatDragging,
@@ -218,7 +218,7 @@
     </transition>
 
     <!-- Agent 工作台右栏：Agent 写入知识库时实时预览被改的页面与段落。
-         仅在 AI 首页、且左右两栏都放得下时出现（放不下时侧栏让位或预览暂时收起）。 -->
+         满窗 Agent（任一进入页面）且左右两栏放得下时出现；放不下时侧栏让位或预览暂时收起。 -->
     <AgentChangePreview
       v-if="agentWorkspace"
       v-show="workspacePreviewOn"
@@ -653,8 +653,10 @@ if (isTouchPointer() && sidebarWidth.value < DEFAULT_SIDEBAR) {
   sidebarWidth.value = DEFAULT_SIDEBAR;
 }
 
-/* ===== AI 首页 Agent 工作台（2026-11-30） =====
- * 从首页打开内置 Agent 时，expanded 档按三栏排：左栏「知识库 / 历史对话」、中栏对话、右栏修改预览。
+/* ===== 内置 Agent 工作台（2026-11-30） =====
+ * expanded 档的满窗 Agent 一律按三栏排：左栏「知识库 / 历史对话」、中栏对话、右栏修改预览。
+ * 入口不限——AI 首页提问、左侧 ✨、在文章 / 设置里把停靠卡片点「全屏」，落到的都是这一页
+ * （2026-11-30 用户口径：从侧边栏 AI 打开最大化，和从 AI 首页打开是同一个页面）。
  * 首页提问（每次都开新会话）进工作台时左栏直接停在历史对话，其它入口默认知识库。
  * 历史对话复用 ChatSessionPanel（与抽屉里的会话列表同一份组件，不另写一套）；
  * 预览给对话留出的最小宽度是 MIN_CHAT_WITH_PREVIEW：三栏放不下先让侧栏临时让位，
@@ -679,9 +681,7 @@ const workspaceAutoOpenedSidebar = ref(false);
 const sidebarYieldedToWorkspace = ref(false);
 
 const agentWorkspace = computed(() =>
-  route.path === '/page'
-  && !route.query.file
-  && app.chatDrawerOpen
+  app.chatDrawerOpen
   && app.chatDrawerMode === 'full'
   && sizeClass.value === 'expanded'
   && !app.sidebarFull
@@ -792,6 +792,9 @@ watch(
       sidebarTab.value = 'kb';
       workspaceEntryTab.value = 'kb';
       previewSuppressed.value = false;
+      // 侧栏是工作台自己展开的：退出时收回去（用户原本就开着 / 自己又开过的不动）；
+      // 满窗目录（sidebarFull）是用户主动接管的形态，不能在这里关掉
+      if (workspaceAutoOpenedSidebar.value && !app.sidebarFull) app.sidebarOpen = false;
       workspaceAutoOpenedSidebar.value = false;
       sidebarYieldedToWorkspace.value = false;
       return;
@@ -2133,13 +2136,15 @@ onUnmounted(() => {
  * 设置页（2026-11 版式评审 P0-1）：进入设置后收起知识库栏。
  * 设置有自己的左栏导航，再并排一棵知识库树会把内容压到 750px 左右，
  * 读起来像「知识库旁边挂了个设置面板」。收起只影响设置路由，离开即恢复。
+ * 例外是满窗 Agent 工作台：Agent 已经盖住设置正文，左栏要回到「知识库 / 历史对话」
+ * 页签，和从 AI 首页打开是同一页（2026-11-30 用户口径）；退出工作台即恢复设置页版式。
  */
 @media (min-width: 769px) {
-  .layout.settings-open .sidebar,
-  .layout.settings-open .resizer {
+  .layout.settings-open:not(.agent-workspace) .sidebar,
+  .layout.settings-open:not(.agent-workspace) .resizer {
     display: none;
   }
-  .layout.settings-open .content {
+  .layout.settings-open:not(.agent-workspace) .content {
     padding-left: 64px;
   }
 }
