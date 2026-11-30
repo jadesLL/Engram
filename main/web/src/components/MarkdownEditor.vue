@@ -228,8 +228,17 @@
     />
 
     <!-- 语音输入悬浮入口：编辑区右下角，离光标/手都近；菜单里换麦克风与识别引擎。
+         按钮可以拖动（只在本编辑区内，拖不出去），位置会记住；拖动与点击靠位移阈值区分。
          Ctrl+Shift+Space 直接开始/停止，Esc 取消（见 bindVoiceShortcuts）。 -->
-    <div v-if="editorUiReady" ref="voiceFabEl" class="voice-fab-wrap">
+    <div
+      v-if="editorUiReady"
+      ref="voiceFabEl"
+      class="voice-fab-wrap"
+      :class="{ 'is-parked': voiceFabPos, 'is-dragging': voiceFabDragging }"
+      :style="voiceFabStyle"
+      @pointerdown="onVoiceFabPointerDown"
+      @mousedown.prevent
+    >
       <button
         type="button"
         class="voice-fab-more"
@@ -237,7 +246,7 @@
         aria-label="语音输入选项（麦克风 / 识别引擎）"
         v-tooltip="'语音输入选项'"
         @mousedown.prevent
-        @click.stop="toggleVoiceMenu"
+        @click.stop="toggleVoiceMenuFromFab"
       >
         <Icon name="chevron-up" :size="13" />
       </button>
@@ -248,7 +257,7 @@
         :aria-label="voiceStage === 'recording' ? '停止语音输入' : '语音输入（Ctrl+Shift+Space）'"
         v-tooltip="voiceStage === 'recording' ? '停止（Ctrl+Shift+Space）' : '语音输入（Ctrl+Shift+Space）'"
         @mousedown.prevent
-        @click.stop="handleVoiceFab"
+        @click.stop="handleVoiceFabFromFab"
       >
         <Icon :name="voiceStage === 'recording' ? 'square' : 'mic'" :size="19" />
       </button>
@@ -522,6 +531,14 @@ import {
   type VoiceDevicePreference,
   type VoiceInputDevice,
 } from '../lib/voiceInput';
+import {
+  clampVoiceFabPosition,
+  isVoiceFabDrag,
+  loadVoiceFabPosition,
+  saveVoiceFabPosition,
+  voiceFabAreaVisible,
+  type VoiceFabPoint,
+} from '../lib/voiceFabDrag';
 import EditorImageResizer from './EditorImageResizer.vue';
 import EditorTableBar from './EditorTableBar.vue';
 import EditorAiDialog from './EditorAiDialog.vue';
@@ -3346,6 +3363,133 @@ const voiceMenuOpen = ref(false);
 const voiceMenuPos = ref({ top: 0, left: 0 });
 const voiceMenuEl = ref<HTMLElement | null>(null);
 const voiceFabEl = ref<HTMLElement | null>(null);
+/* 悬浮麦克风可拖动：位置以编辑区左上角为原点，拖到边上就收回来（不进侧栏、不盖状态栏外的 chrome），
+   位置按设备记在 localStorage；拖动与点击用位移阈值区分，拖完那一次 click 会被吞掉。 */
+const voiceFabPos = ref<VoiceFabPoint | null>(loadVoiceFabPosition());
+const voiceFabDragging = ref(false);
+const voiceFabStyle = computed(() =>
+  voiceFabPos.value ? { left: `${voiceFabPos.value.left}px`, top: `${voiceFabPos.value.top}px` } : undefined
+);
+let voiceFabDrag: {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  origin: VoiceFabPoint;
+  moved: boolean;
+} | null = null;
+let voiceFabClickBlocked = false;
+let voiceFabResizeObserver: ResizeObserver | null = null;
+
+function voiceFabAreaSize(): { width: number; height: number } | null {
+  const rect = wrapEl.value?.getBoundingClientRect();
+  return rect ? { width: rect.width, height: rect.height } : null;
+}
+
+/** 把落位收回编辑区：窗口变窄、右侧 Agent 卡片改正文宽度、切全屏后都跑一遍 */
+function clampVoiceFabIntoArea(): void {
+  if (!voiceFabPos.value) return;
+  const area = voiceFabAreaSize();
+  const fabRect = voiceFabEl.value?.getBoundingClientRect();
+  if (!area || !fabRect) return;
+  // 阅读模式 / 切页过渡时编辑区是 0 大小：这时收敛会把记住的位置挤到左上角，直接跳过
+  if (!voiceFabAreaVisible(area)) return;
+  const next = clampVoiceFabPosition(voiceFabPos.value, area, { width: fabRect.width, height: fabRect.height });
+  if (next.left !== voiceFabPos.value.left || next.top !== voiceFabPos.value.top) voiceFabPos.value = next;
+}
+
+function onVoiceFabPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) return;
+  const areaRect = wrapEl.value?.getBoundingClientRect();
+  const fabRect = voiceFabEl.value?.getBoundingClientRect();
+  if (!areaRect || !fabRect) return;
+  // 还没拖过时按钮是 CSS 的「右下角」定位：先把当前位置换算成编辑区坐标记下来，
+  // 真的开始拖动（过阈值）才切到 left/top——单纯点一下不会把默认位钉住
+  const origin = clampVoiceFabPosition(
+    { left: fabRect.left - areaRect.left, top: fabRect.top - areaRect.top },
+    { width: areaRect.width, height: areaRect.height },
+    { width: fabRect.width, height: fabRect.height }
+  );
+  voiceFabDrag = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    origin,
+    moved: false,
+  };
+  voiceFabClickBlocked = false;
+  // 不用 setPointerCapture：capture 会把拖动后的 click 改派到父级，麦克风按钮自身的点击就丢了。
+  // 改成 window 上监听 move/up，拖出编辑区也能跟手，点击目标仍是原来那颗按钮。
+  bindVoiceFabDragListeners();
+}
+
+function bindVoiceFabDragListeners(): void {
+  window.addEventListener('pointermove', onVoiceFabPointerMove);
+  window.addEventListener('pointerup', onVoiceFabPointerUp);
+  window.addEventListener('pointercancel', onVoiceFabPointerUp);
+}
+
+function unbindVoiceFabDragListeners(): void {
+  window.removeEventListener('pointermove', onVoiceFabPointerMove);
+  window.removeEventListener('pointerup', onVoiceFabPointerUp);
+  window.removeEventListener('pointercancel', onVoiceFabPointerUp);
+}
+
+function onVoiceFabPointerMove(event: PointerEvent): void {
+  const drag = voiceFabDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  const dx = event.clientX - drag.startX;
+  const dy = event.clientY - drag.startY;
+  if (!drag.moved) {
+    if (!isVoiceFabDrag(dx, dy)) return;
+    drag.moved = true;
+    voiceFabDragging.value = true;
+    // 切到 left/top 定位的那一刻位置不变，只是后续按拖动量算
+    voiceFabPos.value = drag.origin;
+    // 菜单贴着旧位置弹着，拖动时先收起，松手后再点开
+    closeVoiceMenu();
+  }
+  event.preventDefault();
+  const area = voiceFabAreaSize();
+  const fabRect = voiceFabEl.value?.getBoundingClientRect();
+  if (!area || !fabRect) return;
+  voiceFabPos.value = clampVoiceFabPosition(
+    { left: drag.origin.left + dx, top: drag.origin.top + dy },
+    area,
+    { width: fabRect.width, height: fabRect.height }
+  );
+}
+
+function onVoiceFabPointerUp(event: PointerEvent): void {
+  const drag = voiceFabDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  voiceFabDrag = null;
+  voiceFabDragging.value = false;
+  unbindVoiceFabDragListeners();
+  if (!drag.moved) return;
+  // 拖动结束的 pointerup 之后浏览器还会补一次 click：吞掉它，别让「拖一下」变成「开始录音」
+  voiceFabClickBlocked = true;
+  window.setTimeout(() => {
+    voiceFabClickBlocked = false;
+  }, 0);
+  if (voiceFabPos.value) saveVoiceFabPosition(voiceFabPos.value);
+}
+
+/** 悬浮麦克风本体：拖动刚结束时忽略那一次 click，其余照旧 */
+function handleVoiceFabFromFab(): void {
+  if (voiceFabClickBlocked) return;
+  handleVoiceFab();
+}
+
+/** 麦克风旁的小箭头：同上，拖动后不弹菜单 */
+function toggleVoiceMenuFromFab(): void {
+  if (voiceFabClickBlocked) return;
+  toggleVoiceMenu();
+}
+
+// 编辑器渲染出来后按当前编辑区尺寸收回一次（上次记住的位置可能已在更小的窗口里）
+watch(editorUiReady, (ready) => {
+  if (ready) void nextTick(clampVoiceFabIntoArea);
+});
 const voiceDevices = ref<VoiceInputDevice[]>([]);
 // 上次选过的麦克风/引擎在直接按快捷键或点悬浮麦克风时也要生效，不能只在打开菜单后才读
 const voiceDevice = ref<VoiceDevicePreference>(loadVoiceDevicePreference());
@@ -3491,6 +3635,7 @@ function positionVoiceHud(range: Range | null): void {
 function onVoiceViewportChange(): void {
   voiceMobile.value = window.matchMedia('(max-width: ' + BP_MOBILE + 'px)').matches;
   if (voiceMenuOpen.value) positionVoiceMenu();
+  clampVoiceFabIntoArea();
 }
 
 /** 语音状态（可用引擎 / 自动选择理由 / 最大时长） */
@@ -4629,6 +4774,9 @@ onUnmounted(() => {
   unregisterInsertBack?.();
   unregisterInsertBack = null;
   unbindVoiceShortcuts();
+  unbindVoiceFabDragListeners();
+  voiceFabResizeObserver?.disconnect();
+  voiceFabResizeObserver = null;
   voiceRecorder.cancel();
   window.removeEventListener('resize', onAiMenuResize);
   closeInlineInsert();
@@ -4700,6 +4848,12 @@ onMounted(() => {
     return false;
   });
   bindVoiceShortcuts();
+  // 悬浮麦克风的落位随编辑区尺寸收敛：抽屉开合、切全屏、旋屏都走这里，不只看 window resize
+  clampVoiceFabIntoArea();
+  if (typeof ResizeObserver !== 'undefined') {
+    voiceFabResizeObserver = new ResizeObserver(() => clampVoiceFabIntoArea());
+    if (wrapEl.value) voiceFabResizeObserver.observe(wrapEl.value);
+  }
   // 从手机档放大到桌面档（折叠屏展开 / 旋屏）：这些手机档浮层直接收起
   mobileViewport.addEventListener('change', onMobileViewportChange);
 });
@@ -5391,7 +5545,19 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   display: flex;
   align-items: flex-end;
   gap: 4px;
+  /* 拖动时不触发页面滚动/文字选择；触摸屏点按仍按 pointer 事件走 */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
+/* 拖过之后用 left/top 定位：必须撤掉默认的 right/bottom，否则四个偏移同时生效会把按钮拉成一条 */
+.voice-fab-wrap.is-parked {
+  right: auto;
+  bottom: auto;
+}
+.voice-fab-wrap.is-dragging { cursor: grabbing; }
+.voice-fab { cursor: grab; }
+.voice-fab-wrap.is-dragging .voice-fab { cursor: grabbing; }
 .voice-fab,
 .voice-fab-more {
   border: 1px solid var(--border);
