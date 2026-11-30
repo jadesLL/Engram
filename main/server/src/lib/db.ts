@@ -655,6 +655,18 @@ export function migrate() {
   // 本对话指定的模型（JSON {provider, model}）：只在本机生效，空 = 跟随控制台默认模型。
   // 刻意不进会话同步投影——对话模型属于「当前这台设备正在怎么跑」，跟到别的端会互相顶掉。
   ensureColumn('assistant_sessions', 'model_route', `TEXT NOT NULL DEFAULT ''`);
+  // 历史对话整理（2026-11-30）：置顶、自定义分组、手动排序与「整理时间」。
+  //  pinned      置顶标记：置顶会话单独排在最上面，不占用分组内的位置
+  //  pinned_at   置顶时刻：多个置顶之间按它稳定排序（按时间模式时仍按会话时间排）
+  //  group_id    自定义分组 id（空 = 未分组）；分组定义存在 session_groups 偏好里，随「会话」分类同步
+  //  sort_order  手动模式下的组内序号（同组内越小越靠前；其他排序模式忽略）
+  //  arranged_at 最近一次整理时刻：置顶/分组/序号跨端合并时按它判定谁更新，
+  //              不碰 updated_at（updated_at 是「最后一条消息」，不能拿来当整理时间）
+  ensureColumn('assistant_sessions', 'pinned', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('assistant_sessions', 'pinned_at', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('assistant_sessions', 'group_id', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn('assistant_sessions', 'sort_order', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('assistant_sessions', 'arranged_at', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('ingest_candidates', 'evidence_eligible', `INTEGER NOT NULL DEFAULT 0`);
   ensureColumn('semantic_events', 'status', `TEXT NOT NULL DEFAULT 'succeeded'`);
   ensureColumn('semantic_events', 'error', `TEXT NOT NULL DEFAULT ''`);

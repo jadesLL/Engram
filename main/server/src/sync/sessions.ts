@@ -121,6 +121,12 @@ export interface SessionSnapshotSession {
   titleSource: string;
   createdAt: string;
   updatedAt: string;
+  /** 置顶 / 分组 / 手动序号 / 整理时刻（见 assistant/repository.ts 的 SessionDto） */
+  pinned: number;
+  pinnedAt: string;
+  groupId: string;
+  sortOrder: number;
+  arrangedAt: string;
 }
 
 export interface SessionSnapshotMessage {
@@ -220,7 +226,8 @@ export function isSystemSession(sessionId: string): boolean {
 export function collectSessionSnapshot(sessionId: string): SessionSnapshot | null {
   const row = db
     .prepare(
-      `SELECT id, title, summary, archived, title_source, created_at, updated_at
+      `SELECT id, title, summary, archived, title_source, created_at, updated_at,
+              pinned, pinned_at, group_id, sort_order, arranged_at
        FROM assistant_sessions WHERE id = ?`
     )
     .get(sessionId) as any;
@@ -293,6 +300,11 @@ export function collectSessionSnapshot(sessionId: string): SessionSnapshot | nul
       titleSource: str(row.title_source),
       createdAt: str(row.created_at),
       updatedAt: str(row.updated_at),
+      pinned: Number(row.pinned || 0),
+      pinnedAt: str(row.pinned_at),
+      groupId: str(row.group_id),
+      sortOrder: Number(row.sort_order || 0),
+      arrangedAt: str(row.arranged_at),
     },
     messages,
     runs,
@@ -329,6 +341,11 @@ function fingerprintOf(session: {
   updated_at: string;
   archived: number;
   title_source: string;
+  pinned: number;
+  pinned_at: string;
+  group_id: string;
+  sort_order: number;
+  arranged_at: string;
   n: number;
   bytes: number;
   last_at: string;
@@ -340,6 +357,11 @@ function fingerprintOf(session: {
       str(session.updated_at),
       Number(session.archived || 0),
       str(session.title_source),
+      Number(session.pinned || 0),
+      str(session.pinned_at),
+      str(session.group_id),
+      Number(session.sort_order || 0),
+      str(session.arranged_at),
       Number(session.n || 0),
       Number(session.bytes || 0),
       str(session.last_at),
@@ -354,7 +376,9 @@ function fingerprintOf(session: {
 export function sessionFingerprint(sessionId: string): string {
   const row = db
     .prepare(
-      `SELECT id, title, updated_at, archived, title_source FROM assistant_sessions WHERE id = ?`
+      `SELECT id, title, updated_at, archived, title_source,
+              pinned, pinned_at, group_id, sort_order, arranged_at
+       FROM assistant_sessions WHERE id = ?`
     )
     .get(sessionId) as any;
   if (!row) return '';
@@ -434,14 +458,23 @@ export function mergeSessionSnapshot(
   db.transaction(() => {
     db.prepare(
       `INSERT INTO assistant_sessions(id, title, summary, archived, title_source, created_at, updated_at,
+                                      pinned, pinned_at, group_id, sort_order, arranged_at,
                                       origin_node_id, origin_node_label)
-       VALUES(@id, @title, @summary, @archived, @titleSource, @createdAt, @updatedAt, @origin, @originLabel)
+       VALUES(@id, @title, @summary, @archived, @titleSource, @createdAt, @updatedAt,
+              @pinned, @pinnedAt, @groupId, @sortOrder, @arrangedAt, @origin, @originLabel)
        ON CONFLICT(id) DO UPDATE SET
          title = CASE WHEN excluded.updated_at >= assistant_sessions.updated_at THEN excluded.title ELSE assistant_sessions.title END,
          summary = CASE WHEN excluded.updated_at >= assistant_sessions.updated_at THEN excluded.summary ELSE assistant_sessions.summary END,
          archived = CASE WHEN excluded.updated_at >= assistant_sessions.updated_at THEN excluded.archived ELSE assistant_sessions.archived END,
          title_source = CASE WHEN excluded.updated_at >= assistant_sessions.updated_at THEN excluded.title_source ELSE assistant_sessions.title_source END,
          updated_at = MAX(assistant_sessions.updated_at, excluded.updated_at),
+         -- 整理字段（置顶/分组/序号）用 arranged_at 判定新旧：整理不改 updated_at，
+         -- 否则「置顶一下」会把会话顶成最近活动，也会让聊天时间线错乱。
+         pinned = CASE WHEN COALESCE(excluded.arranged_at, '') >= COALESCE(assistant_sessions.arranged_at, '') THEN excluded.pinned ELSE assistant_sessions.pinned END,
+         pinned_at = CASE WHEN COALESCE(excluded.arranged_at, '') >= COALESCE(assistant_sessions.arranged_at, '') THEN excluded.pinned_at ELSE assistant_sessions.pinned_at END,
+         group_id = CASE WHEN COALESCE(excluded.arranged_at, '') >= COALESCE(assistant_sessions.arranged_at, '') THEN excluded.group_id ELSE assistant_sessions.group_id END,
+         sort_order = CASE WHEN COALESCE(excluded.arranged_at, '') >= COALESCE(assistant_sessions.arranged_at, '') THEN excluded.sort_order ELSE assistant_sessions.sort_order END,
+         arranged_at = MAX(COALESCE(assistant_sessions.arranged_at, ''), COALESCE(excluded.arranged_at, '')),
          origin_node_id = CASE WHEN COALESCE(assistant_sessions.origin_node_id, '') = '' THEN excluded.origin_node_id ELSE assistant_sessions.origin_node_id END,
          -- 设备名以**推来的那份**为准（中枢给的是「中枢配置里的成员名」，成员端给的是它学到的同一个名字）：
          -- 空的不覆盖（旧端不带名字），旧行里存的主机名会被后续广播/清单刷成用户认得的名字
@@ -454,6 +487,11 @@ export function mergeSessionSnapshot(
       titleSource: session.titleSource || 'default',
       createdAt: session.createdAt || now(),
       updatedAt: session.updatedAt || now(),
+      pinned: Number(session.pinned || 0) ? 1 : 0,
+      pinnedAt: str(session.pinnedAt),
+      groupId: str(session.groupId),
+      sortOrder: Math.trunc(Number(session.sortOrder || 0)),
+      arrangedAt: str(session.arrangedAt),
       origin: fromNodeId || '',
       originLabel: fromNodeLabel || '',
     });
@@ -554,7 +592,9 @@ export function sessionManifest(): SessionManifestEntry[] {
   const rows = db
     .prepare(
       `${syncableAggregateCtes('PARTITION BY m.session_id')}
-       SELECT s.id, s.title, s.updated_at, s.archived, s.title_source, s.origin_node_id, s.origin_node_label,
+       SELECT s.id, s.title, s.updated_at, s.archived, s.title_source,
+              s.pinned, s.pinned_at, s.group_id, s.sort_order, s.arranged_at,
+              s.origin_node_id, s.origin_node_label,
               COALESCE(a.n, 0) AS n, COALESCE(a.bytes, 0) AS bytes, COALESCE(a.last_at, '') AS last_at
        FROM assistant_sessions s
        LEFT JOIN agg a ON a.sid = s.id

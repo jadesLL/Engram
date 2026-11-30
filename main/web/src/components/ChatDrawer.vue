@@ -80,6 +80,19 @@
       <span class="chat-spacer" />
       <!-- 会话与配置组 | 分隔线 | 窗口控制组：避免 6 枚纯图标连续平铺导致误点 -->
       <button
+        v-if="workspace"
+        class="btn icon preview-toggle"
+        type="button"
+        :class="{ on: previewOpen }"
+        :disabled="previewDisabled"
+        v-tooltip="previewDisabled ? '窗口较窄：收起左侧栏后预览自动恢复' : (previewOpen ? '收起修改预览' : '显示修改预览')"
+        aria-label="修改预览"
+        :aria-pressed="Boolean(previewOpen)"
+        @click="emit('toggle-preview')"
+      >
+        <Icon name="panel-right" :size="15" />
+      </button>
+      <button
         class="btn icon session-toggle"
         type="button"
         :class="{ on: workspace ? historyOpen : chat.sessionPanelOpen }"
@@ -783,9 +796,16 @@ const props = defineProps<{
   workspace?: boolean;
   /** 工作台里左侧当前是否停在历史对话（按钮的按下态） */
   historyOpen?: boolean;
+  /** 工作台右侧的修改预览当前是否展开（头部预览开关的按下态） */
+  previewOpen?: boolean;
+  /** 窄窗口预览被临时收起（按钮置灰，提示先关侧栏） */
+  previewDisabled?: boolean;
 }>();
 
-const emit = defineEmits<{ (e: 'toggle-history'): void }>();
+const emit = defineEmits<{
+  (e: 'toggle-history'): void;
+  (e: 'toggle-preview'): void;
+}>();
 
 const router = useRouter();
 const app = useAppStore();
@@ -1949,6 +1969,10 @@ onMounted(() => {
   if (capabilities.value.runtime !== 'android-local') {
     closeSessionStream = openPageStream((ev) => {
       if (ev.type === 'session-changed') void chat.loadSessions();
+      // 分组定义 / 自动归档规则是会话侧偏好，对端改了也要刷新列表
+      if (ev.type === 'settings-changed' && (ev.key === 'session_groups' || ev.key === 'agent_session_policy')) {
+        void chat.loadSessions();
+      }
     });
   }
   // 会话列表要标「来自 <设备名>」：需要本机节点 id（同步状态），抽屉自己订阅一份

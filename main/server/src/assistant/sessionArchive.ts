@@ -116,6 +116,8 @@ export function autoArchiveIdleSessions(nowMs = Date.now()): string[] {
       `SELECT s.id FROM assistant_sessions s
        WHERE COALESCE(s.archived, 0) = 0
          AND COALESCE(s.system_key, '') = ''
+         -- 置顶 = 用户明确要留着：长期没聊也不自动收进已归档
+         AND COALESCE(s.pinned, 0) = 0
          AND s.updated_at < ?
          AND NOT EXISTS (
            SELECT 1 FROM assistant_runs r

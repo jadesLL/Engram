@@ -210,13 +210,21 @@
         :dock-reserved-left="dockReservedLeft"
         :workspace="agentWorkspace"
         :history-open="sidebarTab === 'history'"
+        :preview-open="workspacePreviewOn"
+        :preview-disabled="previewSuppressed"
         @toggle-history="toggleWorkspaceHistory"
+        @toggle-preview="toggleWorkspacePreview"
       />
     </transition>
 
     <!-- Agent 工作台右栏：Agent 写入知识库时实时预览被改的页面与段落。
          仅在 AI 首页、且左右两栏都放得下时出现（放不下时侧栏让位或预览暂时收起）。 -->
-    <AgentChangePreview v-if="workspacePreviewOn" class="agent-preview" />
+    <AgentChangePreview
+      v-if="agentWorkspace"
+      v-show="workspacePreviewOn"
+      class="agent-preview"
+      @collapse="collapseWorkspacePreview"
+    />
 
     <!-- 内置 Agent 最小化后的常驻状态：有轮次在跑时任何视图都看得到，点它回到对话 -->
     <AgentStatusPill />
@@ -656,6 +664,8 @@ const MIN_CHAT_WITH_PREVIEW = 420;
 const sidebarTab = ref<'kb' | 'history'>('kb');
 /** 工作台里为了给左栏腾地方暂时收起右栏预览（用户关掉侧栏或窗口变宽后自动恢复） */
 const previewSuppressed = ref(false);
+/** 用户主动收起预览（右侧预览栏的折叠按钮 / 对话头部按钮）：记住偏好，下次打开工作台仍按它 */
+const previewCollapsed = ref(localStorage.getItem('workspacePreviewOpen') === '0');
 /** 侧栏是工作台自动展开的：退出工作台时收回去，不改变用户原来的侧栏习惯 */
 const workspaceAutoOpenedSidebar = ref(false);
 /** 侧栏被工作台挤出去过：空间回来后自动放回（与 dock 的让位逻辑同一套口径） */
@@ -674,14 +684,16 @@ const sidebarTabs = computed(() =>
     ? [{ key: 'kb', label: '知识库' }, { key: 'history', label: '历史对话' }]
     : []
 );
-const workspacePreviewOn = computed(() => agentWorkspace.value && !previewSuppressed.value);
+const workspacePreviewOn = computed(() =>
+  agentWorkspace.value && !previewSuppressed.value && !previewCollapsed.value
+);
 /** 侧栏 + 对话 + 预览三栏都放得下时，正文（对话）还剩多宽 */
 const workspaceRoomWithPreview = computed(() =>
   viewportWidth.value - (sidebarWidth.value + CONTENT_SIDEBAR_INSET) - AGENT_PREVIEW_W
 );
-/** 这一帧侧栏实际还剩多少宽度（预览已收起时按无边预览算） */
+/** 这一帧侧栏实际还剩多少宽度（预览已经隐藏时不扣预览宽度） */
 const workspaceSidebarRoom = computed(() =>
-  previewSuppressed.value ? workspaceRoomWithPreview.value + AGENT_PREVIEW_W : workspaceRoomWithPreview.value
+  workspaceRoomWithPreview.value + (workspacePreviewOn.value ? 0 : AGENT_PREVIEW_W)
 );
 const workspaceSqueezesSidebar = computed(() =>
   agentWorkspace.value
@@ -698,6 +710,26 @@ function newWorkspaceSession() {
   void chat.createSession();
 }
 
+/** 对话头部的预览开关：收起后对话占满右侧，再点展开 */
+function toggleWorkspacePreview() {
+  if (!agentWorkspace.value || previewSuppressed.value) return;
+  const opening = previewCollapsed.value;
+  previewCollapsed.value = !previewCollapsed.value;
+  localStorage.setItem('workspacePreviewOpen', previewCollapsed.value ? '0' : '1');
+  // 后打开的一方优先：用户主动展开预览时，如果左栏还占着位置，先收起左栏
+  if (opening && app.sidebarOpen && workspaceRoomWithPreview.value < MIN_CHAT_WITH_PREVIEW) {
+    sidebarYieldedToWorkspace.value = true;
+    app.sidebarOpen = false;
+  }
+}
+
+/** 预览栏自己的「收起」按钮 */
+function collapseWorkspacePreview() {
+  if (!agentWorkspace.value || previewCollapsed.value) return;
+  previewCollapsed.value = true;
+  localStorage.setItem('workspacePreviewOpen', '0');
+}
+
 /**
  * 对话头部「会话列表」按钮：工作台里把左栏切到历史对话。
  * 侧栏可能为了让位收起了：先放回来；如果三栏放不下，宁可暂时收起右侧预览，
@@ -705,7 +737,9 @@ function newWorkspaceSession() {
  */
 function toggleWorkspaceHistory() {
   if (!app.sidebarOpen) {
-    if (workspaceRoomWithPreview.value < MIN_CHAT_WITH_PREVIEW) previewSuppressed.value = true;
+    if (workspacePreviewOn.value && workspaceRoomWithPreview.value < MIN_CHAT_WITH_PREVIEW) {
+      previewSuppressed.value = true;
+    }
     workspaceAutoOpenedSidebar.value = false;
     sidebarYieldedToWorkspace.value = false;
     app.sidebarOpen = true;
@@ -729,7 +763,7 @@ watch(
     // 抽屉里的会话面板在工作台由左栏承载，别同时弹一份
     chat.toggleSessionPanel(false);
     sidebarTab.value = 'kb';
-    if (!app.sidebarOpen && workspaceRoomWithPreview.value >= MIN_CHAT_WITH_PREVIEW) {
+    if (!app.sidebarOpen && workspaceSidebarRoom.value >= MIN_CHAT_WITH_PREVIEW) {
       workspaceAutoOpenedSidebar.value = true;
       app.sidebarOpen = true;
     }
@@ -935,7 +969,7 @@ function toggleSidebar() {
     sidebarYieldedToDock.value = false;
   }
   // 工作台窄窗口：打开左栏时先收起右栏预览，别把对话挤成一条缝
-  if (agentWorkspace.value && !previewSuppressed.value && workspaceRoomWithPreview.value < MIN_CHAT_WITH_PREVIEW) {
+  if (agentWorkspace.value && workspacePreviewOn.value && workspaceRoomWithPreview.value < MIN_CHAT_WITH_PREVIEW) {
     previewSuppressed.value = true;
   }
   workspaceAutoOpenedSidebar.value = false;
@@ -1666,6 +1700,10 @@ onMounted(() => {
         if (ev.type === 'settings-changed') {
           if (!homeBoard.editing) void homeBoard.load();
           void app.loadUiPreferences();
+          // 会话分组定义 / 自动归档规则属于会话侧偏好：对端改了要刷新历史对话列表
+          if (ev.key === 'session_groups' || ev.key === 'agent_session_policy') {
+            void chat.loadSessions();
+          }
           return;
         }
         if (ev.type === 'agent-question') {

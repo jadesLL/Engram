@@ -18,6 +18,15 @@
       >
         <Icon name="external" :size="13" />
       </button>
+      <button
+        class="cp-open cp-collapse"
+        type="button"
+        v-tooltip="'收起修改预览'"
+        aria-label="收起修改预览"
+        @click="emit('collapse')"
+      >
+        <Icon name="chevron-right" :size="14" />
+      </button>
     </header>
 
     <template v-if="target">
@@ -98,6 +107,8 @@ interface PreviewTarget {
   /** 这一轮里这页确实被写过（即使差分没命中，也说明内容更新过） */
   updated: boolean;
 }
+
+const emit = defineEmits<{ (e: 'collapse'): void }>();
 
 const router = useRouter();
 const chat = useChatStore();

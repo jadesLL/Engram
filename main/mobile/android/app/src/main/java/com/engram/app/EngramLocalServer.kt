@@ -599,6 +599,14 @@ class EngramLocalServer private constructor(private val context: Context) {
         put("/api/assistant/session-policy") {
             call.proxyAgent("PUT", "/api/assistant/session-policy", call.receiveText())
         }
+        // 历史对话整理：自定义分组与拖动顺序（与桌面端读写的同一份中枢会话数据）
+        get("/api/assistant/session-groups") { call.proxyAgent("GET", "/api/assistant/session-groups") }
+        put("/api/assistant/session-groups") {
+            call.proxyAgent("PUT", "/api/assistant/session-groups", call.receiveText())
+        }
+        post("/api/assistant/sessions/arrange") {
+            call.proxyAgent("POST", "/api/assistant/sessions/arrange", call.receiveText())
+        }
         get("/api/assistant/sessions/{id}") {
             call.proxyAgent("GET", "/api/assistant/sessions/${encoded(call.parameters["id"].orEmpty())}")
         }

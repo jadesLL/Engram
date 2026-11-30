@@ -39,6 +39,11 @@ import {
   saveSessionPolicy,
   setSessionsArchived,
 } from '../assistant/sessionArchive.js';
+import {
+  getSessionGroups,
+  saveSessionGroups,
+  sessionGroupsPayload,
+} from '../assistant/sessionGroups.js';
 import type { InterfaceContext } from '../assistant/prompts.js';
 import { requireAssistantAccess } from '../assistant/access.js';
 import { customerResearchRetryTask, bindCustomerResearchRetry, CustomerResearchError } from '../research/customerResearch.js';
@@ -273,7 +278,53 @@ export async function assistantRoutes(app: FastifyInstance) {
     // 拉列表时顺带执行自动归档：桌面 / Docker / 手机（窄代理到中枢）都会走到，
     // 不依赖常驻定时器，也不要求用户先打开设置页。
     autoArchiveIdleSessions();
-    return { sessions: repo.listSessions(), sessionPolicy: getSessionPolicy() };
+    return {
+      sessions: repo.listSessions(),
+      sessionPolicy: getSessionPolicy(),
+      // 自定义分组随列表一起下发：分组定义量小，前端不用再多发一个请求
+      sessionGroups: sessionGroupsPayload(),
+    };
+  });
+
+  /** 自定义分组：整体读 / 整体写（新建、改名、排序、删除都走 PUT，客户端提交完整列表） */
+  app.get('/api/assistant/session-groups', async () => ({ groups: sessionGroupsPayload() }));
+  app.put('/api/assistant/session-groups', async (req, reply) => {
+    try {
+      const body = (req.body || {}) as { groups?: unknown };
+      const groups = saveSessionGroups(body.groups);
+      return { groups };
+    } catch (error: any) {
+      return reply.code(400).send({ error: error?.message || '保存分组失败' });
+    }
+  });
+
+  /**
+   * 批量整理（拖动排序 / 跨分组移动 / 置顶区拖拽）：
+   * 客户端只提交位置真的变了的会话与新的组内序号，服务端一次事务落库并逐条登记同步。
+   */
+  app.post('/api/assistant/sessions/arrange', async (req, reply) => {
+    const body = (req.body || {}) as { items?: unknown };
+    if (!Array.isArray(body.items) || !body.items.length) return reply.code(400).send({ error: '缺少排序项' });
+    if (body.items.length > 500) return reply.code(400).send({ error: '一次最多整理 500 个会话' });
+    const knownGroups = new Set(getSessionGroups().map((group) => group.id));
+    const items: repo.SessionArrangeItem[] = [];
+    for (const raw of body.items) {
+      if (!raw || typeof raw !== 'object') return reply.code(400).send({ error: '排序项格式不对' });
+      const item = raw as Record<string, unknown>;
+      const id = String(item.id || '').trim();
+      if (!id) return reply.code(400).send({ error: '排序项缺少会话 id' });
+      const groupId = typeof item.groupId === 'string' ? item.groupId.trim() : undefined;
+      if (groupId && !knownGroups.has(groupId)) return reply.code(400).send({ error: '分组不存在' });
+      const pinned = typeof item.pinned === 'boolean' ? item.pinned : undefined;
+      const order = item.sortOrder === undefined ? undefined : Number(item.sortOrder);
+      if (order !== undefined && (!Number.isFinite(order) || order < 0 || order > 100000)) {
+        return reply.code(400).send({ error: '排序序号无效' });
+      }
+      items.push({ id, ...(pinned !== undefined ? { pinned } : {}), ...(groupId !== undefined ? { groupId } : {}), ...(order !== undefined ? { sortOrder: Math.trunc(order) } : {}) });
+    }
+    const changed = repo.arrangeSessions(items);
+    for (const item of items) recordSessionChange(item.id);
+    return { ok: true, changed, sessions: repo.listSessions(), sessionGroups: sessionGroupsPayload() };
   });
 
   app.post('/api/assistant/sessions', async (req) => {
@@ -291,7 +342,7 @@ export async function assistantRoutes(app: FastifyInstance) {
     const id = (req.params as any).id;
     const session = repo.getSession(id);
     if (!session) return reply.code(404).send({ error: '会话不存在' });
-    const body = (req.body || {}) as { title?: string; archived?: unknown; model?: unknown };
+    const body = (req.body || {}) as { title?: string; archived?: unknown; model?: unknown; pinned?: unknown };
     // 正在回复（含排队）的会话不让归档：它一收口还会推内容，先停止或等它跑完
     if (body.archived === true && !session.archived && repo.activeRunForSession(id)) {
       return reply.code(409).send({ error: '会话正在回复，停止或等它跑完再归档' });
@@ -303,6 +354,10 @@ export async function assistantRoutes(app: FastifyInstance) {
     }
     if (typeof body.archived === 'boolean' && session.archived !== body.archived) {
       repo.setSessionArchived(id, body.archived);
+      changed = true;
+    }
+    if (typeof body.pinned === 'boolean' && session.pinned !== body.pinned) {
+      repo.setSessionPinned(id, body.pinned);
       changed = true;
     }
     // 对话模型：null = 跟随默认；{provider, model} = 本对话指定。只落本机，不触发会话同步。

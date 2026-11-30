@@ -1,7 +1,7 @@
 <template>
-  <!-- AI 首页：左边问，右边是 Agent 修改实时预览（2026-11-30 取代原来的「今天」看板）。
-       外壳/侧栏/标题栏都不在这里，保持与看板同一页；提问后不再自己拼一套对话壳，
-       直接打开内置 Agent（与左下角 ✨ 同一个入口），转录/输入/模型选择/会话列表全部沿用那边。 -->
+  <!-- AI 首页：只负责「问」。右侧不再放「今天」或修改预览——预览属于 Agent 工作台，
+       在对话打开时由外壳右栏承载（见 Home.vue）；首页这里保持一块干净的问答区。
+       提问后不再自己拼一套对话壳，直接打开内置 Agent（与左下角 ✨ 同一个入口）。 -->
   <section class="home-ai" aria-label="AI 首页">
     <!-- 问候语是横跨两栏的页眉：右栏从 ASK 同一高度起，不再顶到问候语（用户口径：右边和 ask 等高） -->
     <header class="ai-hero">
@@ -11,7 +11,7 @@
       </p>
     </header>
 
-    <div class="ai-grid" :class="{ 'chat-open': chatOpen }">
+    <div class="ai-grid">
       <div class="ai-main">
         <section class="ai-ask" aria-label="向 Engram 提问">
           <div class="ai-kicker"><span>ASK</span><span class="ai-kicker-rest">内置 Agent · 全库 · 会附上出处</span></div>
@@ -129,12 +129,6 @@
 
         <p class="ai-foot"><b>Enter</b> 发送<span class="sep" aria-hidden="true">·</span><b>Shift</b>+<b>Enter</b> 换行<span class="sep" aria-hidden="true">·</span><b>Ctrl</b>+<b>K</b> 搜索</p>
       </div>
-
-      <!-- 右栏（2026-11-30）：不再放与对话无关的「今天」，改成 Agent 修改实时预览。
-           对话在工作台里打开时这一栏让位给外壳右侧的整高预览（见 Home.vue），这里卸载避免两份同时订阅。 -->
-      <aside v-if="!chatOpen" class="ai-preview" aria-label="修改预览">
-        <AgentChangePreview />
-      </aside>
     </div>
   </section>
 </template>
@@ -143,10 +137,8 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import AppSelect from './ui/AppSelect.vue';
-import AgentChangePreview from './AgentChangePreview.vue';
 import AppSpinner from './ui/AppSpinner.vue';
 import { api } from '../api';
-import { useAppStore } from '../stores/app';
 import { useChatStore } from '../stores/chat';
 import { useRuntimeCapabilities } from '../lib/capabilities';
 import {
@@ -189,11 +181,8 @@ const emit = defineEmits<{
   (e: 'open-agent'): void;
 }>();
 
-const app = useAppStore();
 const chat = useChatStore();
 const { capabilities } = useRuntimeCapabilities();
-/** 对话已在工作台里打开：右栏预览交给外壳，这里卸载自己，避免两份预览同时订阅事件 */
-const chatOpen = computed(() => app.chatDrawerOpen && app.chatDrawerMode === 'full');
 
 const draft = ref('');
 const busy = ref(false);
@@ -413,10 +402,10 @@ async function send(text?: string) {
 
 .ai-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 318px;
+  /* 单列问答区：首页不再有右栏；正文宽度收在 920px，长行不至于拉成一片 */
+  grid-template-columns: minmax(0, 920px);
   gap: 18px;
   align-items: start;
-  /* 页眉（问候语）已经在上方独占一行，这里只留它到两栏的间距：右栏与 ASK 同一高度起 */
   margin-top: 24px;
 }
 .ai-main { min-width: 0; }
@@ -679,35 +668,11 @@ async function send(text?: string) {
 .ai-foot b { font-weight: 500; color: var(--text-secondary); }
 .ai-foot .sep { margin: 0 7px; color: var(--border-strong); }
 
-/* 右栏：Agent 修改实时预览（替代原来的「今天」看板）。
-   卡片形态与左栏各分区同一档：10px 圆角、发丝框、白卡底；高度跟视口走，内部自己滚。 */
-.ai-preview {
-  display: flex;
-  min-width: 0;
-  position: sticky;
-  top: 0;
-  height: min(620px, calc(100vh - 210px));
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--card-bg);
-}
-.ai-preview :deep(.change-preview) {
-  flex: 1;
-  min-width: 0;
-  border-left: 0;
-  background: transparent;
-}
-/* 对话已在工作台打开：右栏让给外壳的整高预览，这里不重复占列 */
-.ai-grid.chat-open { grid-template-columns: 1fr; }
-
 @media (max-width: 1024px) {
   .ai-hint { display: none; }
 }
 @container (max-width: 840px) {
-  .ai-grid { grid-template-columns: 1fr; }
-  /* 窄容器先保问答主列：预览只在工作台（外壳右栏）里出现 */
-  .ai-preview { display: none; }
+  .ai-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @container (max-width: 600px) {
   .ai-hero { margin-top: 26px; }
