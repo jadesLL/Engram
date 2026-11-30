@@ -11,9 +11,10 @@
  *  - 比 click 早一拍，点在浮层外时先收浮层，不再触发底下的行/按钮；
  *  - 触屏、鼠标、笔都走同一套事件（click 依赖合成事件，个别层级会被 preventDefault 吞掉）。
  *
- * 与模态层的关系：页面里一旦有模态遮罩/对话框（AppModal、编辑器 AI 对话框、原生 <dialog>、
+ * 与模态层的关系：页面里一旦有**可见的**模态遮罩/对话框（AppModal、编辑器 AI 对话框、原生 <dialog>、
  * 手机底部弹层……）在场，说明用户正在跟更上层打交道，悬浮卡片**不抢**这次点外关闭——
  * 否则点一下模态遮罩会把「模态 + 卡片」两层一起关掉。上层自己收口后，下一次点击才轮到卡片。
+ * 只挂 DOM、实际 display:none 的遮罩（窄档阅读目录等）不算。
  *
  * 标记 `data-overlay-keep` 的元素（Teleport 到 body 的下拉菜单、右键菜单、通知栈等）视为
  * 浮层的一部分：点它们不触发卡片的点外关闭。
@@ -63,6 +64,21 @@ const MODAL_LAYER_SELECTOR = [
  */
 const KEEP_SELECTOR = '[data-overlay-keep]';
 
+/**
+ * 模态层里**真的有东西在屏幕上**的那一个。
+ * 只判存在不够：阅读页的窄档目录遮罩（.outline-mask）整只 `.outline-sheet` 带 display:none
+ * 常驻 DOM，但它没有在挡任何东西，不能因此让右侧卡片永远收不起来。
+ */
+function hasVisibleModalLayer(): boolean {
+  for (const el of document.querySelectorAll(MODAL_LAYER_SELECTOR)) {
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.getClientRects().length === 0) continue;
+    if (getComputedStyle(el).visibility === 'hidden') continue;
+    return true;
+  }
+  return false;
+}
+
 function register(id: symbol, priority: number): void {
   unregister(id);
   let index = 0;
@@ -107,7 +123,7 @@ export function useDismissOnOutside(options: DismissOnOutsideOptions): void {
     if (!(target instanceof Node)) return;
     // 上层还有模态/菜单：这次点击归它们收口
     if (target instanceof Element && target.closest(KEEP_SELECTOR)) return;
-    if (document.querySelector(MODAL_LAYER_SELECTOR)) return;
+    if (hasVisibleModalLayer()) return;
     if (options.root()?.contains(target)) return;
     for (const el of options.inside?.() ?? []) {
       if (el?.contains(target)) return;
