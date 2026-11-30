@@ -701,7 +701,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import Icon from './Icon.vue';
 import AppEmptyState from './ui/AppEmptyState.vue';
 import AppSelect from './ui/AppSelect.vue';
@@ -760,6 +760,7 @@ import {
 } from '../lib/chatQuestions';
 import {
   MIN_DRAWER_WIDTH,
+  chatDismissOnOutside,
   clampDrawerWidth as clampChatDockWidth,
   defaultDrawerWidth as defaultChatDockWidth,
   dockMaxWidth as chatDockMaxWidth,
@@ -827,6 +828,7 @@ const emit = defineEmits<{
 }>();
 
 const router = useRouter();
+const route = useRoute();
 const app = useAppStore();
 const chat = useChatStore();
 const inbox = useInboxStore();
@@ -1109,9 +1111,18 @@ const isDock = computed(() => !props.embedded && !props.overlay && !isFull.value
  * 与图片资产、同步详情卡片同一套「点外关」手感；满窗铺满正文、/agent 嵌入态是页面正文区，
  * 两者都不参与。优先级跟 z-index 同向（悬浮 25 / 叠层 35），多张卡片同时开着只关最上面那张。
  * 输入区里弹出的下拉（AppSelect）与挑选文件弹窗有各自的上层，不会被误关（见 lib/dismissOnOutside）。
+ *
+ * 编辑页的编辑态例外：写正文时点一下只是放光标，不能把旁边并排的 Agent 收掉；
+ * 阅读模式与其它页面保持原来的点外关闭，叠层形态（手机 / 窄档）也不受影响。
  */
+const dismissOnOutside = computed(() => chatDismissOnOutside({
+  readingMode: app.readingMode,
+  overlay: Boolean(props.overlay),
+  path: route.path,
+  filePath: route.query.file,
+}));
 useDismissOnOutside({
-  open: () => app.chatDrawerOpen && !props.embedded && !isFull.value,
+  open: () => app.chatDrawerOpen && !props.embedded && !isFull.value && dismissOnOutside.value,
   root: () => rootEl.value,
   close: () => app.toggleChat(false),
   priority: () => (props.overlay ? 35 : 25),

@@ -1949,7 +1949,8 @@ function editorAiItems(selection: string): ContextMenuItem[] {
     id: 'voice-input-here',
     label: '语音输入',
     icon: 'mic',
-    shortcut: 'Ctrl+Shift+Space',
+    // 快捷键可在悬浮麦克风右键菜单里改，这里跟着编辑器当前值显示
+    shortcut: editorRef.value?.voiceShortcutHint?.() || 'Ctrl+Shift+Space',
     separatorBefore: true,
     action: () => editorRef.value?.startVoiceInput(),
   };
