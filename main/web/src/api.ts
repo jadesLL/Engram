@@ -38,20 +38,22 @@ function errorDetail(raw: string): string {
   }
 }
 
-/** SSE POST 流式读取 */
+/** SSE POST 流式读取；`signal` 用于用户取消（关闭面板 / 点停止） */
 export async function ssePost(
   url: string,
   body: unknown,
   handlers: {
     onDelta?: (text: string) => void;
     onEvent?: (event: string, data: any) => void;
-  }
+  },
+  options: { signal?: AbortSignal } = {},
 ): Promise<void> {
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     credentials: 'include',
     body: JSON.stringify(body),
+    signal: options.signal,
   });
   if (!res.ok || !res.body) {
     const raw = await res.text().catch(() => '');

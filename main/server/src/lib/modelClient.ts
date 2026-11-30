@@ -1,5 +1,6 @@
 import { getAgentConfig, type AgentConfig } from '../assistant/config.js';
 import { customRoute } from '../assistant/agentSettings.js';
+import { consumeSseStream } from './sseStream.js';
 
 /**
  * 服务端直接调模型的最小客户端。
@@ -34,6 +35,9 @@ export interface ChatMessage {
   content: string | ChatContentPart[];
 }
 
+/** 三种线协议：流式解析按它分派（官方路由走 openai-completions） */
+export type ModelProtocol = 'openai-completions' | 'openai-responses' | 'anthropic-messages';
+
 export interface ModelRequest {
   url: string;
   headers: Record<string, string>;
@@ -44,6 +48,7 @@ export interface ModelRequest {
   /** 错误信息用的响应诊断（finish_reason / 用量等），没有可说的返回空串 */
   describe: (json: any) => string;
   model: string;
+  protocol: ModelProtocol;
 }
 
 /** 没配置凭据时抛这个，调用方据此给用户可操作的提示 */
@@ -236,6 +241,7 @@ export function modelRequest(
       truncated: (json) => json?.choices?.[0]?.finish_reason === 'length',
       describe: describeChat,
       model: (config.model || '').trim() || OFFICIAL_MODEL,
+      protocol: 'openai-completions',
     };
   }
 
@@ -258,6 +264,7 @@ export function modelRequest(
       truncated: (json) => json?.stop_reason === 'max_tokens',
       describe: describeAnthropic,
       model: route.model,
+      protocol: 'anthropic-messages',
     };
   }
 
@@ -277,6 +284,7 @@ export function modelRequest(
       truncated: (json) => json?.status === 'incomplete',
       describe: describeResponses,
       model: route.model,
+      protocol: 'openai-responses',
     };
   }
 
@@ -297,6 +305,7 @@ export function modelRequest(
     truncated: (json) => json?.choices?.[0]?.finish_reason === 'length',
     describe: describeChat,
     model: route.model,
+    protocol: 'openai-completions',
   };
 }
 
@@ -369,4 +378,173 @@ export async function completeText(messages: ChatMessage[], options: CompleteOpt
 /** 上游是否在报「max_tokens 超限」；只认明确提到 token 上限的报文，避免把普通 400 也重试一遍 */
 function tokenLimitRejected(raw: string): boolean {
   return /max[_ ]?(completion_)?tokens|max_output_tokens|maximum.*tokens|token.*(limit|上限)/i.test(raw);
+}
+
+export interface StreamOptions extends CompleteOptions {
+  /** 每收到一段正文回调一次（reasoning / 工具帧已过滤，只给要写进正文的文本） */
+  onDelta?: (text: string) => void;
+}
+
+/**
+ * 把三种线协议的 SSE 帧翻译成正文增量。
+ * 只取「要写进正文」的文本：reasoning_content / thinking / 工具调用一律忽略，
+ * 否则推理模型会把思考过程也打进正文。
+ */
+function streamFrameReader(protocol: ModelProtocol) {
+  let streamError = '';
+  let truncated = false;
+  return {
+    read(_event: string, data: any): string {
+      if (!data || typeof data !== 'object') return '';
+      if (protocol === 'anthropic-messages') {
+        if (data.type === 'error') {
+          streamError = data?.error?.message || '上游返回错误';
+          return '';
+        }
+        if (data.type === 'message_delta' && data?.delta?.stop_reason) {
+          if (data.delta.stop_reason === 'max_tokens') truncated = true;
+          return '';
+        }
+        if (data.type === 'content_block_delta') {
+          const delta = data?.delta;
+          if (delta?.type === 'text_delta' && typeof delta.text === 'string') return delta.text;
+          return '';
+        }
+        if (data.type === 'content_block_start') {
+          const block = data?.content_block;
+          if (block?.type === 'text' && typeof block.text === 'string') return block.text;
+        }
+        return '';
+      }
+      if (protocol === 'openai-responses') {
+        if (data.type === 'response.output_text.delta' && typeof data.delta === 'string') return data.delta;
+        if (data.type === 'response.incomplete') {
+          truncated = true;
+          return '';
+        }
+        if (data.type === 'response.failed' || data.type === 'error') {
+          streamError = data?.response?.error?.message || data?.error?.message || data?.message || '上游返回错误';
+          return '';
+        }
+        return '';
+      }
+      // openai-completions：多数网关只发 `data: {...}`，没有 event 名
+      if (data.type === 'error' || data.error) {
+        streamError = data?.error?.message
+          || (typeof data.error === 'string' ? data.error : '')
+          || data?.message
+          || '上游返回错误';
+        return '';
+      }
+      const choice = data?.choices?.[0];
+      if (choice?.finish_reason === 'length') truncated = true;
+      const content = choice?.delta?.content;
+      if (typeof content === 'string') return content;
+      if (Array.isArray(content)) {
+        return content.map((block: any) => (typeof block?.text === 'string' ? block.text : '')).join('');
+      }
+      return '';
+    },
+    get error(): string {
+      return streamError;
+    },
+    get truncated(): boolean {
+      return truncated;
+    },
+  };
+}
+
+/**
+ * 流式补全：与 `completeText` 同一条路由、同一套消息，区别只在逐段回调和截断处理。
+ *
+ * 失败语义与一次性补全保持一致：截断抛 `ModelOutputTruncatedError`（带已有正文），
+ * 上游没给内容抛 `ModelEmptyResponseError`。中途断线但已有正文时也按截断处理——
+ * 编辑器据此把已经打出来的部分留在正文里，而不是整段消失。
+ *
+ * 少数自建网关不接受 `stream: true`（400/404/415 等）或干脆回一段 JSON：
+ * 退回 `completeText`，行为不降级。
+ */
+export async function streamText(
+  messages: ChatMessage[],
+  options: StreamOptions = {},
+): Promise<CompleteResult> {
+  const config = options.config ?? getAgentConfig();
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const request = modelRequest(config, messages, {
+    maxTokens: options.maxTokens,
+    temperature: options.temperature,
+  });
+
+  const fallback = async (): Promise<CompleteResult> => {
+    const result = await completeText(messages, options);
+    options.onDelta?.(result.text);
+    return result;
+  };
+
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? 300_000);
+  const signal = options.signal && typeof AbortSignal.any === 'function'
+    ? AbortSignal.any([options.signal, timeout])
+    : options.signal ?? timeout;
+
+  const response = await fetchImpl(request.url, {
+    method: 'POST',
+    headers: request.headers,
+    body: JSON.stringify({ ...request.body, stream: true }),
+    signal,
+  });
+
+  if (!response.ok) {
+    const raw = await response.text().catch(() => '');
+    // 网关明确拒绝流式参数：退回一次性补全，别让用户看到「参数不合法」
+    if ([400, 404, 405, 415, 422, 501].includes(response.status)) return fallback();
+    throw new Error(`模型请求失败（${response.status}）：${raw.slice(0, 300)}`);
+  }
+
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('application/json')) {
+    const raw = await response.text();
+    let json: any;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      throw new Error(`模型响应不是 JSON：${raw.slice(0, 200)}`);
+    }
+    const text = request.pick(json).trim();
+    const details = request.describe(json);
+    if (request.truncated(json)) {
+      throw new ModelOutputTruncatedError(withDiagnostics('模型输出达到上限，正文被截断', details), text);
+    }
+    if (!text) throw new ModelEmptyResponseError(withDiagnostics('模型没有返回内容', details));
+    options.onDelta?.(text);
+    return { text, model: request.model };
+  }
+
+  if (!response.body) return fallback();
+
+  let text = '';
+  let sawFrame = false;
+  const reader = streamFrameReader(request.protocol);
+  try {
+    await consumeSseStream(response.body, (event, data) => {
+      sawFrame = true;
+      const piece = reader.read(event, data);
+      if (!piece) return;
+      text += piece;
+      options.onDelta?.(piece);
+    });
+  } catch (error) {
+    if (text.trim()) throw new ModelOutputTruncatedError('生成中断（连接断开）', text);
+    throw error;
+  }
+  if (reader.error) {
+    if (text.trim()) throw new ModelOutputTruncatedError(`生成中断：${reader.error}`, text);
+    throw new Error(`模型请求失败：${reader.error}`);
+  }
+  // 网关没按事件流回包、也没给正文：退回一次性补全再试一次
+  if (!sawFrame && !text.trim()) return fallback();
+  if (reader.truncated) {
+    throw new ModelOutputTruncatedError('模型输出达到上限，正文被截断', text);
+  }
+  if (!text.trim()) throw new ModelEmptyResponseError('模型没有返回内容');
+  return { text, model: request.model };
 }
