@@ -160,8 +160,6 @@ const lastKnown = new Map<string, string>();
 /** 已经处理过的工具卡：同一张卡的状态变化不重复建目标 */
 const handledCalls = new Set<string>();
 const pendingTimers = new Map<string, number>();
-/** insert 命令没有路径：用它前面最近一次 pages read 的页面做预览目标 */
-let lastReadPath = '';
 let lastAgentSignalAt = 0;
 let closeStream: (() => void) | null = null;
 
@@ -241,7 +239,6 @@ async function captureBaselineByRef(ref: string): Promise<void> {
     ? value
     : titlePaths.get(lower) || (value.includes('/') || /\.md$/i.test(value) ? value : '');
   if (!path) return;
-  lastReadPath = path;
   await captureBaseline(path);
 }
 
@@ -389,7 +386,6 @@ function resetPreview(clearHandled = false): void {
   content.value = '';
   baseline.clear();
   lastKnown.clear();
-  lastReadPath = '';
   if (clearHandled) handledCalls.clear();
   writing.value = false;
 }
@@ -414,11 +410,9 @@ watch(
           continue;
         }
         if (!PAGE_WRITE_ACTIONS.has(cmd.action)) continue;
-        // insert 的位置参数是令牌：退回最近一次读过的页面（提示词要求写前先读）
-        const targetPath = path || (cmd.action === 'insert' ? lastReadPath : '');
-        if (!targetPath) continue;
-        void addTargetByPath(targetPath, call.runId);
-        void captureBaseline(targetPath);
+        if (!path) continue;
+        void addTargetByPath(path, call.runId);
+        void captureBaseline(path);
       }
     }
     writing.value = anyWriting;
@@ -436,7 +430,6 @@ watch(
   () => chat.currentRun?.id,
   (id, prev) => {
     if (!id || id === prev) return;
-    lastReadPath = '';
     const belongs = (item: PreviewTarget) => !item.runId || item.runId === id;
     const keep = new Set(targets.value.filter(belongs).map((item) => item.path));
     targets.value = targets.value.filter(belongs);

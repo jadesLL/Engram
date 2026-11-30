@@ -13,7 +13,6 @@ import {
   type SelectionLocation,
 } from '../lib/askAgent';
 import { buildAnswer, parseQuestion, pendingQuestions as pickPendingQuestions, type ChatQuestion } from '../lib/chatQuestions';
-import type { PositionRefPayload } from '../lib/positionRef';
 import { loadRuntimeCapabilities } from '../lib/capabilities';
 import { notify } from '../lib/notify';
 
@@ -46,7 +45,7 @@ export interface ChatInboxFile {
  * 用户从知识库里挑选的整份文件（Wiki 页面 / 原始资料文件）。
  *
  * 与收集箱附件（ChatInboxFile）是两条通道：收集箱是待整理输入，知识库文件是正式内容，
- * 服务端按知识库的读取与写入规则处理（Wiki 可整页写，原始资料只允许位置插入）。
+ * 服务端按知识库的读取与写入规则处理（Wiki 可整页写，原始资料只读）。
  */
 export interface ChatLibraryFile {
   /** vault 相对路径，如 Wiki/概念/产品.md、原始资料/文档/年报.pdf */
@@ -64,11 +63,6 @@ export interface ChatContext {
   currentPage?: { id?: string; title?: string; path?: string };
   currentFile?: { path?: string; name?: string };
   selection?: string;
-  /**
-   * 用户在编辑页引用的正文位置（「让 Agent 写在这里」）。
-   * 服务端会校验并换成一次性位置令牌，Agent 用 engram pages insert 精确写入。
-   */
-  positionRef?: PositionRefPayload;
   /** 随消息附带的收集箱文件（服务端规整后落进用户消息 metadata） */
   inboxFiles?: ChatInboxFile[];
   /** 随消息引用的知识库文件（整份交给 Agent 读，必要时按知识库规则修改） */
@@ -270,8 +264,6 @@ export const useChatStore = defineStore('chat', {
     activeSessionId: localStorage.getItem('chatSessionId') || '',
     snapshot: null as ChatSnapshot | null,
     currentContext: {} as ChatContext,
-    /** 输入区上方的「插入位置」chip：引用后下一轮随消息发送，发完清掉 */
-    positionRef: null as PositionRefPayload | null,
     /** 输入框上方逐条展示的选中片段（右击「在 Agent 中提问」累积） */
     selections: [] as SelectionExcerpt[],
     statusText: '',
@@ -576,16 +568,6 @@ export const useChatStore = defineStore('chat', {
       this.currentContext = context;
     },
     /**
-     * 引用正文位置：只挂一枚 chip，不发消息、不打开别的界面。
-     * 下一轮发送时随 context.positionRef 一起走；发成功后清掉（服务端令牌一次有效）。
-     */
-    setPositionRef(ref: PositionRefPayload) {
-      this.positionRef = ref;
-    },
-    clearPositionRef() {
-      this.positionRef = null;
-    },
-    /**
      * 选中文字提问：把片段追加进列表（同一段不重复加），刷新所在位置上下文，
      * 并把全部片段拼成 wire 上的 `selection`。片段本身留给抽屉在输入框上方逐条展示。
      */
@@ -626,7 +608,6 @@ export const useChatStore = defineStore('chat', {
     clearContext() {
       this.currentContext = {};
       this.selections = [];
-      this.positionRef = null;
     },
     /**
      * 发一条消息。会话正在回复时也照发：服务端把它落库成「排队中」的轮次，
@@ -637,14 +618,11 @@ export const useChatStore = defineStore('chat', {
       const text = message.trim();
       if (!text || !this.activeSessionId) return false;
       const sessionId = this.activeSessionId;
-      // 位置引用总是随消息走（附件 context 由抽屉传入时也不能丢）
       const wireContext: ChatContext = { ...(context || this.currentContext) };
-      if (this.positionRef) wireContext.positionRef = this.positionRef;
       // 服务端会把同一份附件落进用户消息 metadata；乐观插入的本地消息先照着画，
       // 等快照回来再以服务端规整后的版本为准（不重复显示）。
       const inboxFiles = Array.isArray(wireContext.inboxFiles) ? wireContext.inboxFiles : [];
       const libraryFiles = Array.isArray(wireContext.libraryFiles) ? wireContext.libraryFiles : [];
-      // 乐观消息也带一份位置摘要，转录里立刻能看出「这条消息写到了哪里」
       const localMetadata: Record<string, unknown> = {};
       if (inboxFiles.length) localMetadata.inboxFiles = inboxFiles;
       if (libraryFiles.length) {
@@ -654,13 +632,6 @@ export const useChatStore = defineStore('chat', {
           name: file.name,
           kind: file.kind,
         }));
-      }
-      if (wireContext.positionRef) {
-        localMetadata.position = {
-          pageTitle: wireContext.positionRef.pageTitle,
-          headingPath: wireContext.positionRef.headingPath,
-          preview: wireContext.positionRef.preview,
-        };
       }
       this.error = '';
       this.statusText = '';
@@ -689,8 +660,6 @@ export const useChatStore = defineStore('chat', {
         } else {
           this.connect(data.run.id, sessionId);
         }
-        // 服务端已受理位置引用：chip 与正文落点标记一起收掉；发送失败则保留，方便重试
-        this.positionRef = null;
         await this.loadSessions();
       } catch (error) {
         this.error = errorText(error);

@@ -190,15 +190,6 @@
               >复制</button>
             </div>
             <div v-if="item.role === 'user'" class="entry-user">
-              <!-- 这条消息引用的正文位置：只画摘要，锚点原文留在服务端令牌里 -->
-              <span
-                v-if="messagePosition(item.message)"
-                class="entry-position"
-                v-tooltip="positionMessageTitle(item.message)"
-              >
-                <Icon name="crosshair" :size="11" />
-                <span>{{ positionMessageText(item.message) }}</span>
-              </span>
               <!-- 这条消息引用的知识库文件（Wiki 页面 / 原始资料）：整份交给 Agent 读，metadata 里留路径 -->
               <div v-if="messageLibraryFiles(item.message).length" class="entry-attachments">
                 <span
@@ -560,24 +551,6 @@
       </section>
 
       <div class="composer-card">
-      <!-- 正文位置引用：可移除的 chip，不是对话框；发送后服务端把它换成一次性位置令牌 -->
-      <div v-if="chat.positionRef" class="composer-position">
-        <span class="position-chip" v-tooltip="positionChipTitle">
-          <Icon name="crosshair" :size="12" />
-          <span class="position-copy">
-            <b>插入位置</b>
-            <small>{{ positionChipText }}</small>
-          </span>
-          <button
-            class="position-remove"
-            type="button"
-            aria-label="移除位置引用"
-            @click="chat.clearPositionRef()"
-          >
-            <Icon name="x" :size="11" />
-          </button>
-        </span>
-      </div>
       <!-- 附件与知识库文件引用：都随这条消息走，但收集箱是待整理输入、知识库文件是正式内容 -->
       <div
         v-if="libraryFiles.length || attachments.length || inbox.uploading.length"
@@ -1291,19 +1264,6 @@ const contextChips = computed(() => {
   return chips;
 });
 
-/** 位置引用 chip 的一行摘要：页面 · 最近一级标题 · 之后 */
-const positionChipText = computed(() => {
-  const ref = chat.positionRef;
-  if (!ref) return '';
-  const heading = (ref.headingPath || []).filter(Boolean).slice(-1)[0] || '';
-  return [ref.pageTitle, heading].filter(Boolean).join(' · ') + ' · 之后';
-});
-const positionChipTitle = computed(() => {
-  const ref = chat.positionRef;
-  if (!ref) return '';
-  return `${ref.pagePath}\n${ref.preview || ref.anchorText.slice(0, 80)}`;
-});
-
 /** 输入区「引用知识库文件」：弹层挑整份页面/原始资料，随这条消息交给 Agent */
 const libraryPickerOpen = ref(false);
 const libraryFiles = ref<ChatLibraryFile[]>([]);
@@ -1321,7 +1281,7 @@ function removeLibraryFile(path: string) {
 function libraryFileTip(file: ChatLibraryFile): string {
   const kind = file.kind === 'page'
     ? 'Wiki 页面：可整份读，也可按证据规则写入'
-    : '原始资料：可读；Markdown 只能按位置引用做局部插入';
+    : '原始资料：可整份读，Agent 不改写原始资料文件';
   return `${file.path}\n${kind}`;
 }
 
@@ -1676,29 +1636,6 @@ function messageInboxFiles(message: ChatMessage): ChatInboxFile[] {
 /** 某条用户消息当时引用的知识库文件（Wiki 页面 / 原始资料） */
 function messageLibraryFiles(message: ChatMessage): ChatLibraryFile[] {
   return chatLibraryFilesFromMetadata(message.metadata);
-}
-
-/** 用户消息 metadata 里的位置摘要（服务端只落 pageTitle/headingPath/preview，不落锚点原文） */
-interface MessagePositionMeta {
-  pageTitle?: string;
-  headingPath?: string[];
-  preview?: string;
-}
-
-function messagePosition(message: ChatMessage): MessagePositionMeta | null {
-  const position = message.metadata?.position;
-  return position && typeof position === 'object' ? (position as MessagePositionMeta) : null;
-}
-
-function positionMessageText(message: ChatMessage): string {
-  const position = messagePosition(message);
-  if (!position) return '';
-  const heading = (position.headingPath || []).filter(Boolean).slice(-1)[0] || '';
-  return [position.pageTitle, heading].filter(Boolean).join(' · ') + ' · 之后';
-}
-
-function positionMessageTitle(message: ChatMessage): string {
-  return messagePosition(message)?.preview || '';
 }
 
 /* ===== 拖文件进抽屉：整只抽屉都是放置目标 ===== */
@@ -2646,28 +2583,6 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
-}
-
-/* 用户消息引用的正文位置：暖色 chip，只显示「页面 · 标题 · 之后」，悬停看块预览 */
-.entry-position {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 88%;
-  padding: 1px 8px;
-  border: 1px solid var(--ai-line);
-  border-radius: 999px;
-  background: var(--ai-soft);
-  color: var(--ai);
-  font-size: var(--fs-caption);
-  line-height: 1.6;
-}
-
-.entry-position span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* 用户消息附带的文件：只读 chip，悬停看路径/说明（对话附件不是收集箱条目，也不参与引用） */
@@ -4011,66 +3926,6 @@ onUnmounted(() => {
 .chat-composer textarea:focus {
   background: none;
   box-shadow: none;
-}
-
-/* ===== 位置引用 chip：暖色（与编辑器正文落点标记同一套色），一行摘要 + 移除 ===== */
-.composer-position {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  padding: 9px 11px 0;
-}
-
-.position-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 4px 5px 4px 9px;
-  border: 1px solid var(--ai-line);
-  border-radius: var(--radius-control);
-  background: var(--ai-soft);
-  color: var(--ai);
-  font-size: var(--fs-small);
-  line-height: var(--lh-ui);
-}
-
-.position-copy {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  min-width: 0;
-}
-
-.position-copy b {
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.position-copy small {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-faint);
-}
-
-.position-remove {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  opacity: 0.7;
-}
-
-.position-remove:hover {
-  opacity: 1;
-  background: color-mix(in srgb, var(--ai) 10%, transparent);
 }
 
 /* ===== 附件 chip：贴在 textarea 上方，输入卡内滚动，不把输入框顶出视野 ===== */

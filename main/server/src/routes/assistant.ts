@@ -7,7 +7,6 @@ import { AgentNotConfiguredError, cancelRun, isRunning, RunConflictError, submit
 import { agentRuntimeStatus } from '../assistant/dshRuntime.js';
 import { chatModelsPayload } from '../assistant/chatModels.js';
 import { AgentQuestionError, answerAgentQuestion } from '../assistant/questions.js';
-import { PositionRefError } from '../assistant/positions.js';
 import {
   agentModelConfigured,
   agentPermissionMode,
@@ -447,7 +446,6 @@ export async function assistantRoutes(app: FastifyInstance) {
       if (
         error instanceof RunConflictError
         || error instanceof AgentNotConfiguredError
-        || error instanceof PositionRefError
       ) {
         return reply.code(error.status).send({ error: error.message });
       }

@@ -2,7 +2,7 @@
  * 内置 Agent 的「修改实时预览」纯函数（2026-11-30）。
  *
  * 右侧预览面板要知道两件事：Agent 正在改哪一页、改了哪几段。
- *  - 哪一页：从 shell 工具参数里的 `engram pages read|write|insert ...` 命令解析路径；
+ *  - 哪一页：从 shell 工具参数里的 `engram pages read|write|rename|move|delete ...` 命令解析路径；
  *  - 改了哪几段：写入前抓一份页面正文做基线，写入后按行做一次差分，得到新增行。
  *
  * 这里只放不依赖 DOM / network 的逻辑（便于 node --test 直接跑）；
@@ -11,13 +11,13 @@
 
 /** 一轮工具调用里可能出现的一条 engram pages 子命令 */
 export interface PageCommand {
-  action: 'read' | 'write' | 'insert' | 'rename' | 'move' | 'delete';
-  /** 位置参数（路径或标题引用）；`insert` 的位置参数是位置令牌，不是页面路径 */
+  action: 'read' | 'write' | 'rename' | 'move' | 'delete';
+  /** 位置参数（路径或标题引用） */
   target: string;
 }
 
 /** 会影响页面正文的动作（预览据此判断「是不是在改东西」） */
-export const PAGE_WRITE_ACTIONS = new Set<PageCommand['action']>(['write', 'insert', 'rename', 'move', 'delete']);
+export const PAGE_WRITE_ACTIONS = new Set<PageCommand['action']>(['write', 'rename', 'move', 'delete']);
 
 /** shell 工具把命令放在 command 字段；兼容 cmd / commandLine / script 命名（与 server 侧口径一致） */
 export function commandOfToolArgs(argsJson: string): string {
@@ -118,7 +118,7 @@ function isEngramToken(token: string): boolean {
 /** 全局开关里需要再吃一个值的（跳过时别把它的值当成子命令） */
 const GLOBAL_VALUE_FLAGS = new Set(['--url', '--token', '--data', '--profile', '--config']);
 
-const PAGE_ACTIONS = new Set<PageCommand['action']>(['read', 'write', 'insert', 'rename', 'move', 'delete']);
+const PAGE_ACTIONS = new Set<PageCommand['action']>(['read', 'write', 'rename', 'move', 'delete']);
 
 /**
  * 从一段 shell 命令里挑出所有 `engram pages <动作> ...`。
@@ -158,7 +158,7 @@ export function pageCommandsOf(command: string): PageCommand[] {
       target = token;
       break;
     }
-    if (!target && action !== 'insert') continue;
+    if (!target) continue;
     out.push({ action, target });
   }
   return out;
@@ -166,7 +166,6 @@ export function pageCommandsOf(command: string): PageCommand[] {
 
 /** 写入类命令里的目标路径（标题引用不算；路径一定带 / 或以 .md 结尾） */
 export function writePathOf(command: PageCommand): string {
-  if (command.action === 'insert') return '';
   const target = command.target.trim();
   if (!target) return '';
   if (target.includes('/') || /\.md$/i.test(target)) return target;

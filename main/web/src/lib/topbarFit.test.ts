@@ -28,32 +28,32 @@ test('顶栏宽度：扣掉悬浮条左右外边距（桌面 18×2 / 窄屏 10×
 test('桌面分档：inline → ⋯ → 只剩保存态+⋯ → 只剩保存态', () => {
   assert.equal(topbarMenuModeFor(0), 'inline', '还没量到宽度时首帧保持平铺');
   assert.equal(topbarMenuModeFor(520), 'inline');
-  assert.equal(topbarMenuModeFor(492), 'inline');
-  assert.equal(topbarMenuModeFor(491), 'compact', '放不下平铺时整排收进 ⋯，不是逐档缩');
-  assert.equal(topbarMenuModeFor(355), 'compact');
-  assert.equal(topbarMenuModeFor(354), 'mini');
+  assert.equal(topbarMenuModeFor(390), 'inline');
+  assert.equal(topbarMenuModeFor(389), 'compact', '放不下平铺时整排收进 ⋯，不是逐档缩');
+  assert.equal(topbarMenuModeFor(253), 'compact');
+  assert.equal(topbarMenuModeFor(252), 'mini');
   assert.equal(topbarMenuModeFor(150), 'mini');
   assert.equal(topbarMenuModeFor(149), 'nano');
 });
 
-test('窄屏分档：媒体查询已经把引用位置/自动保存的文案收起，阈值另算', () => {
-  assert.equal(topbarMenuModeFor(350, { narrow: true }), 'inline');
-  assert.equal(topbarMenuModeFor(349, { narrow: true }), 'compact');
-  assert.equal(topbarMenuModeFor(250, { narrow: true }), 'compact');
-  assert.equal(topbarMenuModeFor(249, { narrow: true }), 'mini');
+test('窄屏分档：媒体查询已经把自动保存的文案收起，阈值另算', () => {
+  assert.equal(topbarMenuModeFor(314, { narrow: true }), 'inline');
+  assert.equal(topbarMenuModeFor(313, { narrow: true }), 'compact');
+  assert.equal(topbarMenuModeFor(214, { narrow: true }), 'compact');
+  assert.equal(topbarMenuModeFor(213, { narrow: true }), 'mini');
   assert.equal(topbarMenuModeFor(140, { narrow: true }), 'mini');
   assert.equal(topbarMenuModeFor(139, { narrow: true }), 'nano');
 });
 
 test('返回键与手动保存按钮会额外占宽，分档要跟着提前', () => {
   // 返回键带文案（~130）只在平铺/⋯ 档在位；mini 档起进菜单
-  assert.equal(topbarMenuModeFor(621, { hasBack: true }), 'compact');
-  assert.equal(topbarMenuModeFor(622, { hasBack: true }), 'inline');
-  assert.equal(topbarMenuModeFor(484, { hasBack: true }), 'mini');
-  assert.equal(topbarMenuModeFor(485, { hasBack: true }), 'compact');
+  assert.equal(topbarMenuModeFor(519, { hasBack: true }), 'compact');
+  assert.equal(topbarMenuModeFor(520, { hasBack: true }), 'inline');
+  assert.equal(topbarMenuModeFor(382, { hasBack: true }), 'mini');
+  assert.equal(topbarMenuModeFor(383, { hasBack: true }), 'compact');
   // 手动保存按钮（~63）只在平铺档在位；⋯ 档起进菜单，不再占平铺阈值
-  assert.equal(topbarMenuModeFor(554, { manualSave: true }), 'compact');
-  assert.equal(topbarMenuModeFor(555, { manualSave: true }), 'inline');
+  assert.equal(topbarMenuModeFor(452, { manualSave: true }), 'compact');
+  assert.equal(topbarMenuModeFor(453, { manualSave: true }), 'inline');
   assert.equal(topbarMenuModeFor(400, { manualSave: true }), 'compact');
 });
 
@@ -70,7 +70,7 @@ test('视图按档位收纳：顶栏本身不缩字、不换图标', () => {
   assert.match(view, /v-if="!autosave && topbarMenuMode === 'inline'"/, '手动保存按钮没有收进 ⋯ 菜单');
   assert.match(view, /v-if="topbarMenuMode === 'inline'"\s+class="switch-control autosave-toggle"/, '自动保存开关没有收进 ⋯ 菜单');
   // ⋯ 档仍平铺主操作；mini 档连主操作也进菜单
-  assert.match(view, /v-if="topbarMenuMode === 'inline' \|\| topbarMenuMode === 'compact'"\s+class="btn small topbar-ref"/, '引用位置没有在 ⋯ 档保留');
+  assert.doesNotMatch(view, /引用位置/, '引用位置入口已移除');
   assert.match(view, /v-if="topbarMenuMode === 'inline' \|\| topbarMenuMode === 'compact'"\s+trigger-class="btn small topbar-export"/, '导出没有在 ⋯ 档保留');
   assert.match(view, /:show-label="showExportLabel"/, '导出的手机档只剩图标规则没有接上');
   assert.match(view, /const showExportLabel = computed\(\(\) => topbarMenuMode\.value === 'inline' \|\| !narrowEditor\.value\)/, '桌面 ⋯ 档不该收起导出文案');

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * 2026-11-19 回归护栏：内置 Agent 用「引用位置」写进正文后，编辑器必须能看到。
+ * 2026-11-19 回归护栏：内置 Agent 从外部写进正文后，编辑器必须能看到。
  *  - 事件流：多订阅者共享一条 SSE（见 events.test.ts 的行为测试，这里锁组件接线）；
  *  - 编辑器：正在编辑/组字/刚保存时收到外部更新要排队补重载，不能直接丢弃；
  *  - 保存：带 baseContent，服务端三方合并，旧正文不得覆盖 Agent 写入。
