@@ -402,7 +402,12 @@ async function send(text?: string) {
 </script>
 
 <style scoped>
-.home-ai { min-width: 0; }
+/*
+ * 宽屏把整块问答区（问候语 + 提问框 + 建议 + 工具 + 上次会话）收成一列并居中：
+ * 只锁正文 920px 会让宽窗口右边空出一大片，居中是左右留白均分（2026-11-30 用户口径）。
+ * 窄容器仍按 100% 铺满，容器查询里的单列规则照旧生效。
+ */
+.home-ai { min-width: 0; max-width: 920px; margin-inline: auto; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
 .ai-grid {

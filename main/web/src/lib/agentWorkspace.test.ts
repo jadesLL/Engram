@@ -93,6 +93,8 @@ test('AI 首页只负责问：没有「今天」，也没有修改预览', () =>
   assert.doesNotMatch(homeAi, /class="ai-today"|aria-label="今天"/, 'AI 首页还留着「今天」右栏');
   assert.doesNotMatch(homeAi, /AgentChangePreview|class="ai-preview"/, 'AI 首页又放回了修改预览：预览只属于 Agent 工作台');
   assert.match(homeAi, /grid-template-columns: minmax\(0, 920px\)/, '首页没有回到单列问答布局');
+  // 宽屏右半边不能空出一大片：整块问答区收在 920px 并居中（2026-11-30 用户口径）
+  assert.match(homeAi, /\.home-ai \{[^}]*max-width: 920px[^}]*margin-inline: auto/, '首页问答区没有在宽屏居中');
 });
 
 test('修改预览：接页面变更事件、按差分标记改动段落', () => {
