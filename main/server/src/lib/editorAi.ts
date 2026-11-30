@@ -26,10 +26,18 @@ export const EDITOR_AI_MAX_SELECTION = 12000;
 /** 插入/改写时带上的前后文上限（字符）：给模型足够语境，又不至于把整篇长文塞进去 */
 export const EDITOR_AI_MAX_BEFORE = 6000;
 export const EDITOR_AI_MAX_AFTER = 3000;
+/** 就地 AI 会话的记录条数与单条字数上限：多轮写作只带最近几轮，避免上下文失控 */
+export const EDITOR_AI_MAX_HISTORY_TURNS = 8;
+export const EDITOR_AI_MAX_HISTORY_CHARS = 1200;
 /** 全文美化的输入上限：超过这个量级请用户分段处理，避免一次请求跑太久 */
 export const BEAUTIFY_MAX_DOCUMENT = 40000;
 /** 美化单次输出的 token 预算；中文约 1 字 1 token，8192 能装下多数单页文档 */
 export const BEAUTIFY_MAX_TOKENS = 8192;
+
+export interface EditorAiHistoryTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
 
 export interface EditorAiInput {
   task: EditorAiTask;
@@ -43,6 +51,8 @@ export interface EditorAiInput {
   before?: string;
   /** 插入点之后的正文（截断到 EDITOR_AI_MAX_AFTER） */
   after?: string;
+  /** 同一位置的此前的对话（就地 AI 面板多轮写作） */
+  history?: EditorAiHistoryTurn[];
 }
 
 const SYSTEM_WRITER = [
@@ -61,6 +71,20 @@ function clip(value: unknown, max: number): string {
   return String(value ?? '').slice(0, max);
 }
 
+/** 就地 AI 会话记录 → 提示词里的一段对话；只带最近几轮，超长条目截断 */
+function historyBlock(history: EditorAiInput['history']): string {
+  const turns = Array.isArray(history) ? history : [];
+  const lines: string[] = [];
+  for (const turn of turns.slice(-EDITOR_AI_MAX_HISTORY_TURNS)) {
+    if (!turn || (turn.role !== 'user' && turn.role !== 'assistant')) continue;
+    const content = clip(turn.content, EDITOR_AI_MAX_HISTORY_CHARS).trim();
+    if (!content) continue;
+    lines.push(`${turn.role === 'user' ? '用户' : '你'}：${content}`);
+  }
+  if (!lines.length) return '';
+  return ['【这个位置此前的对话】', ...lines, ''].join('\n');
+}
+
 /**
  * 拼一次就地 AI 的消息。纯函数，便于单测钉住四类任务的提示词边界。
  * 调用方负责长度校验；这里仍做一次裁剪，避免脏请求把整篇长文塞进模型。
@@ -71,6 +95,7 @@ export function buildEditorAiMessages(input: EditorAiInput): ChatMessage[] {
   const before = clip(input.before, EDITOR_AI_MAX_BEFORE).trim();
   const after = clip(input.after, EDITOR_AI_MAX_AFTER).trim();
   const selection = clip(input.selection, EDITOR_AI_MAX_SELECTION).trim();
+  const history = historyBlock(input.history);
 
   if (input.task === 'beautify') {
     const document = String(input.document ?? '');
@@ -107,6 +132,7 @@ export function buildEditorAiMessages(input: EditorAiInput): ChatMessage[] {
           selection || '（空）',
           before ? `\n【上文】\n${before}` : '',
           after ? `\n【下文】\n${after}` : '',
+          history ? `\n${history}` : '',
           `\n【用户要求】\n${instruction || '把这段文字改写得通顺、清楚，保持原意。'}`,
           '',
           '只输出改写后的这段文字，不要解释、不要加引号、不要用代码块包裹整段。',
@@ -126,6 +152,7 @@ export function buildEditorAiMessages(input: EditorAiInput): ChatMessage[] {
           '【已经写好的上文（用户选中了它，要求从这里接着写）】',
           selection || '（空）',
           after ? `\n【已有的下文】\n${after}` : '',
+          history ? `\n${history}` : '',
           `\n【用户要求】\n${instruction || '顺着上文自然地接着写一段。'}`,
           '',
           '只输出新增的内容，不要重复已经写过的文字，不要解释，不要用代码块包裹整段。',
@@ -144,6 +171,7 @@ export function buildEditorAiMessages(input: EditorAiInput): ChatMessage[] {
         before || '（文档开头）',
         '\n【插入位置】',
         after ? `\n【插入位置之后的正文】\n${after}` : '（文档结尾）',
+        history ? `\n${history}` : '',
         `\n【用户要求】\n${instruction || '在这里补一段合适的内容。'}`,
         '',
         '请只输出要插入到【插入位置】的 Markdown 内容。',
@@ -168,6 +196,23 @@ export function cleanEditorAiOutput(raw: string): string {
     '',
   );
   return text.trim();
+}
+
+/**
+ * 流式输出「已发给前端的正文」与「当前累计原文」的差分。
+ *
+ * 模型边生成边清理（去掉整段围栏 / 「以下是…」前缀）时，已发出的正文可能不再是
+ * 新正文的前缀——这时必须让前端整体替换（reset），否则界面上会留下被删掉的包装文字。
+ */
+export function diffStreamedReply(emitted: string, accumulated: string): {
+  text: string;
+  delta: string;
+  reset: boolean;
+} {
+  const text = cleanEditorAiOutput(accumulated);
+  if (text === emitted) return { text, delta: '', reset: false };
+  if (text.startsWith(emitted)) return { text, delta: text.slice(emitted.length), reset: false };
+  return { text, delta: '', reset: true };
 }
 
 /** 围栏数量：美化结果必须闭合（门禁之一） */

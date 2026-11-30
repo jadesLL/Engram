@@ -7,6 +7,7 @@ import {
   beautifyDocument,
   buildEditorAiMessages,
   cleanEditorAiOutput,
+  diffStreamedReply,
   protectedEditorSnippets,
   resolveEditorModelConfig,
   splitMarkdownForRetry,
@@ -224,4 +225,57 @@ test('resolveEditorModelConfig：旧配置优先，其次读 dsh 官方 / 自定
   assert.equal(implicit.apiKey, 'sk-deepseek-home');
   assert.equal(implicit.model, 'deepseek-flash');
   assert.equal(implicit.baseUrl, undefined);
+});
+
+test('insert 提示词带上这个位置此前的对话记录（多轮写作）', () => {
+  const user = String(buildEditorAiMessages({
+    task: 'insert',
+    instruction: '再短一点',
+    before: '前文',
+    history: [
+      { role: 'user', content: '写一段总结' },
+      { role: 'assistant', content: '这是一段总结。' },
+    ],
+  })[1].content);
+  assert.match(user, /【这个位置此前的对话】/);
+  assert.match(user, /用户：写一段总结/);
+  assert.match(user, /你：这是一段总结。/);
+  assert.ok(user.indexOf('此前的对话') < user.indexOf('【用户要求】'), '对话记录应排在用户要求之前');
+  assert.match(user, /【用户要求】\n再短一点/);
+});
+
+test('对话记录只带最近 8 轮，单条超长截断', () => {
+  const history = Array.from({ length: 10 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' as const : 'assistant' as const,
+    content: `第${index}轮${'字'.repeat(2000)}`,
+  }));
+  const user = String(buildEditorAiMessages({ task: 'insert', instruction: '继续', history })[1].content);
+  assert.equal((user.match(/用户：/g) || []).length, 4, '只应带最后 8 轮里的 4 条用户消息');
+  assert.equal((user.match(/你：/g) || []).length, 4, '只应带最后 8 轮里的 4 条助手消息');
+  assert.doesNotMatch(user, /第0轮/, '更早的轮次不应进上下文');
+  assert.ok(!user.includes('字'.repeat(1300)), '单条记录应截断到 1200 字');
+});
+
+test('diffStreamedReply：增量追加、无变化、整体替换三种情况', () => {
+  assert.deepEqual(diffStreamedReply('', '第一'), { text: '第一', delta: '第一', reset: false });
+  assert.deepEqual(diffStreamedReply('第一', '第一第二'), { text: '第一第二', delta: '第二', reset: false });
+  assert.deepEqual(diffStreamedReply('第一', '第一'), { text: '第一', delta: '', reset: false });
+
+  // 整段围栏流到闭合时才被清理：已发出的正文不再是新正文的前缀，必须整体替换
+  const open = '```markdown\n第一行\n';
+  const first = diffStreamedReply('', open);
+  assert.equal(first.reset, false);
+  assert.equal(first.text, '```markdown\n第一行');
+  const closed = diffStreamedReply(first.text, `${open}第二行\n\`\`\``);
+  assert.equal(closed.reset, true);
+  assert.equal(closed.text, '第一行\n第二行');
+});
+
+test('diffStreamedReply：开头的「以下是…」包装也会在补全后被清掉', () => {
+  const partial = '好的，以下是改写结果：';
+  const first = diffStreamedReply('', partial);
+  assert.equal(first.reset, false);
+  const complete = diffStreamedReply(first.text, `${partial}\n\n改好的正文`);
+  assert.equal(complete.reset, true);
+  assert.equal(complete.text, '改好的正文');
 });

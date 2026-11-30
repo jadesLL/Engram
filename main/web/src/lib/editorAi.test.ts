@@ -88,8 +88,52 @@ test('插入改成光标处的终端指令行，不再打开居中对话框', ()
   assert.match(editorSource, /placeholder="直接说要求，⏎ 让 AI 写…"/, '缺少输入提示');
   assert.match(editorSource, /inlineInsertRange = range\.cloneRange\(\)/, '没有记住插入位置');
   assert.match(editorSource, /task: 'insert'/, '请求没有走 insert');
-  assert.match(editorSource, /applyAiResult\('insert', result\.text, range\)/, '结果没有落回原位置');
+  assert.match(editorSource, /commitInlineReply\(result\.text, result\.truncated\)/, '流式结果没有落回原位置');
   assert.match(editorSource, /closeInlineInsert\(true\)/, '安卓返回键没有先收起指令行');
   assert.match(editorSource, /html\.kb-open \.ai-inline \{ bottom: calc\(10px \+ var\(--safe-bottom\)\); \}/, '键盘弹起时没有跟随');
   assert.match(editorSource, /bottom: calc\(64px \+ var\(--safe-bottom\)\);/, '手机档没有贴在底部导航上方');
+});
+
+test('就地 AI 回复走流式：插入点橙色待写入条 + 打字式实时显示', () => {
+  assert.match(editorSource, /streamEditorAi\(/, '插入没有走流式接口');
+  const lib = fs.readFileSync(path.resolve(here, 'editorAi.ts'), 'utf8');
+  assert.match(lib, /'\/api\/editor\/ai\/stream'/, '前端契约没指向流式接口');
+  assert.match(lib, /export async function streamEditorAi/, '缺少流式客户端');
+  assert.match(lib, /class EditorAiStreamError/, '缺少流式错误（带 partial）');
+  // 占位块：真实插在正文里，末尾是橙色待写入条
+  assert.match(editorSource, /className = 'ai-write-ghost'/, '缺少流式占位块');
+  assert.match(editorSource, /className = 'ai-write-bar'/, '缺少橙色待写入条');
+  assert.match(editorSource, /inlineInsertGhostFull\.slice\(0, inlineInsertGhostShown\)/, '没有逐字显示');
+  assert.match(editorSource, /\.vditor-host :deep\(\.ai-write-ghost \.ai-write-bar\)/, '待写入条没有样式');
+  assert.match(editorSource, /var\(--accent\)/, '待写入条没有用主题橙色');
+  // 占位块不能进保存内容
+  assert.match(editorSource, /function readEditorMarkdown\(\)/, '读正文时没有摘掉占位块');
+  assert.match(editorSource, /stableEditorMarkdown\(composing, readEditorMarkdown\(\), committedMarkdown\)/, '稳定快照没有避开占位块');
+  assert.match(editorSource, /ghost\.setAttribute\('contenteditable', 'false'\)/, '占位块应不可编辑');
+  // 中途断线/截断保留已写出的部分
+  assert.match(editorSource, /result\.truncated \? '已写入 AI 内容（输出中断，已保留写出的部分）'/, '截断时没有保留提示');
+  assert.match(editorSource, /error instanceof EditorAiStreamError \? error\.partial : ''/, '没有处理部分正文');
+});
+
+test('输入过的就地 AI 会话钉在原地：点外不关、删除/关闭按钮、跨页恢复', () => {
+  assert.match(editorSource, /const inlineInsertPinned = computed/, '缺少「输入过」判定');
+  assert.match(editorSource, /inlineInsertMessages\.value\.length > 0/, '会话记录没有参与钉住判定');
+  assert.match(editorSource, /if \(inlineInsertPinned\.value\) return;\s*\n\s*closeInlineInsert\(\);/, '点外面仍会关掉输入过的会话');
+  assert.match(editorSource, /function onInlineEscape\(\)/, 'Esc 没有区分是否输入过');
+  assert.match(editorSource, /要结束这个对话，请点输入行右侧的「关闭」/, 'Esc 会直接关掉输入过的会话');
+  // 两个按钮：删除（清空记录与草稿） / 关闭（结束会话）
+  assert.match(editorSource, /@click="clearInlineConversation"/, '缺少删除按钮');
+  assert.match(editorSource, /@click="endInlineConversation"/, '缺少关闭按钮');
+  assert.match(editorSource, /name="trash"/, '删除按钮没有图标');
+  assert.match(editorSource, /name="x"/, '关闭按钮没有图标');
+  assert.match(editorSource, /v-tooltip="'关闭这个对话'"/, '关闭按钮没有提示');
+  // 跨页驻留
+  assert.match(editorSource, /saveInlineAiSession\(/, '没有保存就地会话');
+  assert.match(editorSource, /loadInlineAiSession\(/, '没有恢复就地会话');
+  assert.match(editorSource, /function rangeFromInlineAnchor/, '没有按文本找回插入点');
+  assert.match(editorSource, /persistInlineSession/, '切页时没有保存会话');
+  const session = fs.readFileSync(path.resolve(here, 'inlineAiSession.ts'), 'utf8');
+  assert.match(session, /sessionStorage/, '会话没有存 sessionStorage');
+  assert.match(session, /export function normalizeInlineSession/, '缺少会话数据校验');
+  assert.match(editorSource, /@input="scheduleInlineSessionPersist"/, '输入草稿不会触发保存');
 });

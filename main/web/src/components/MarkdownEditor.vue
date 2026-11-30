@@ -147,20 +147,42 @@
       </template>
     </Teleport>
 
-    <!-- 就地 AI 插入（终端指令行）：不弹模态、不压暗页面，输入就在光标处；
-         手机档贴底（底部导航 / 键盘上方），结果 ⏎ 后直接落回正文。
-         点空白 / 滚动 / Esc / 安卓返回键都收起，生成中可以「停止」。 -->
+    <!-- 就地 AI 会话（终端指令行）：不弹模态、不压暗页面，输入就在光标处。
+         输入过内容后面板钉在原地：点别处、滚动都不消失，只有「关闭」按钮结束；
+         切页再切回来会原样恢复。「删除」只清空对话记录与草稿，面板留在原地。
+         回复流式写进正文：插入点先长出橙色待写入条，再像打字一样实时落字。 -->
     <Teleport to="body">
       <section
         v-if="inlineInsertOpen"
         ref="inlineInsertEl"
         class="ai-inline"
-        :class="{ 'is-busy': inlineInsertBusy }"
+        :class="{ 'is-busy': inlineInsertBusy, 'is-pinned': inlineInsertPinned, 'is-editor-hidden': inlineInsertEditorHidden }"
         :style="inlineInsertStyle"
         role="dialog"
         aria-label="让 AI 写在这里"
-        @keydown.esc.stop.prevent="closeInlineInsert(true)"
+        @keydown.esc.stop.prevent="onInlineEscape"
       >
+        <div
+          v-if="inlineInsertMessages.length"
+          ref="inlineInsertThreadEl"
+          class="ai-inline-thread"
+          aria-live="polite"
+        >
+          <div
+            v-for="turn in inlineInsertMessages"
+            :key="turn.id"
+            class="ai-inline-turn"
+            :class="`is-${turn.role}`"
+          >
+            <span class="ai-inline-turn-mark" aria-hidden="true">
+              <template v-if="turn.role === 'user'">&gt;</template>
+              <Icon v-else name="ai" :size="12" />
+            </span>
+            <p class="ai-inline-turn-text">
+              {{ turn.text }}<span v-if="turn.interrupted" class="ai-inline-turn-note">（中断）</span>
+            </p>
+          </div>
+        </div>
         <div class="ai-inline-line">
           <span class="ai-inline-caret" aria-hidden="true">&gt;</span>
           <input
@@ -174,6 +196,7 @@
             autocomplete="off"
             spellcheck="false"
             @keydown.enter.prevent="submitInlineInsert"
+            @input="scheduleInlineSessionPersist"
           />
           <span v-if="inlineInsertBusy" class="ai-inline-busy" role="status" aria-live="polite">
             <AppSpinner :size="12" />
@@ -190,6 +213,28 @@
           >
             生成 <kbd>⏎</kbd>
           </button>
+          <span v-if="inlineInsertPinned" class="ai-inline-actions">
+            <button
+              type="button"
+              class="ai-inline-icon-btn"
+              v-tooltip="'删除对话记录与草稿'"
+              aria-label="删除对话记录与草稿"
+              @mousedown.prevent
+              @click="clearInlineConversation"
+            >
+              <Icon name="trash" :size="14" />
+            </button>
+            <button
+              type="button"
+              class="ai-inline-icon-btn"
+              v-tooltip="'关闭这个对话'"
+              aria-label="关闭这个对话"
+              @mousedown.prevent
+              @click="endInlineConversation"
+            >
+              <Icon name="x" :size="14" />
+            </button>
+          </span>
         </div>
         <p v-if="inlineInsertError" class="ai-inline-error" role="alert">{{ inlineInsertError }}</p>
         <div v-if="!inlineInsertBusy" class="ai-inline-foot">
@@ -201,7 +246,7 @@
             class="ai-inline-preset"
             @click="useInlinePreset(preset.instruction)"
           >{{ preset.label }}</button>
-          <span class="ai-inline-kbd">⏎ 生成 · Esc 取消</span>
+          <span class="ai-inline-kbd">{{ inlineInsertHint }}</span>
         </div>
       </section>
     </Teleport>
@@ -582,11 +627,21 @@ import {
   withImageWidth,
 } from '../lib/imageWidth';
 import {
+  EditorAiStreamError,
   editorAiErrorMessage,
   isEditorAiAbort,
   requestEditorAi,
+  streamEditorAi,
   type EditorAiTask,
 } from '../lib/editorAi';
+import {
+  INLINE_AI_ANCHOR_AFTER,
+  INLINE_AI_ANCHOR_BEFORE,
+  clearInlineAiSession,
+  loadInlineAiSession,
+  saveInlineAiSession,
+  type InlineAiSession,
+} from '../lib/inlineAiSession';
 import {
   cellStartOffset,
   columnIndexAt,
@@ -730,10 +785,20 @@ let contextPointRange: Range | null = null;
 const AI_CONTEXT_BEFORE = 6000;
 const AI_CONTEXT_AFTER = 3000;
 
-/* ---------- 就地 AI 插入：终端指令行（2026-11） ----------
- * 插入不再打开居中对话框：在光标所在块下方长出一行「> 要求」，⏎ 后请求 /api/editor/ai，
- * 结果仍走 applyAiResult('insert') 落回原 Range。手机档贴底（底栏 / 键盘上方），
- * 桌面档 fixed 到块下方；点空白、滚动、Esc、安卓返回键都会收起。 */
+/* ---------- 就地 AI 会话：终端指令行 + 常驻面板 + 流式写入（2026-12） ----------
+ * 插入不再打开居中对话框：在光标所在块下方长出一行「> 要求」，⏎ 后请求
+ * /api/editor/ai/stream。手机档贴底（底栏 / 键盘上方），桌面档 fixed 到块下方。
+ * 输入过内容（草稿或对话记录）后，面板钉在原地：点别处、滚动都不收起，只有
+ * 「关闭」按钮结束；会话存 sessionStorage，切页再回来按插入点前后的纯文本找回位置。
+ * 回复流式写进正文：插入点先插一条橙色待写入条，文字像打字一样逐字长出来；
+ * done 时撤掉占位块，把完整 Markdown 一次性 insertValue（撤销仍是一步）。 */
+interface InlineAiTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  /** 生成中途被打断：正文保留已写出的部分，记录里标注一下 */
+  interrupted?: boolean;
+}
 const inlineInsertOpen = ref(false);
 const inlineInsertInstruction = ref('');
 const inlineInsertBusy = ref(false);
@@ -741,8 +806,24 @@ const inlineInsertError = ref('');
 const inlineInsertElapsed = ref(0);
 const inlineInsertEl = ref<HTMLElement>();
 const inlineInsertInput = ref<HTMLInputElement>();
+const inlineInsertThreadEl = ref<HTMLElement>();
 const inlineInsertPos = ref({ top: 0, left: 0, width: 0 });
 const inlineInsertMobile = ref(mobileViewport.matches);
+const inlineInsertMessages = ref<InlineAiTurn[]>([]);
+/** 阅读态 / 编辑器被藏起来时面板整体隐藏（会话保留），回到编辑态自动归位 */
+const inlineInsertEditorHidden = ref(false);
+/** 输入过内容就钉住：点外面不收起、Esc 也不再关闭，只能点「关闭」结束 */
+const inlineInsertPinned = computed(() => (
+  inlineInsertInstruction.value.trim().length > 0
+  || inlineInsertMessages.value.length > 0
+  || inlineInsertBusy.value
+));
+/** 底部提示跟着状态走：输入过的会话只能点「关闭」结束，别让 Esc 提示误导 */
+const inlineInsertHint = computed(() => {
+  if (inlineInsertBusy.value) return '⏎ 生成 · Esc 停止';
+  if (inlineInsertPinned.value) return '⏎ 生成 · 关闭请点右侧 ×';
+  return '⏎ 生成 · Esc 取消';
+});
 const INLINE_INSERT_PRESETS = [
   { label: '接着写一段', instruction: '顺着上文接着写一段，保持同样的语气与信息密度。' },
   { label: '列成要点', instruction: '在这里补一段要点列表，整理这个位置该补充的信息。' },
@@ -757,6 +838,8 @@ const inlineInsertStyle = computed(() => {
   };
 });
 let inlineInsertRange: Range | null = null;
+/** 面板所属页面：切页时 props.pageId 已经变了，保存/关面板仍要落回原来的页 */
+let inlineInsertPageId = '';
 let inlineInsertAbort: AbortController | null = null;
 let inlineInsertSeq = 0;
 let inlineInsertTimer: ReturnType<typeof setInterval> | null = null;
@@ -766,6 +849,18 @@ let inlineInsertDismissBound = false;
 let inlineInsertAnchor: HTMLElement | null = null;
 let inlineInsertAnchorMargin = '';
 let inlineInsertBaseMargin = 0;
+/** 流式写入的占位块（真实插在正文 DOM 里，done 时整体撤掉再落 Markdown） */
+let inlineInsertGhost: HTMLElement | null = null;
+let inlineInsertGhostText: HTMLElement | null = null;
+let inlineInsertGhostFull = '';
+let inlineInsertGhostShown = 0;
+let inlineInsertGhostFrame = 0;
+let inlineInsertGhostScrollAt = 0;
+/** 会话记录防抖写存储 */
+let inlineInsertPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let inlineInsertRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+let inlineInsertRestoreAttempts = 0;
+let inlineInsertRestorePage = '';
 
 /** AI 管理注释：证据标记与贡献区段边界都不应出现在编辑界面。 */
 const MANAGED_COMMENT_RE = /<!--\s*(?:ingest:|contribution:|synthesis:)[^>]*-->/g;
@@ -874,7 +969,7 @@ function beginUserEditing() {
 
 /** 编辑器里「稳定可当正文」的原始 Markdown：组字期间取最近一次稳定快照，不把未提交拼音算进去。 */
 function stableEditorValue(): string {
-  return stableEditorMarkdown(composing, vditor?.getValue() || '', committedMarkdown);
+  return stableEditorMarkdown(composing, readEditorMarkdown(), committedMarkdown);
 }
 
 /** 同步比较键：双链的百分号转义差异、AI 管理注释占位都不算正文差异，避免父级回显被误判成
@@ -1203,6 +1298,8 @@ function init() {
       bindOutlineTracking();
       releaseModelSyncSoon();
       scheduleHideManagedPlaceholders();
+      // 重新进入编辑页：这一页如果还有就地 AI 会话，把面板放回原位置
+      scheduleInlineSessionRestore();
     },
   });
 }
@@ -4049,9 +4146,92 @@ function openAiInsert() {
   openInlineInsert(range);
 }
 
-/** 打开终端指令行：输入就在光标（手机档贴底），不再走 EditorAiDialog 的 insert 模式 */
+/** 插入点前后的纯文本（会话锚点）：切页回来按它找回位置，不依赖会随保存变化的偏移 */
+function captureInlineAnchor(range: Range | null): { before: string; after: string } | null {
+  const surface = editorSurface();
+  if (!range || !surface || !surface.contains(range.startContainer) || !surface.contains(range.endContainer)) {
+    return null;
+  }
+  try {
+    const beforeRange = document.createRange();
+    beforeRange.selectNodeContents(surface);
+    beforeRange.setEnd(range.startContainer, range.startOffset);
+    const afterRange = document.createRange();
+    afterRange.setStart(range.endContainer, range.endOffset);
+    afterRange.setEnd(surface, surface.childNodes.length);
+    return {
+      before: beforeRange.toString().slice(-INLINE_AI_ANCHOR_BEFORE),
+      after: afterRange.toString().slice(0, INLINE_AI_ANCHOR_AFTER),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 正文纯文本偏移 → 折叠 Range（按文本节点累计，和 captureInlineAnchor 的 toString 口径一致） */
+function rangeAtSurfaceTextOffset(surface: HTMLElement, offset: number): Range | null {
+  const walker = document.createTreeWalker(surface, NodeFilter.SHOW_TEXT);
+  let remaining = Math.max(0, offset);
+  let node = walker.nextNode() as Text | null;
+  while (node) {
+    if (remaining <= node.data.length) {
+      const range = document.createRange();
+      range.setStart(node, remaining);
+      range.collapse(true);
+      return range;
+    }
+    remaining -= node.data.length;
+    node = walker.nextNode() as Text | null;
+  }
+  return null;
+}
+
+/** 会话锚点 → 当前页面的插入点：优先后文也对得上的那一处，找不到返回 null */
+function rangeFromInlineAnchor(session: Pick<InlineAiSession, 'before' | 'after'>): Range | null {
+  const surface = editorSurface();
+  if (!surface) return null;
+  const text = surface.textContent || '';
+  const needle = String(session.before || '').slice(-INLINE_AI_ANCHOR_BEFORE);
+  if (!needle.trim()) {
+    const range = document.createRange();
+    range.selectNodeContents(surface);
+    range.collapse(true);
+    return range;
+  }
+  const afterHead = String(session.after || '').trim().slice(0, 24);
+  let end = -1;
+  let from = 0;
+  while (from <= text.length) {
+    const at = text.indexOf(needle, from);
+    if (at < 0) break;
+    end = at + needle.length;
+    if (!afterHead || text.slice(end).trimStart().startsWith(afterHead)) break;
+    from = at + 1;
+  }
+  if (end < 0) {
+    // 前文被改动过：退到尾部一小段再试，尽量保住「在附近写」的直觉
+    const tail = needle.trim().slice(-24);
+    const at = tail ? text.lastIndexOf(tail) : -1;
+    if (at >= 0) end = at + tail.length;
+  }
+  if (end < 0) return null;
+  return rangeAtSurfaceTextOffset(surface, end);
+}
+
+/** 打开就地 AI 会话：这一页已有会话就恢复它，不再新开一个 */
 function openInlineInsert(range: Range) {
   if (!vditor || inlineInsertBusy.value) return;
+  const pageId = String(props.pageId || '');
+  const existing = pageId ? loadInlineAiSession(pageId) : null;
+  if (existing) {
+    if (!restoreInlineSession(existing, { focus: true })) {
+      notify.info('这一页还有一个就地 AI 对话，但原来的位置找不到了；先在正文里选好位置再试');
+      return;
+    }
+    notify.info('这一页已有就地 AI 对话，已定位到原来的位置；要换位置先点「关闭」或「删除」');
+    return;
+  }
+  inlineInsertPageId = pageId;
   inlineInsertRange = range.cloneRange();
   if (!inlineInsertRange.collapsed) inlineInsertRange.collapse(true);
   closeInsertPanel(false);
@@ -4062,6 +4242,7 @@ function openInlineInsert(range: Range) {
   closeAiMenu();
   if (aiOpen.value) closeAiDialog();
   inlineInsertInstruction.value = '';
+  inlineInsertMessages.value = [];
   inlineInsertError.value = '';
   inlineInsertElapsed.value = 0;
   inlineInsertMobile.value = mobileViewport.matches;
@@ -4072,6 +4253,99 @@ function openInlineInsert(range: Range) {
     inlineInsertInput.value?.focus({ preventScroll: true });
     bindInlineInsertDismiss();
   });
+}
+
+/** 恢复会话：记录、草稿与插入点都放回页面（不写正文，也不抢焦点，除非调用方要求） */
+function restoreInlineSession(
+  session: InlineAiSession,
+  options: { focus?: boolean; silent?: boolean } = {},
+): boolean {
+  if (!vditor) return false;
+  const range = rangeFromInlineAnchor(session);
+  if (!range) return false;
+  inlineInsertPageId = session.pageId;
+  inlineInsertRange = range;
+  inlineInsertInstruction.value = session.draft || '';
+  inlineInsertMessages.value = session.turns.map((turn, index) => ({
+    id: `${session.updatedAt}-${index}-${turn.role}`,
+    role: turn.role,
+    text: turn.text,
+    ...(turn.interrupted ? { interrupted: true } : {}),
+  }));
+  inlineInsertError.value = '';
+  inlineInsertElapsed.value = 0;
+  inlineInsertMobile.value = mobileViewport.matches;
+  inlineInsertOpen.value = true;
+  void nextTick(() => {
+    if (!inlineInsertOpen.value) return;
+    positionInlineInsert();
+    bindInlineInsertDismiss();
+    scrollInlineThreadToEnd();
+    if (options.focus) inlineInsertInput.value?.focus({ preventScroll: true });
+  });
+  return true;
+}
+
+/** 切页/重新进入编辑页后恢复这一页的会话：内容异步加载，找不到锚点就重试几次 */
+function scheduleInlineSessionRestore(pageId = String(props.pageId || '')) {
+  if (!ready || !vditor || !pageId || inlineInsertOpen.value) return;
+  const session = pageId ? loadInlineAiSession(pageId) : null;
+  if (!session) return;
+  if (inlineInsertRestorePage !== pageId) {
+    inlineInsertRestorePage = pageId;
+    inlineInsertRestoreAttempts = 0;
+  }
+  if (inlineInsertRestoreTimer) clearTimeout(inlineInsertRestoreTimer);
+  const attempt = () => {
+    inlineInsertRestoreTimer = null;
+    if (!ready || !vditor || inlineInsertOpen.value) return;
+    if (String(props.pageId || '') !== pageId) return;
+    if (restoreInlineSession(session)) {
+      inlineInsertRestorePage = '';
+      inlineInsertRestoreAttempts = 0;
+      return;
+    }
+    inlineInsertRestoreAttempts += 1;
+    if (inlineInsertRestoreAttempts <= 8) {
+      inlineInsertRestoreTimer = setTimeout(attempt, 120);
+    }
+  };
+  inlineInsertRestoreTimer = setTimeout(attempt, 30);
+}
+
+/** 把当前面板（草稿 + 对话记录）写进本页会话存储 */
+function persistInlineSession() {
+  if (!inlineInsertOpen.value) return;
+  const pageId = inlineInsertPageId || String(props.pageId || '');
+  if (!pageId) return;
+  const turns = inlineInsertMessages.value.map((turn) => ({
+    role: turn.role,
+    text: turn.text,
+    ...(turn.interrupted ? { interrupted: true } : {}),
+  }));
+  const draft = inlineInsertInstruction.value;
+  if (!draft.trim() && !turns.length) {
+    clearInlineAiSession(pageId);
+    return;
+  }
+  const anchor = captureInlineAnchor(inlineInsertRange);
+  const previous = loadInlineAiSession(pageId);
+  saveInlineAiSession({
+    pageId,
+    before: anchor?.before ?? previous?.before ?? '',
+    after: anchor?.after ?? previous?.after ?? '',
+    draft,
+    turns,
+    updatedAt: Date.now(),
+  });
+}
+
+function scheduleInlineSessionPersist() {
+  if (inlineInsertPersistTimer) clearTimeout(inlineInsertPersistTimer);
+  inlineInsertPersistTimer = setTimeout(() => {
+    inlineInsertPersistTimer = null;
+    if (inlineInsertOpen.value) persistInlineSession();
+  }, 250);
 }
 
 /** 还原打开指令行时为锚点块加的下边距 */
@@ -4101,14 +4375,29 @@ function reserveInlineInsertSpace(block: HTMLElement | null, height: number) {
 /** 桌面档把指令行钉在光标所在块下方；放不下就翻到块上方，手机档交给 CSS 贴底 */
 function positionInlineInsert() {
   if (!inlineInsertOpen.value) return;
+  // 阅读态 / 编辑器被隐藏：面板先整体藏起来（会话不丢），回到编辑态再归位
+  const hidden = editorHidden();
+  inlineInsertEditorHidden.value = hidden;
+  if (hidden) {
+    releaseInlineInsertSpace();
+    return;
+  }
   if (inlineInsertMobile.value) {
     releaseInlineInsertSpace();
     return;
   }
-  const range = inlineInsertRange;
+  let range = inlineInsertRange;
   if (!range || !rangeIsConnected(range)) {
-    closeInlineInsert();
-    return;
+    const session = inlineInsertPageId && inlineInsertPageId === String(props.pageId || '')
+      ? loadInlineAiSession(inlineInsertPageId)
+      : null;
+    const restored = session ? rangeFromInlineAnchor(session) : null;
+    if (!restored) {
+      // 正文被整体换掉且找不回位置：面板状态保留，等重新定位（恢复流程 / 下次打开）
+      return;
+    }
+    inlineInsertRange = restored;
+    range = restored;
   }
   const node = range.startContainer.nodeType === Node.ELEMENT_NODE
     ? range.startContainer as Element
@@ -4123,7 +4412,7 @@ function positionInlineInsert() {
   }
   if (!rect || (!rect.width && !rect.height)) return;
   if (rect.bottom < 0 || rect.top > window.innerHeight) {
-    closeInlineInsert();
+    // 锚点滚出视口：常驻面板不关闭，停在最后一次的位置；滚回来会重新贴到块下方
     return;
   }
   const maxWidth = Math.min(640, window.innerWidth - 16);
@@ -4139,7 +4428,8 @@ function positionInlineInsert() {
     releaseInlineInsertSpace();
     top = Math.max(8, rect.top - height - 6);
   } else {
-    reserveInlineInsertSpace(block, height);
+    // 会话记录变长时不要无限把正文往下推：预留封顶 220px，面板本身浮在正文上
+    reserveInlineInsertSpace(block, Math.min(height, 220));
   }
   inlineInsertPos.value = {
     top: Math.round(top),
@@ -4160,6 +4450,8 @@ function onInlineInsertPointerDown(event: PointerEvent) {
   if (!inlineInsertOpen.value) return;
   const target = event.target as Node | null;
   if (target && inlineInsertEl.value?.contains(target)) return;
+  // 输入过内容（或正在生成）就钉住：点正文任何位置都不收起，只能点「关闭」
+  if (inlineInsertPinned.value) return;
   closeInlineInsert();
 }
 
@@ -4195,6 +4487,192 @@ function useInlinePreset(instruction: string) {
   void nextTick(() => inlineInsertInput.value?.focus({ preventScroll: true }));
 }
 
+/** 流式占位块：插在插入点，末尾是橙色待写入条；正文随 delta 逐字长出来 */
+function startInlineGhost(range: Range): boolean {
+  if (!vditor || !rangeIsConnected(range)) return false;
+  removeInlineGhost();
+  const ghost = document.createElement('span');
+  ghost.className = 'ai-write-ghost';
+  ghost.setAttribute('contenteditable', 'false');
+  ghost.setAttribute('data-ai-write', '1');
+  const text = document.createElement('span');
+  text.className = 'ai-write-text';
+  const bar = document.createElement('span');
+  bar.className = 'ai-write-bar';
+  bar.setAttribute('aria-hidden', 'true');
+  ghost.append(text, bar);
+  const caret = range.cloneRange();
+  caret.collapse(true);
+  try {
+    caret.insertNode(ghost);
+  } catch {
+    return false;
+  }
+  inlineInsertGhost = ghost;
+  inlineInsertGhostText = text;
+  inlineInsertGhostFull = '';
+  inlineInsertGhostShown = 0;
+  inlineInsertGhostFrame = requestAnimationFrame(pumpInlineGhost);
+  return true;
+}
+
+/** 打字节奏：正常 2 字/帧，积压越多追得越快（网络大块回包也不至于愣一下全吐出来） */
+function pumpInlineGhost() {
+  inlineInsertGhostFrame = 0;
+  const text = inlineInsertGhostText;
+  if (!text || !inlineInsertGhost) return;
+  const total = inlineInsertGhostFull.length;
+  const backlog = total - inlineInsertGhostShown;
+  if (backlog <= 0) return;
+  const step = backlog > 400 ? Math.ceil(backlog / 6) : backlog > 60 ? 8 : 2;
+  inlineInsertGhostShown = Math.min(total, inlineInsertGhostShown + step);
+  text.textContent = inlineInsertGhostFull.slice(0, inlineInsertGhostShown);
+  inlineInsertGhostFrame = requestAnimationFrame(pumpInlineGhost);
+  if (Date.now() - inlineInsertGhostScrollAt > 350) {
+    inlineInsertGhostScrollAt = Date.now();
+    keepInlineGhostVisible();
+    // 正文在长高：桌面档让指令行跟着插入点下移（手机档贴底，不用动）
+    if (!inlineInsertMobile.value) positionInlineInsert();
+  }
+}
+
+function pushInlineGhost(delta: string) {
+  inlineInsertGhostFull += delta;
+  if (!inlineInsertGhost || inlineInsertGhostFrame) return;
+  inlineInsertGhostFrame = requestAnimationFrame(pumpInlineGhost);
+}
+
+/** 服务端清理规则让已显示内容整体变化（去掉「以下是…」包装等）：直接替换，避免闪烁 */
+function resetInlineGhost(text: string) {
+  inlineInsertGhostFull = text;
+  inlineInsertGhostShown = text.length;
+  if (inlineInsertGhostText) inlineInsertGhostText.textContent = text;
+}
+
+function removeInlineGhost() {
+  if (inlineInsertGhostFrame) {
+    cancelAnimationFrame(inlineInsertGhostFrame);
+    inlineInsertGhostFrame = 0;
+  }
+  inlineInsertGhost?.remove();
+  inlineInsertGhost = null;
+  inlineInsertGhostText = null;
+  inlineInsertGhostFull = '';
+  inlineInsertGhostShown = 0;
+}
+
+/** 占位块所在位置（撤掉后就是下次 insertValue 的落点） */
+function inlineGhostPositionRange(): Range | null {
+  const ghost = inlineInsertGhost;
+  const parent = ghost?.parentNode;
+  if (!ghost || !parent) return null;
+  const range = document.createRange();
+  if (ghost.nextSibling) {
+    range.setStartBefore(ghost.nextSibling);
+  } else {
+    range.selectNodeContents(parent);
+    range.collapse(false);
+  }
+  range.collapse(true);
+  return range;
+}
+
+/** 生成过程中把待写入条留在视口里（面板本身不动，正文在长高） */
+function keepInlineGhostVisible() {
+  const bar = inlineInsertGhost?.lastElementChild as HTMLElement | null;
+  if (!bar || !bar.isConnected) return;
+  const rect = bar.getBoundingClientRect();
+  const bottomGuard = window.innerHeight - (inlineInsertMobile.value ? 260 : 24);
+  if (rect.bottom > bottomGuard || rect.top < 8) {
+    bar.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function scrollInlineThreadToEnd() {
+  void nextTick(() => {
+    const el = inlineInsertThreadEl.value;
+    if (el) el.scrollTop = el.scrollHeight;
+  });
+}
+
+/**
+ * 读正文时临时摘下流式占位块：占位块只是显示，不能进保存内容 / v-model。
+ * 摘下来再放回同一位置（同步完成，界面上不闪）。
+ */
+function readEditorMarkdown(): string {
+  const ghost = inlineInsertGhost;
+  if (!ghost || !ghost.isConnected || !ghost.parentNode) return vditor?.getValue() || '';
+  const parent = ghost.parentNode;
+  const next = ghost.nextSibling;
+  ghost.remove();
+  try {
+    return vditor?.getValue() || '';
+  } finally {
+    try {
+      if (next && next.parentNode === parent) parent.insertBefore(ghost, next);
+      else if (parent.isConnected) parent.appendChild(ghost);
+    } catch {
+      /* 面板已关闭 / DOM 已重建 */
+    }
+  }
+}
+
+/** 把流式回复一次性落回正文；成功后锚点推进到这次写出的内容之后 */
+function commitInlineReply(raw: string, truncated: boolean): boolean {
+  const range = inlineGhostPositionRange()
+    ?? (rangeIsConnected(inlineInsertRange) ? inlineInsertRange!.cloneRange() : null);
+  removeInlineGhost();
+  const text = String(raw || '').trim();
+  if (!text || !range) return false;
+  if (!applyAiResult('insert', text, range)) return false;
+  // 下一次回复接在这次写出的内容之后：优先按写出的最后一行在正文里定位，
+  // 拿不到再用 insertValue 留下的光标（两种都失败就退回原位置）。
+  const afterText = rangeAfterInsertedContent(text);
+  const caret = selectionRangeInEditor();
+  inlineInsertRange = (afterText
+    ?? (caret && rangeIsConnected(caret) ? caret : null)
+    ?? range).cloneRange();
+  inlineInsertMessages.value.push({
+    id: `a${Date.now()}`,
+    role: 'assistant',
+    text,
+    ...(truncated ? { interrupted: true } : {}),
+  });
+  scrollInlineThreadToEnd();
+  scheduleInlineSessionPersist();
+  return true;
+}
+
+/**
+ * 刚写进正文的 Markdown 末尾在 DOM 里的位置：用来推进下一次写入的锚点。
+ * 按最后一行（去 Markdown 记号）在正文纯文本里做一次尾部匹配，避开 Vditor 光标行为差异。
+ */
+function rangeAfterInsertedContent(markdown: string): Range | null {
+  const surface = editorSurface();
+  if (!surface) return null;
+  const text = surface.textContent || '';
+  const lastLine = String(markdown || '').split('\n').filter((line) => line.trim()).pop() || '';
+  const candidates = [
+    lastLine,
+    lastLine
+      .replace(/^[ \t>#*+-]+/, '')
+      .replace(/[*_~`]/g, '')
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1'),
+  ];
+  for (const candidate of candidates) {
+    for (const piece of [candidate, candidate.slice(-24)]) {
+      const tail = piece.trim();
+      if (tail.length < 4) continue;
+      const at = text.lastIndexOf(tail);
+      if (at >= 0) {
+        const range = rangeAtSurfaceTextOffset(surface, at + tail.length);
+        if (range) return range;
+      }
+    }
+  }
+  return null;
+}
+
 async function submitInlineInsert() {
   if (!vditor || !inlineInsertOpen.value || inlineInsertBusy.value) return;
   const instruction = inlineInsertInstruction.value.trim();
@@ -4202,11 +4680,20 @@ async function submitInlineInsert() {
     inlineInsertInput.value?.focus({ preventScroll: true });
     return;
   }
-  const range = inlineInsertRange;
-  if (!range || !rangeIsConnected(range)) {
-    inlineInsertError.value = '找不到原来的写入位置，请重新选择位置再试';
-    return;
+  // 正文被编辑过时 Range 可能已失效：先按会话锚点找回
+  if (!rangeIsConnected(inlineInsertRange)) {
+    const session = loadInlineAiSession(inlineInsertPageId || String(props.pageId || ''));
+    const restored = session ? rangeFromInlineAnchor(session) : null;
+    if (!restored) {
+      inlineInsertError.value = '找不到原来的写入位置，请重新选择位置再试';
+      return;
+    }
+    inlineInsertRange = restored;
   }
+  const range = inlineInsertRange!.cloneRange();
+  const history = inlineInsertMessages.value
+    .slice(-6)
+    .map((turn) => ({ role: turn.role, content: turn.text }));
   const seq = ++inlineInsertSeq;
   inlineInsertBusy.value = true;
   inlineInsertError.value = '';
@@ -4218,27 +4705,63 @@ async function submitInlineInsert() {
   }, 1000);
   const controller = new AbortController();
   inlineInsertAbort = controller;
+  // 用户指令立刻进对话记录：面板从这一刻起就算「输入过」
+  inlineInsertMessages.value.push({ id: `u${Date.now()}`, role: 'user', text: instruction });
+  inlineInsertInstruction.value = '';
+  scrollInlineThreadToEnd();
+  scheduleInlineSessionPersist();
   try {
     const context = contextAroundRange(range);
-    const result = await requestEditorAi({
-      task: 'insert',
-      instruction,
-      title: props.title || '',
-      selection: '',
-      before: context.before,
-      after: context.after,
-    }, controller.signal);
+    // 占位条先长出来：即使模型还在思考，用户也能看到「要写在这里」
+    if (!startInlineGhost(range)) {
+      inlineInsertError.value = '找不到原来的写入位置（页面可能已被改动），请重新选择位置再试';
+      inlineInsertMessages.value.pop();
+      return;
+    }
+    void nextTick(positionInlineInsert);
+    const result = await streamEditorAi(
+      {
+        task: 'insert',
+        instruction,
+        title: props.title || '',
+        selection: '',
+        before: context.before,
+        after: context.after,
+        history,
+      },
+      {
+        onDelta: (delta) => pushInlineGhost(delta),
+        onReset: (text) => resetInlineGhost(text),
+      },
+      controller.signal,
+    );
     if (seq !== inlineInsertSeq) return;
-    if (!applyAiResult('insert', result.text, range)) {
+    if (!commitInlineReply(result.text, result.truncated)) {
       inlineInsertError.value = '找不到原来的写入位置（页面可能已被改动），请重新选择位置再试';
       return;
     }
-    closeInlineInsert();
-    notify.success('已插入 AI 内容');
+    notify.success(result.truncated ? '已写入 AI 内容（输出中断，已保留写出的部分）' : '已写入 AI 内容');
+    void nextTick(() => inlineInsertInput.value?.focus({ preventScroll: true }));
+    void nextTick(positionInlineInsert);
   } catch (error) {
     if (seq !== inlineInsertSeq) return;
+    removeInlineGhost();
     if (isEditorAiAbort(error)) return;
+    const partial = error instanceof EditorAiStreamError ? error.partial : '';
+    if (partial.trim() && commitInlineReply(partial, true)) {
+      notify.success('已保留 AI 写出的部分内容');
+      void nextTick(() => inlineInsertInput.value?.focus({ preventScroll: true }));
+      return;
+    }
     inlineInsertError.value = editorAiErrorMessage(error);
+    // 什么都没写出来：把这条指令退回输入框，方便直接重试（会话仍保持钉住）
+    const last = inlineInsertMessages.value[inlineInsertMessages.value.length - 1];
+    if (last && last.role === 'user' && last.text === instruction) {
+      inlineInsertMessages.value.pop();
+      if (!inlineInsertInstruction.value.trim()) inlineInsertInstruction.value = instruction;
+    }
+    scheduleInlineSessionPersist();
+    void nextTick(() => inlineInsertInput.value?.focus({ preventScroll: true }));
   } finally {
     if (seq === inlineInsertSeq) {
       inlineInsertBusy.value = false;
@@ -4247,9 +4770,53 @@ async function submitInlineInsert() {
         clearInterval(inlineInsertTimer);
         inlineInsertTimer = null;
       }
-      void nextTick(() => inlineInsertInput.value?.focus({ preventScroll: true }));
+      void nextTick(positionInlineInsert);
     }
   }
+}
+
+/** Esc：生成中 = 停止；输入过的会话不再被 Esc 关闭，只能点「关闭」 */
+function onInlineEscape() {
+  if (inlineInsertBusy.value) {
+    cancelInlineInsert();
+    return;
+  }
+  if (inlineInsertPinned.value) {
+    notify.info('要结束这个对话，请点输入行右侧的「关闭」');
+    return;
+  }
+  closeInlineInsert(true);
+}
+
+/** 「删除」：清空对话记录与草稿，面板留在原地（回到没输入过的状态，点外面可以自动消失） */
+function clearInlineConversation() {
+  if (inlineInsertBusy.value) cancelInlineInsert();
+  inlineInsertInstruction.value = '';
+  inlineInsertMessages.value = [];
+  inlineInsertError.value = '';
+  // cancelInlineInsert 会排一次「保存会话」：这里已清空，必须撤掉，否则旧记录会被写回
+  if (inlineInsertPersistTimer) {
+    clearTimeout(inlineInsertPersistTimer);
+    inlineInsertPersistTimer = null;
+  }
+  clearInlineAiSession(inlineInsertPageId || String(props.pageId || ''));
+  releaseInlineInsertSpace();
+  void nextTick(() => {
+    if (!inlineInsertOpen.value) return;
+    positionInlineInsert();
+    inlineInsertInput.value?.focus({ preventScroll: true });
+  });
+}
+
+/** 「关闭」：结束这次就地会话（存储里的记录一并清掉，切回页面不再恢复） */
+function endInlineConversation() {
+  const pageId = inlineInsertPageId || String(props.pageId || '');
+  if (inlineInsertPersistTimer) {
+    clearTimeout(inlineInsertPersistTimer);
+    inlineInsertPersistTimer = null;
+  }
+  if (pageId) clearInlineAiSession(pageId);
+  closeInlineInsert(true);
 }
 
 function cancelInlineInsert() {
@@ -4263,10 +4830,15 @@ function cancelInlineInsert() {
     clearInterval(inlineInsertTimer);
     inlineInsertTimer = null;
   }
+  removeInlineGhost();
   inlineInsertBusy.value = false;
   inlineInsertError.value = '';
   inlineInsertElapsed.value = 0;
-  void nextTick(() => inlineInsertInput.value?.focus({ preventScroll: true }));
+  scheduleInlineSessionPersist();
+  void nextTick(() => {
+    inlineInsertInput.value?.focus({ preventScroll: true });
+    positionInlineInsert();
+  });
 }
 
 function closeInlineInsert(focusEditor = false) {
@@ -4280,12 +4852,23 @@ function closeInlineInsert(focusEditor = false) {
     clearInterval(inlineInsertTimer);
     inlineInsertTimer = null;
   }
+  if (inlineInsertPersistTimer) {
+    clearTimeout(inlineInsertPersistTimer);
+    inlineInsertPersistTimer = null;
+  }
+  if (inlineInsertRestoreTimer) {
+    clearTimeout(inlineInsertRestoreTimer);
+    inlineInsertRestoreTimer = null;
+  }
+  removeInlineGhost();
   inlineInsertOpen.value = false;
   inlineInsertBusy.value = false;
   inlineInsertError.value = '';
   inlineInsertElapsed.value = 0;
   inlineInsertRange = null;
   inlineInsertInstruction.value = '';
+  inlineInsertMessages.value = [];
+  inlineInsertPageId = '';
   releaseInlineInsertSpace();
   unbindInlineInsertDismiss();
   if (inlineInsertFrame) {
@@ -4296,9 +4879,12 @@ function closeInlineInsert(focusEditor = false) {
   else if (mobileViewport.matches) inlineInsertInput.value?.blur();
 }
 
-watch([inlineInsertBusy, inlineInsertError], () => {
-  if (inlineInsertOpen.value) void nextTick(positionInlineInsert);
-});
+watch(
+  [inlineInsertBusy, inlineInsertError, inlineInsertPinned, () => inlineInsertMessages.value.length],
+  () => {
+    if (inlineInsertOpen.value) void nextTick(positionInlineInsert);
+  },
+);
 
 /** 右键菜单「AI 改写选中文字」：落点 = 选区 */
 function openAiRewrite() {
@@ -4752,11 +5338,14 @@ watch(
   ([pageId, value]) => {
     modelSync.setEnvironment(ready, !editorHidden());
     modelSync.update(pageId || '', value);
+    // 切回有就地 AI 会话的页面：等正文渲染好后把面板放回原位置
+    if (ready && !inlineInsertOpen.value) scheduleInlineSessionRestore(pageId || '');
   },
   { immediate: true }
 );
 
-/* 换页/进阅读（父级把编辑器藏起来）时收起就地 AI：结果不能再落回上一页的 Range */
+/* 换页/进阅读（父级把编辑器藏起来）时收起就地 AI：结果不能再落回上一页的 Range，
+ * 但会话要留下来（输入过的面板切换页面后驻留，切回来原地恢复）。 */
 watch(
   () => props.pageId,
   () => {
@@ -4765,6 +5354,11 @@ watch(
     // 换页时语音输入必须收尾：录音/插入都不能落到上一页，麦克风也要释放
     cancelVoiceInput();
     closeVoiceMenu();
+    if (inlineInsertOpen.value) {
+      persistInlineSession();
+      closeInlineInsert();
+    }
+    scheduleInlineSessionRestore(String(props.pageId || ''));
   }
 );
 
@@ -4810,6 +5404,8 @@ watch(
 onUnmounted(() => {
   // 离开编辑页（切页/收起）不中断美化：任务留在全局 store，胶囊接管
   if (editorAi.task?.pageId === String(props.pageId || '')) editorAi.minimize();
+  // 就地 AI 会话：先落存储再收面板，切回来还要恢复
+  persistInlineSession();
   stopLocalModelPoll();
   if (modelSyncReleaseTimer) clearTimeout(modelSyncReleaseTimer);
   if (placeholderHideTimer) clearTimeout(placeholderHideTimer);
@@ -4887,6 +5483,12 @@ onMounted(() => {
       return true;
     }
     if (inlineInsertOpen.value) {
+      // 生成中先停止；空面板直接收起；输入过的会话不随返回键关闭（交给路由返回，会话保留）
+      if (inlineInsertBusy.value) {
+        cancelInlineInsert();
+        return true;
+      }
+      if (inlineInsertPinned.value) return false;
       closeInlineInsert(true);
       return true;
     }
@@ -4908,7 +5510,11 @@ onMounted(() => {
   // 悬浮麦克风的落位随编辑区尺寸收敛：抽屉开合、切全屏、旋屏都走这里，不只看 window resize
   clampVoiceFabIntoArea();
   if (typeof ResizeObserver !== 'undefined') {
-    voiceFabResizeObserver = new ResizeObserver(() => clampVoiceFabIntoArea());
+    voiceFabResizeObserver = new ResizeObserver(() => {
+      clampVoiceFabIntoArea();
+      // 阅读态 ↔ 编辑态切换（编辑区从 0 尺寸恢复）：就地 AI 面板重新贴回插入点
+      if (inlineInsertOpen.value) scheduleInlineInsertPosition();
+    });
     if (wrapEl.value) voiceFabResizeObserver.observe(wrapEl.value);
   }
   // 从手机档放大到桌面档（折叠屏展开 / 旋屏）：这些手机档浮层直接收起
@@ -4940,6 +5546,31 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
 .vditor-host :deep(a[href^="#ingest-preserved-"]),
 .vditor-host :deep(p:has(a[href^="#ingest-preserved-"])) {
   display: none !important;
+}
+
+/* ---------- 流式写入占位块：插入点先长出一条橙色待写入条，文字随 delta 逐字出现 ----------
+ * 这些节点只在生成期间存在（contenteditable=false），完成时整体撤掉再 insertValue。
+ * 阅读/源码模式不渲染占位块。 */
+.vditor-host :deep(.ai-write-ghost) {
+  color: var(--text-secondary);
+  letter-spacing: inherit;
+}
+.vditor-host :deep(.ai-write-ghost .ai-write-text) {
+  white-space: pre-wrap;
+}
+.vditor-host :deep(.ai-write-ghost .ai-write-bar) {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin: 0 1px 0 2px;
+  border-radius: 1px;
+  vertical-align: -0.16em;
+  background: var(--accent);
+  animation: ai-write-bar 1.05s steps(2, start) infinite;
+}
+@keyframes ai-write-bar {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .2; }
 }
 
 /* ---------- 手机档：选中文字浮动格式条 ----------
@@ -5289,6 +5920,8 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   animation: ai-inline-in .14s ease both;
 }
 .ai-inline:focus-within { border-color: var(--border-strong, var(--border)); }
+/* 阅读态：面板只保留状态不显示，回到编辑态由 ResizeObserver 触发归位 */
+.ai-inline.is-editor-hidden { visibility: hidden; pointer-events: none; }
 .ai-inline-line {
   display: flex; align-items: center; gap: 9px; min-height: 26px;
   padding-bottom: 7px; border-bottom: 1px solid var(--border);
@@ -5354,6 +5987,38 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
 }
 .ai-inline-preset:hover { border-color: var(--accent); color: var(--accent); }
 .ai-inline-kbd { margin-left: auto; white-space: nowrap; }
+/* 输入过的会话：右上角出现「删除 / 关闭」，对话记录在输入行上方滚动 */
+.ai-inline-actions {
+  display: inline-flex; align-items: center; gap: 1px; flex: none;
+}
+.ai-inline-icon-btn {
+  width: 24px; height: 24px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 7px; background: none;
+  color: var(--text-faint); cursor: pointer;
+  transition: color .12s ease, background-color .12s ease;
+}
+.ai-inline-icon-btn:hover { color: var(--text); background: var(--bg-hover); }
+.ai-inline-thread {
+  display: flex; flex-direction: column; gap: 5px;
+  max-height: 170px; overflow-y: auto; overscroll-behavior: contain;
+  margin: 0 0 7px; padding-right: 2px;
+  font-size: var(--fs-small); line-height: 1.55;
+}
+.ai-inline-turn { display: flex; gap: 6px; min-width: 0; }
+.ai-inline-turn-mark {
+  flex: none; width: 14px; padding-top: 1px;
+  display: inline-flex; justify-content: center;
+  color: var(--text-faint);
+}
+.ai-inline-turn.is-user .ai-inline-turn-mark { color: var(--accent); font-weight: 600; }
+.ai-inline-turn-text {
+  margin: 0; min-width: 0;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.ai-inline-turn.is-user .ai-inline-turn-text { color: var(--text); }
+.ai-inline-turn.is-assistant .ai-inline-turn-text { color: var(--text-secondary); }
+.ai-inline-turn-note { color: var(--text-faint); }
 @keyframes ai-inline-in {
   from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: none; }
@@ -5377,6 +6042,8 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   .ai-inline-preset { height: 32px; padding: 0 10px; font-size: var(--fs-small); }
   .ai-inline-label { font-size: var(--fs-caption); }
   .ai-inline-kbd { display: none; }
+  .ai-inline-icon-btn { width: 32px; height: 32px; }
+  .ai-inline-thread { max-height: 132px; }
   .ai-inline-error { font-size: var(--fs-small); }
   .ai-inline-foot { font-size: var(--fs-caption); }
 }
