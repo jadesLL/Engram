@@ -47,6 +47,12 @@ test('点外关闭：工具用捕获 pointerdown + 层栈 + 上层模态让路',
   );
   assert.match(src, /layers\[0\]\.id !== id/, '多层浮层没有「只让最上面那层响应」的裁决');
   assert.match(src, /MODAL_LAYER_SELECTOR/, '缺少上层模态/遮罩的让路判断：一次点击会连关两层');
+  assert.match(
+    src,
+    /hasVisibleModalLayer\(\)/,
+    '模态遮罩只判存在不判可见：display:none 的窄档阅读目录遮罩会让点外关闭永远失效',
+  );
+  assert.match(src, /getClientRects\(\)\.length === 0/, '模态遮罩的可见性判断没排除未布局的元素');
   assert.match(src, /data-overlay-keep/, '缺少 Teleport 子面板（下拉/右键菜单/通知）的保留标记');
   assert.match(src, /'dialog\[open\]'/, '原生 <dialog> 没算进上层模态：点它的背板会误关下层卡片');
 });

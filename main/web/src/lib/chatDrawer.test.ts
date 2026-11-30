@@ -9,6 +9,7 @@ import {
   MIN_CONTENT_WITH_DOCK,
   MIN_DRAWER_WIDTH,
   clampDrawerWidth,
+  chatDismissOnOutside,
   chatDrawerModeForContext,
   chatModeOnNavigation,
   defaultDrawerWidth,
@@ -116,4 +117,21 @@ test('导航到文档/文章页时满窗转并排，其它导航仍按原规则�
   assert.equal(chatModeOnNavigation({ path: '/inbox' }), null);
   // /page 前缀不能误伤 /pages 之类的其它路径
   assert.equal(chatModeOnNavigation({ path: '/pages' }), null);
+});
+
+test('编辑页的编辑态点正文不收 Agent，阅读模式与其它页面照旧', () => {
+  // 编辑态：点正文只是放光标，旁边并排的 Agent 不能消失
+  assert.equal(chatDismissOnOutside({ readingMode: false, path: '/page/abc' }), false);
+  assert.equal(chatDismissOnOutside({ readingMode: false, path: '/page/abc', filePath: '' }), false);
+  // 阅读模式保留「点正文收起卡片」
+  assert.equal(chatDismissOnOutside({ readingMode: true, path: '/page/abc' }), true);
+  // 文件预览（/page?file=… 或 /page/:id?file=…）不是编辑态，照旧点外关闭
+  assert.equal(chatDismissOnOutside({ readingMode: false, path: '/page', filePath: '原始资料/文档/年报.pdf' }), true);
+  assert.equal(chatDismissOnOutside({ readingMode: false, path: '/page/abc', filePath: '原始资料/文档/年报.pdf' }), true);
+  // 非文档页照旧
+  assert.equal(chatDismissOnOutside({ readingMode: false, path: '/settings/agent-console' }), true);
+  assert.equal(chatDismissOnOutside({ readingMode: false, path: '/search' }), true);
+  assert.equal(chatDismissOnOutside({ readingMode: false, path: '/page' }), true);
+  // 手机 / 窄档的叠层抽屉：盖在正文上的临时面板，点外关闭不受编辑态影响
+  assert.equal(chatDismissOnOutside({ readingMode: false, overlay: true, path: '/page/abc' }), true);
 });

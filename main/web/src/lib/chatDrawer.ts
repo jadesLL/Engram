@@ -131,3 +131,22 @@ export function chatModeOnNavigation(to: {
   const isEditor = path.startsWith('/page/') || (path === '/page' && Boolean(to.query?.file));
   return isEditor ? 'dock' : null;
 }
+
+/**
+ * 右侧并排的 Agent 是否响应「点外面收起」（2026-12-01 用户口径）。
+ *
+ * 编辑态（/page/:id 且不在阅读模式）里，点正文只是把光标放进文中、敲工具栏是写这一篇，
+ * 不该把旁边的 Agent 收掉；阅读模式保留原来的「点正文收起卡片」手感，
+ * 悬浮叠层（手机 / 窄档盖在正文上的临时面板）与设置、搜索、首页等非文档页也不受影响。
+ */
+export function chatDismissOnOutside(context: {
+  readingMode: boolean;
+  overlay?: boolean;
+  path: string;
+  filePath?: unknown;
+}): boolean {
+  if (context.overlay || context.readingMode) return true;
+  const path = String(context.path || '');
+  const editingPage = path.startsWith('/page/') && !context.filePath;
+  return !editingPage;
+}
