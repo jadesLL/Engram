@@ -737,6 +737,69 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
 .btn.ghost:hover { background: var(--bg-hover); color: var(--text); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
+/* Win11 ToggleSwitch：40×20 细轨 + 小圆钮，开启为强调色（全局类，设置页与编辑器顶栏等复用）。
+ * 2026-12：从 styles/settings.css 搬到 main.css——settings.css 只随设置页 chunk 加载，
+ * 编辑器顶栏的「自动保存」拿不到样式，露出浏览器原生蓝勾选框（用户报障「自动保存太丑了」）。 */
+.switch-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+}
+.switch-control input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.switch-control > span {
+  position: relative;
+  width: 40px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--bg-tertiary);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  transition: background var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard);
+}
+.switch-control > span::after {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  content: "";
+  transition: transform var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard);
+}
+.switch-control:hover > span::after {
+  transform: scale(1.17);
+}
+.switch-control input:checked + span {
+  background: var(--accent);
+  box-shadow: none;
+}
+.switch-control input:checked + span::after {
+  background: var(--on-accent);
+  transform: translateX(20px);
+}
+.switch-control input:checked:hover + span {
+  background: var(--accent-hover);
+}
+.switch-control input:checked:hover + span::after {
+  transform: translateX(20px) scale(1.17);
+}
+.switch-control input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.switch-control em {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-style: normal;
+}
+
 /* ---------- 连接通道：key → 颜色变量 ----------
  * TS 侧（lib/syncChannel.ts）只给 key，组件只加一个 `link-<key>` 类，
  * 颜色一律从 --channel / --channel-soft 取：侧栏胶囊、首页状态条、连接详情浮层、
