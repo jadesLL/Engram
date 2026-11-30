@@ -602,6 +602,160 @@ export function saveVoiceEnginePreference(engine: string): void {
   }
 }
 
+/* ---------- 语音输入快捷键（本机偏好） ----------
+ * 默认 Ctrl+Shift+Space；右键悬浮麦克风可改键。快捷键跟着键盘走（同一台机器）
+ * 才有意义，所以和设备一样只存 localStorage，不参与多端同步。 */
+
+export const VOICE_SHORTCUT_STORAGE_KEY = 'engram.voiceInput.shortcut';
+
+export interface VoiceShortcut {
+  /** KeyboardEvent.code：按物理键位匹配，切输入法/键盘布局不影响 */
+  code: string;
+  /** Ctrl 与 ⌘ 视为同一修饰键（macOS 上按 ⌘ 也能触发） */
+  ctrl: boolean;
+  shift: boolean;
+  alt: boolean;
+}
+
+export const DEFAULT_VOICE_SHORTCUT: VoiceShortcut = { code: 'Space', ctrl: true, shift: true, alt: false };
+
+const MODIFIER_KEY_CODES = new Set([
+  'ControlLeft',
+  'ControlRight',
+  'ShiftLeft',
+  'ShiftRight',
+  'AltLeft',
+  'AltRight',
+  'MetaLeft',
+  'MetaRight',
+]);
+
+const VOICE_SHORTCUT_KEY_LABELS: Record<string, string> = {
+  Space: 'Space',
+  Escape: 'Esc',
+  Enter: 'Enter',
+  Tab: 'Tab',
+  Backspace: 'Backspace',
+  Delete: 'Delete',
+  Insert: 'Insert',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'PgUp',
+  PageDown: 'PgDn',
+  ArrowUp: '↑',
+  ArrowDown: '↓',
+  ArrowLeft: '←',
+  ArrowRight: '→',
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Semicolon: ';',
+  Quote: "'",
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Minus: '-',
+  Equal: '=',
+  Backquote: '`',
+  NumpadAdd: '+',
+  NumpadSubtract: '-',
+  NumpadMultiply: '*',
+  NumpadDivide: '/',
+  NumpadDecimal: '.',
+};
+
+/** 只按了修饰键时返回 null——改键界面还要继续等主键 */
+export function isVoiceShortcutModifier(code: string): boolean {
+  return MODIFIER_KEY_CODES.has(code);
+}
+
+/** 物理键位的中文/可读标签（Shift+A 显示 A，Digit1 显示 1） */
+export function voiceShortcutKeyLabel(code: string): string {
+  if (!code) return '?';
+  const mapped = VOICE_SHORTCUT_KEY_LABELS[code];
+  if (mapped) return mapped;
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (/^Numpad[0-9]$/.test(code)) return `Num${code.slice(6)}`;
+  return code;
+}
+
+/** 快捷键的展示片段：['Ctrl', 'Shift', 'Space']（顺序固定，便于渲染 kbd） */
+export function voiceShortcutParts(shortcut: VoiceShortcut): string[] {
+  const parts: string[] = [];
+  if (shortcut.ctrl) parts.push('Ctrl');
+  if (shortcut.alt) parts.push('Alt');
+  if (shortcut.shift) parts.push('Shift');
+  parts.push(voiceShortcutKeyLabel(shortcut.code));
+  return parts;
+}
+
+export function voiceShortcutText(shortcut: VoiceShortcut): string {
+  return voiceShortcutParts(shortcut).join('+');
+}
+
+export function isDefaultVoiceShortcut(shortcut: VoiceShortcut): boolean {
+  return voiceShortcutText(shortcut) === voiceShortcutText(DEFAULT_VOICE_SHORTCUT);
+}
+
+export function loadVoiceShortcut(): VoiceShortcut {
+  try {
+    const raw = localStorage.getItem(VOICE_SHORTCUT_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_VOICE_SHORTCUT };
+    const parsed = JSON.parse(raw) as Partial<VoiceShortcut> | null;
+    const code = typeof parsed?.code === 'string' ? parsed.code : '';
+    if (!code) return { ...DEFAULT_VOICE_SHORTCUT };
+    return {
+      code,
+      ctrl: parsed?.ctrl === true,
+      shift: parsed?.shift === true,
+      alt: parsed?.alt === true,
+    };
+  } catch {
+    return { ...DEFAULT_VOICE_SHORTCUT };
+  }
+}
+
+export function saveVoiceShortcut(shortcut: VoiceShortcut): void {
+  try {
+    if (isDefaultVoiceShortcut(shortcut)) {
+      localStorage.removeItem(VOICE_SHORTCUT_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(
+      VOICE_SHORTCUT_STORAGE_KEY,
+      JSON.stringify({ code: shortcut.code, ctrl: shortcut.ctrl, shift: shortcut.shift, alt: shortcut.alt })
+    );
+  } catch {
+    /* 存不住不影响本次 */
+  }
+}
+
+/** 从按键事件取快捷键；只剩修饰键时返回 null（改键界面继续等） */
+export function voiceShortcutFromEvent(event: KeyboardEvent): VoiceShortcut | null {
+  if (!event.code || isVoiceShortcutModifier(event.code)) return null;
+  return {
+    code: event.code,
+    ctrl: event.ctrlKey || event.metaKey,
+    shift: event.shiftKey,
+    alt: event.altKey,
+  };
+}
+
+/** 是否命中快捷键：Ctrl/⌘ 等价，主键按物理键位比较 */
+export function matchesVoiceShortcut(event: KeyboardEvent, shortcut: VoiceShortcut): boolean {
+  const primary = event.ctrlKey || event.metaKey;
+  if (primary !== shortcut.ctrl || event.shiftKey !== shortcut.shift || event.altKey !== shortcut.alt) return false;
+  if (event.code) return event.code === shortcut.code;
+  // 少数输入法/虚拟键盘不给 code，只给 key：Space 兜底
+  return shortcut.code === 'Space' && (event.key === ' ' || event.key === 'Spacebar');
+}
+
+/** 改键校验：至少带一个修饰键，或是 F1–F12——否则打字随手敲字母就会开始录音 */
+export function voiceShortcutIsSafe(shortcut: VoiceShortcut): boolean {
+  return shortcut.ctrl || shortcut.alt || shortcut.shift || /^F([1-9]|1[0-9]|2[0-4])$/.test(shortcut.code);
+}
+
 /** 把 WAV 上送转写；失败时把服务端的中文原因原样抛出（HUD 直接展示） */
 export async function transcribeVoice(
   blob: Blob,

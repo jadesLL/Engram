@@ -227,9 +227,9 @@
       @regenerate="runAi(aiLastInstruction)"
     />
 
-    <!-- 语音输入悬浮入口：编辑区右下角，离光标/手都近；菜单里换麦克风与识别引擎。
-         按钮可以拖动（只在本编辑区内，拖不出去），位置会记住；拖动与点击靠位移阈值区分。
-         Ctrl+Shift+Space 直接开始/停止，Esc 取消（见 bindVoiceShortcuts）。 -->
+    <!-- 语音输入悬浮入口：编辑区右下角，离光标/手都近；右键（手机长按）打开配置菜单。
+         左键直接开始/停止语音输入，按钮可以拖动（只在本编辑区内，拖不出去），位置会记住；
+         拖动与点击靠位移阈值区分。Ctrl+Shift+Space（可改键）直接启停，Esc 取消（见 bindVoiceShortcuts）。 -->
     <div
       v-if="editorUiReady"
       ref="voiceFabEl"
@@ -238,24 +238,14 @@
       :style="voiceFabStyle"
       @pointerdown="onVoiceFabPointerDown"
       @mousedown.prevent
+      @contextmenu.prevent.stop="onVoiceFabContextMenu"
     >
-      <button
-        type="button"
-        class="voice-fab-more"
-        :class="{ open: voiceMenuOpen }"
-        aria-label="语音输入选项（麦克风 / 识别引擎）"
-        v-tooltip="'语音输入选项'"
-        @mousedown.prevent
-        @click.stop="toggleVoiceMenuFromFab"
-      >
-        <Icon name="chevron-up" :size="13" />
-      </button>
       <button
         type="button"
         class="voice-fab"
         :class="{ live: voiceStage === 'recording', busy: voiceStage === 'transcribing' }"
-        :aria-label="voiceStage === 'recording' ? '停止语音输入' : '语音输入（Ctrl+Shift+Space）'"
-        v-tooltip="voiceStage === 'recording' ? '停止（Ctrl+Shift+Space）' : '语音输入（Ctrl+Shift+Space）'"
+        :aria-label="voiceFabLabel"
+        v-tooltip="voiceFabTooltip"
         @mousedown.prevent
         @click.stop="handleVoiceFabFromFab"
       >
@@ -349,10 +339,40 @@
               <div v-if="voiceStage === 'error'" class="voice-menu-actions">
                 <button type="button" class="voice-btn primary" @click="retryVoiceFromMenu">用这个麦克风重试</button>
               </div>
-              <p class="voice-menu-keys">
-                <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> 开始/停止 · <kbd>Esc</kbd> 取消 · <kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤销
-              </p>
             </template>
+            <!-- 快捷键独立于引擎配置：没配模型也能先改键。点一下进入「按下新键」状态。 -->
+            <div class="voice-field voice-field-shortcut">
+              <span>快捷键</span>
+              <button
+                type="button"
+                class="voice-shortcut"
+                :class="{ capturing: voiceShortcutCapturing }"
+                :aria-label="voiceShortcutCapturing ? '请按下新的快捷键' : `修改快捷键（当前 ${voiceShortcutLabel}）`"
+                @mousedown.prevent
+                @click="beginVoiceShortcutCapture"
+              >
+                <template v-if="voiceShortcutCapturing">
+                  <span class="voice-shortcut-wait">请按下新的快捷键…</span>
+                </template>
+                <template v-else>
+                  <kbd v-for="part in voiceShortcutPartList" :key="part">{{ part }}</kbd>
+                </template>
+              </button>
+              <button
+                v-if="voiceShortcutCustomized"
+                type="button"
+                class="voice-btn ghost voice-shortcut-reset"
+                @mousedown.prevent
+                @click="resetVoiceShortcut"
+              >恢复默认</button>
+            </div>
+            <p v-if="voiceShortcutError" class="voice-menu-note tone-warn">{{ voiceShortcutError }}</p>
+            <p v-else-if="voiceShortcutCapturing" class="voice-menu-note">
+              带 Ctrl / Alt / Shift 的组合键最好按，Esc 取消。
+            </p>
+            <p v-else class="voice-menu-keys">
+              <kbd>Esc</kbd> 取消 · <kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤销 · {{ voiceTouch ? '长按麦克风' : '右键麦克风' }}打开本菜单
+            </p>
           </template>
         </div>
       </template>
@@ -509,6 +529,7 @@ import { api } from '../api';
 import { registerBackHandler } from '../lib/androidBack';
 import { BP_MOBILE } from '../lib/layoutBreakpoints';
 import { notify, pushToast } from '../lib/notify';
+import { useTouchPointer } from '../lib/pointer';
 import { useRouter } from 'vue-router';
 import {
   VoiceRecorder,
@@ -519,17 +540,27 @@ import {
   listVoiceDevices,
   loadVoiceDevicePreference,
   loadVoiceEnginePreference,
+  loadVoiceShortcut,
   localModelPercent,
   localModelSummary,
+  matchesVoiceShortcut,
   prepareLocalModel,
   saveVoiceDevicePreference,
   saveVoiceEnginePreference,
+  saveVoiceShortcut,
   transcribeVoice,
   voiceInputErrorMessage,
   voiceInputSupport,
+  voiceShortcutFromEvent,
+  voiceShortcutIsSafe,
+  voiceShortcutParts,
+  voiceShortcutText,
+  isDefaultVoiceShortcut,
+  DEFAULT_VOICE_SHORTCUT,
   type SpeechStatus,
   type VoiceDevicePreference,
   type VoiceInputDevice,
+  type VoiceShortcut,
 } from '../lib/voiceInput';
 import {
   clampVoiceFabPosition,
@@ -3348,12 +3379,15 @@ function closeAiMenu() {
 }
 
 /* ---------- 语音输入（悬浮麦克风 + 光标 HUD + 快捷键） ----------
- * 入口不再放顶栏：编辑区右下角悬浮麦克风，Ctrl+Shift+Space 在光标处直接启停；
+ * 入口不再放顶栏：编辑区右下角悬浮麦克风，左键直接启停、右键打开配置，默认 Ctrl+Shift+Space
+ * 在光标处直接启停（可在右键菜单里改键）；
  * 录音仍按用户选中的麦克风采（WAV 16k），转写由服务端自动选「默认模型 → 已配音频模型 → 本机离线」。
  * 自动回退本机 / 本机结果过短时，服务端返回 warning，插入后随 toast 一起提示。 */
 const router = useRouter();
 const voiceSupport = voiceInputSupport();
 const voiceMobile = ref(false);
+// 触屏（手机/平板）：右键换成「长按」，菜单提示文案跟着设备走
+const voiceTouch = useTouchPointer();
 const voiceStage = ref<'idle' | 'recording' | 'transcribing' | 'error'>('idle');
 const voiceSeconds = ref(0);
 const voiceLevel = ref(0);
@@ -3363,6 +3397,24 @@ const voiceMenuOpen = ref(false);
 const voiceMenuPos = ref({ top: 0, left: 0 });
 const voiceMenuEl = ref<HTMLElement | null>(null);
 const voiceFabEl = ref<HTMLElement | null>(null);
+/* 快捷键是本机偏好（和设备/引擎一样只存 localStorage）：默认 Ctrl+Shift+Space，
+   右键麦克风 → 菜单里点「快捷键」按下新组合即可改键；改键过程独立于录音状态。 */
+const voiceShortcut = ref<VoiceShortcut>(loadVoiceShortcut());
+const voiceShortcutCapturing = ref(false);
+const voiceShortcutError = ref('');
+const voiceShortcutLabel = computed(() => voiceShortcutText(voiceShortcut.value));
+const voiceShortcutPartList = computed(() => voiceShortcutParts(voiceShortcut.value));
+const voiceShortcutCustomized = computed(() => !isDefaultVoiceShortcut(voiceShortcut.value));
+const voiceFabLabel = computed(() =>
+  voiceStage.value === 'recording'
+    ? '停止语音输入'
+    : `语音输入（${voiceShortcutLabel.value}，${voiceTouch.value ? '长按' : '右键'}设置）`
+);
+const voiceFabTooltip = computed(() =>
+  voiceStage.value === 'recording'
+    ? `停止（${voiceShortcutLabel.value}）`
+    : `语音输入（${voiceShortcutLabel.value}）· ${voiceTouch.value ? '长按' : '右键'}设置`
+);
 /* 悬浮麦克风可拖动：位置以编辑区左上角为原点，拖到边上就收回来（不进侧栏、不盖状态栏外的 chrome），
    位置按设备记在 localStorage；拖动与点击用位移阈值区分，拖完那一次 click 会被吞掉。 */
 const voiceFabPos = ref<VoiceFabPoint | null>(loadVoiceFabPosition());
@@ -3378,6 +3430,9 @@ let voiceFabDrag: {
   moved: boolean;
 } | null = null;
 let voiceFabClickBlocked = false;
+/* 触屏没有右键：长按 500ms 打开配置菜单（与桌面右键同一入口），长按后的 click 要吞掉 */
+let voiceFabLongPressTimer: number | null = null;
+let voiceFabSuppressClick = false;
 let voiceFabResizeObserver: ResizeObserver | null = null;
 
 function voiceFabAreaSize(): { width: number; height: number } | null {
@@ -3417,9 +3472,32 @@ function onVoiceFabPointerDown(event: PointerEvent): void {
     moved: false,
   };
   voiceFabClickBlocked = false;
+  voiceFabSuppressClick = false;
+  // 手指/触控笔长按 = 打开配置（桌面的右键在触屏上没有）；鼠标不装长按
+  if (event.pointerType !== 'mouse') startVoiceFabLongPress();
   // 不用 setPointerCapture：capture 会把拖动后的 click 改派到父级，麦克风按钮自身的点击就丢了。
   // 改成 window 上监听 move/up，拖出编辑区也能跟手，点击目标仍是原来那颗按钮。
   bindVoiceFabDragListeners();
+}
+
+function clearVoiceFabLongPress(): void {
+  if (voiceFabLongPressTimer !== null) {
+    window.clearTimeout(voiceFabLongPressTimer);
+    voiceFabLongPressTimer = null;
+  }
+}
+
+function startVoiceFabLongPress(): void {
+  clearVoiceFabLongPress();
+  voiceFabLongPressTimer = window.setTimeout(() => {
+    voiceFabLongPressTimer = null;
+    // 长按已进入配置：把拖动状态清掉，并吞掉随后那一次 click（否则松手就变成开始录音）
+    voiceFabDrag = null;
+    unbindVoiceFabDragListeners();
+    voiceFabDragging.value = false;
+    voiceFabSuppressClick = true;
+    if (!voiceMenuOpen.value) void openVoiceMenu();
+  }, 500);
 }
 
 function bindVoiceFabDragListeners(): void {
@@ -3442,6 +3520,7 @@ function onVoiceFabPointerMove(event: PointerEvent): void {
   if (!drag.moved) {
     if (!isVoiceFabDrag(dx, dy)) return;
     drag.moved = true;
+    clearVoiceFabLongPress();
     voiceFabDragging.value = true;
     // 切到 left/top 定位的那一刻位置不变，只是后续按拖动量算
     voiceFabPos.value = drag.origin;
@@ -3460,6 +3539,7 @@ function onVoiceFabPointerMove(event: PointerEvent): void {
 }
 
 function onVoiceFabPointerUp(event: PointerEvent): void {
+  clearVoiceFabLongPress();
   const drag = voiceFabDrag;
   if (!drag || event.pointerId !== drag.pointerId) return;
   voiceFabDrag = null;
@@ -3474,16 +3554,44 @@ function onVoiceFabPointerUp(event: PointerEvent): void {
   if (voiceFabPos.value) saveVoiceFabPosition(voiceFabPos.value);
 }
 
-/** 悬浮麦克风本体：拖动刚结束时忽略那一次 click，其余照旧 */
+/** 悬浮麦克风本体：拖动刚结束 / 长按开过菜单时忽略那一次 click，其余照旧 */
 function handleVoiceFabFromFab(): void {
   if (voiceFabClickBlocked) return;
+  if (voiceFabSuppressClick) {
+    voiceFabSuppressClick = false;
+    return;
+  }
   handleVoiceFab();
 }
 
-/** 麦克风旁的小箭头：同上，拖动后不弹菜单 */
-function toggleVoiceMenuFromFab(): void {
-  if (voiceFabClickBlocked) return;
-  toggleVoiceMenu();
+/** 右键（手机长按）麦克风：打开配置菜单；录音中也可以开，只是麦克风下拉要等录完才能换 */
+function onVoiceFabContextMenu(): void {
+  clearVoiceFabLongPress();
+  if (voiceMenuOpen.value) return;
+  void openVoiceMenu();
+}
+
+/* ---- 快捷键改键：点「快捷键」进入等待，下一次非修饰键落盘；Esc 取消 ---- */
+function beginVoiceShortcutCapture(): void {
+  voiceShortcutCapturing.value = true;
+  voiceShortcutError.value = '';
+}
+
+function cancelVoiceShortcutCapture(): void {
+  if (!voiceShortcutCapturing.value) return;
+  voiceShortcutCapturing.value = false;
+  voiceShortcutError.value = '';
+}
+
+function applyVoiceShortcut(next: VoiceShortcut): void {
+  voiceShortcut.value = next;
+  saveVoiceShortcut(next);
+  voiceShortcutCapturing.value = false;
+  voiceShortcutError.value = '';
+}
+
+function resetVoiceShortcut(): void {
+  applyVoiceShortcut({ ...DEFAULT_VOICE_SHORTCUT });
 }
 
 // 编辑器渲染出来后按当前编辑区尺寸收回一次（上次记住的位置可能已在更小的窗口里）
@@ -3716,13 +3824,9 @@ async function openVoiceMenu(): Promise<void> {
 
 function closeVoiceMenu(): void {
   voiceMenuOpen.value = false;
+  cancelVoiceShortcutCapture();
   // 下载在服务端继续，只是不再轮询；下次打开菜单会恢复进度
   stopLocalModelPoll();
-}
-
-function toggleVoiceMenu(): void {
-  if (voiceMenuOpen.value) closeVoiceMenu();
-  else void openVoiceMenu();
 }
 
 function goSpeechConfig(): void {
@@ -3882,7 +3986,7 @@ function handleVoiceFab(): void {
   else void startVoiceInput();
 }
 
-/** 全局快捷键：Ctrl/⌘+Shift+Space 启停、Esc 取消（输入框/下拉里让位，不抢全站快捷键） */
+/** 全局快捷键：默认 Ctrl/⌘+Shift+Space 启停（可改键）、Esc 取消（输入框/下拉里让位，不抢全站快捷键） */
 function bindVoiceShortcuts(): void {
   window.addEventListener('keydown', onVoiceKeydown, true);
   window.addEventListener('resize', onVoiceViewportChange);
@@ -3896,10 +4000,27 @@ function unbindVoiceShortcuts(): void {
 
 function onVoiceKeydown(event: KeyboardEvent): void {
   if (event.defaultPrevented) return;
+  // 改键中：下一次非修饰键直接落盘；Esc 退出改键，不当作取消录音
+  if (voiceShortcutCapturing.value) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Escape') {
+      cancelVoiceShortcutCapture();
+      return;
+    }
+    const next = voiceShortcutFromEvent(event);
+    if (!next) return;
+    if (!voiceShortcutIsSafe(next)) {
+      voiceShortcutError.value = '快捷键至少要带 Ctrl / Alt / Shift（F1–F12 可以单独用）';
+      return;
+    }
+    applyVoiceShortcut(next);
+    return;
+  }
   const target = event.target as HTMLElement | null;
   // 标题输入框、双链弹窗等非编辑器输入面不接管
   if (target && target.closest('input, textarea, select, [role="textbox"]')) return;
-  if ((event.ctrlKey || event.metaKey) && event.shiftKey && (event.code === 'Space' || event.key === ' ')) {
+  if (matchesVoiceShortcut(event, voiceShortcut.value)) {
     event.preventDefault();
     event.stopPropagation();
     if (voiceStage.value === 'recording') void stopVoiceInput();
@@ -4775,6 +4896,7 @@ onUnmounted(() => {
   unregisterInsertBack = null;
   unbindVoiceShortcuts();
   unbindVoiceFabDragListeners();
+  clearVoiceFabLongPress();
   voiceFabResizeObserver?.disconnect();
   voiceFabResizeObserver = null;
   voiceRecorder.cancel();
@@ -4791,6 +4913,8 @@ defineExpose({
   insertText,
   /** 右键菜单「语音输入」：在光标处直接开始录音 */
   startVoiceInput,
+  /** 语音输入当前快捷键（编辑页右键菜单显示用；用户可在麦克风右键菜单里改） */
+  voiceShortcutHint: () => voiceShortcutLabel.value,
   getValue,
   /** 输入法组字中：父级保存/重载/切阅读态都要避开这个窗口（见 EditorView 的守卫） */
   isComposing: () => composing,
@@ -5544,11 +5668,11 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   z-index: 4;
   display: flex;
   align-items: flex-end;
-  gap: 4px;
   /* 拖动时不触发页面滚动/文字选择；触摸屏点按仍按 pointer 事件走 */
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 /* 拖过之后用 left/top 定位：必须撤掉默认的 right/bottom，否则四个偏移同时生效会把按钮拉成一条 */
 .voice-fab-wrap.is-parked {
@@ -5558,36 +5682,21 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
 .voice-fab-wrap.is-dragging { cursor: grabbing; }
 .voice-fab { cursor: grab; }
 .voice-fab-wrap.is-dragging .voice-fab { cursor: grabbing; }
-.voice-fab,
-.voice-fab-more {
-  border: 1px solid var(--border);
-  background: var(--card-bg);
-  color: var(--text-secondary);
-  box-shadow: var(--shadow);
-}
 .voice-fab {
   width: 38px;
   height: 38px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  border: 1px solid var(--border);
   border-radius: 50%;
+  background: var(--card-bg);
   color: var(--action-solid);
+  box-shadow: var(--shadow);
 }
 .voice-fab:hover { background: var(--bg-hover); }
 .voice-fab.live { background: var(--danger); border-color: transparent; color: var(--on-action-solid); }
 .voice-fab.busy { opacity: 0.7; }
-.voice-fab-more {
-  width: 22px;
-  height: 22px;
-  margin-bottom: 2px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-}
-.voice-fab-more:hover,
-.voice-fab-more.open { background: var(--bg-hover); color: var(--text); }
 
 .voice-menu-mask { position: fixed; inset: 0; z-index: calc(var(--z-popup) - 1); background: transparent; }
 .voice-menu {
@@ -5694,6 +5803,41 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   font-family: inherit;
   font-size: var(--fs-caption);
 }
+/* 快捷键改键：平时显示当前组合（kbd 小块），点一下变「请按下…」；
+   悬停/聚焦给细环，进入等待态用主色描边，看起来像输入框但不抢正文焦点（全程 mousedown.prevent）。 */
+.voice-field-shortcut { flex-wrap: wrap; }
+.voice-shortcut {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  color: var(--text);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+.voice-shortcut:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+.voice-shortcut.capturing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.voice-shortcut kbd {
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  font-family: inherit;
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+.voice-shortcut-wait { color: var(--text-secondary); }
+.voice-shortcut-reset { flex: none; }
 
 .voice-hud {
   position: fixed;
@@ -5764,7 +5908,6 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
 @media (max-width: 768px) {
   .voice-fab-wrap { right: 14px; bottom: calc(56px + var(--safe-bottom)); }
   .voice-fab { width: 48px; height: 48px; }
-  .voice-fab-more { width: 26px; height: 26px; }
   .voice-menu {
     left: 0 !important;
     right: 0;
@@ -5777,6 +5920,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   }
   .voice-menu-head b { font-size: var(--fs-h3); }
   .voice-field select { height: 44px; font-size: var(--fs-h2); }
+  .voice-shortcut { min-height: 44px; font-size: var(--fs-h2); }
   .voice-hud.mobile {
     left: 8px;
     right: 8px;
