@@ -19,6 +19,9 @@ export const PREFERENCE_KEYS = [
   // 内置 Agent 会话的自动归档规则（JSON：{ autoArchiveDays }）：归「设置」分类。
   // Android 不落盘这条偏好，界面经 /api/assistant/sessions 的 sessionPolicy 字段读中枢口径。
   'agent_session_policy',
+  // 历史对话的自定义分组定义（JSON 数组）：与会话本身一起归「会话」分类（见 categoryFor）。
+  // 会话行只存 group_id，分组改名/排序靠这份偏好整体同步。
+  'session_groups',
 ] as const;
 
 export function syncCategories(): Record<SyncCategory, boolean> {
@@ -43,6 +46,8 @@ export function categoryFor(kind: string, target: string): SyncCategory | null {
     // 客户调研流程模板是「客户洞察」板块的一部分：跟着客户洞察开关走，不混进「设置」分类，
     // 否则用户关掉客户洞察同步后，模板仍会跨端覆盖对端的调研流程。
     if (target === 'customer_research_rules') return 'customerResearch';
+    // 会话分组定义跟着「会话」同步开关走：关掉会话同步时，别单独把分组名单推过去
+    if (target === 'session_groups') return 'sessions';
     return target === 'home_layout' ? 'homeCards'
       : PREFERENCE_KEYS.includes(target as typeof PREFERENCE_KEYS[number]) ? 'settings' : null;
   }

@@ -186,9 +186,9 @@ test('Android WindowSizeClass 的 600 / 840 与壳层同源，不再各写一套
 test('触屏「常显」规则不能写进宽度媒体查询（769px 以上触屏设备会够不到）', () => {
   // 真 bug：ChatDrawer 把 opacity:1 的常显规则写在 (max-width:768px) 里，
   // 折叠屏内屏 / 平板 / 手机横屏（>768px）上复制、改名、删除按钮永远不可见。
-  // 会话行（改名/删除/归档）已抽成 ChatSessionPanel，两个文件都要守住这条。
+  // 会话行（置顶/改名/删除/归档）已抽成 ChatSessionRow，两个文件都要守住这条。
   const chat = readSrc('components/ChatDrawer.vue');
-  const sessions = readSrc('components/ChatSessionPanel.vue');
+  const sessions = readSrc('components/ChatSessionRow.vue');
   for (const [source, selector] of [
     [sessions, '.session-action'],
     [chat, '.entry .text-action'],

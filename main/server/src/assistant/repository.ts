@@ -34,6 +34,16 @@ export interface SessionDto {
   systemKey: string;
   /** 本对话指定的模型（只在本机生效、不参与会话同步）；null = 跟随控制台默认模型 */
   model: AgentModelRoute | null;
+  /** 置顶：历史对话列表单独排在最上面 */
+  pinned: boolean;
+  /** 置顶时刻（多个置顶之间的稳定次序；不参与「最近活动」排序） */
+  pinnedAt: string;
+  /** 自定义分组 id（空 = 未分组）；分组定义见 assistant/sessionGroups.ts */
+  groupId: string;
+  /** 手动模式下的组内序号（越小越靠前；其他排序模式忽略） */
+  sortOrder: number;
+  /** 最近一次整理时刻（置顶/分组/序号跨端合并的判定依据） */
+  arrangedAt: string;
 }
 
 export interface MessageDto {
@@ -168,6 +178,11 @@ function toSession(row: any, running = false): SessionDto {
     originNodeLabel: resolveOriginLabel(row.origin_node_id || '', row.origin_node_label || ''),
     systemKey: row.system_key || '',
     model: parseSessionModel(row.model_route),
+    pinned: Number(row.pinned || 0) === 1,
+    pinnedAt: row.pinned_at || '',
+    groupId: row.group_id || '',
+    sortOrder: Number(row.sort_order || 0),
+    arrangedAt: row.arranged_at || '',
   };
 }
 
@@ -317,10 +332,18 @@ export function createSession(title?: string, systemKey = ''): SessionDto {
   const stamp = now();
   const id = uuid();
   const named = (title || '').trim();
+  // 手动排序模式下的默认落点：未分组区最后一位（新对话不插队到已整理的会话前面）
+  const nextOrder = (db
+    .prepare(
+      `SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM assistant_sessions
+       WHERE COALESCE(group_id, '') = '' AND COALESCE(pinned, 0) = 0`
+    )
+    .get() as { next: number }).next;
   db.prepare(
-    `INSERT INTO assistant_sessions(id, title, summary, archived, dsh_session_id, title_source, system_key, created_at, updated_at)
-     VALUES(?, ?, '', 0, ?, ?, ?, ?, ?)`
-  ).run(id, named || '新对话', `session-${uuid()}`, named ? 'user' : 'default', systemKey, stamp, stamp);
+    `INSERT INTO assistant_sessions(id, title, summary, archived, dsh_session_id, title_source, system_key,
+                                    created_at, updated_at, sort_order)
+     VALUES(?, ?, '', 0, ?, ?, ?, ?, ?, ?)`
+  ).run(id, named || '新对话', `session-${uuid()}`, named ? 'user' : 'default', systemKey, stamp, stamp, nextOrder);
   // 出生就记来源：否则「刚建好、还没产生过变更」的会话在同步链路里是一条来源为空的记录，
   // 对端拉下来会当成自己聊出来的（界面标「本机」）。系统会话不参与同步，不必标。
   if (!systemKey) stampSessionOrigin(id);
@@ -395,6 +418,114 @@ export function unarchiveSession(id: string): boolean {
     .prepare(`UPDATE assistant_sessions SET archived = 0 WHERE id = ? AND COALESCE(archived, 0) <> 0`)
     .run(id);
   return result.changes > 0;
+}
+
+/** 某个整理区（置顶 / 某分组 / 未分组）的下一个手动序号；同区最大值 + 1 */
+function nextSortOrder(pinned: boolean, groupId: string): number {
+  // 置顶区不按分组切：置顶会话保留原 group_id，只按 pinned 算序号
+  const row = (pinned
+    ? db
+        .prepare(
+          `SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM assistant_sessions
+           WHERE COALESCE(pinned, 0) = 1`
+        )
+        .get()
+    : db
+        .prepare(
+          `SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM assistant_sessions
+           WHERE COALESCE(pinned, 0) = 0 AND COALESCE(group_id, '') = ?`
+        )
+        .get(String(groupId || ''))) as { next: number };
+  return Number(row?.next || 0);
+}
+
+/**
+ * 置顶 / 取消置顶：置顶会话单独排最上面，取消后回到原分组末尾。
+ * 只动整理字段与 arranged_at，不碰 updated_at（「最后一条消息」不能被整理操作改写）。
+ */
+export function setSessionPinned(id: string, pinned: boolean): boolean {
+  const row = db
+    .prepare(`SELECT group_id FROM assistant_sessions WHERE id = ?`)
+    .get(id) as { group_id?: string } | undefined;
+  if (!row) return false;
+  const stamp = now();
+  const groupId = String(row.group_id || '');
+  const order = nextSortOrder(pinned, pinned ? '' : groupId);
+  const result = db
+    .prepare(
+      `UPDATE assistant_sessions
+       SET pinned = ?, pinned_at = ?, sort_order = ?, arranged_at = ?
+       WHERE id = ?`
+    )
+    .run(pinned ? 1 : 0, pinned ? stamp : '', order, stamp, id);
+  return result.changes > 0;
+}
+
+export interface SessionArrangeItem {
+  id: string;
+  pinned?: boolean;
+  groupId?: string;
+  sortOrder?: number;
+}
+
+/**
+ * 批量整理（拖动排序 / 跨分组移动 / 置顶区拖拽）：一次事务里写多行，全部打同一个 arranged_at。
+ * 客户端只提交位置真的变了的会话及其新的组内序号；没提交的字段保持原值。
+ */
+export function arrangeSessions(items: SessionArrangeItem[]): number {
+  const stamp = now();
+  let changed = 0;
+  db.transaction(() => {
+    for (const item of items) {
+      const id = String(item?.id || '').trim();
+      if (!id) continue;
+      const hasPinned = typeof item.pinned === 'boolean';
+      const hasGroup = typeof item.groupId === 'string';
+      const hasOrder = Number.isFinite(Number(item.sortOrder));
+      const result = db
+        .prepare(
+          `UPDATE assistant_sessions SET
+             pinned = CASE WHEN ? THEN ? ELSE pinned END,
+             pinned_at = CASE WHEN ? THEN CASE WHEN ? THEN ? ELSE pinned_at END ELSE pinned_at END,
+             group_id = CASE WHEN ? THEN ? ELSE group_id END,
+             sort_order = CASE WHEN ? THEN ? ELSE sort_order END,
+             arranged_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          hasPinned ? 1 : 0,
+          item.pinned ? 1 : 0,
+          hasPinned ? 1 : 0,
+          item.pinned ? 1 : 0,
+          stamp,
+          hasGroup ? 1 : 0,
+          String(item.groupId || ''),
+          hasOrder ? 1 : 0,
+          Math.trunc(Number(item.sortOrder)),
+          stamp,
+          id
+        );
+      changed += result.changes;
+    }
+  })();
+  return changed;
+}
+
+/** 分组被删除时，把还挂在这个组里的会话退回未分组（并记一次整理时间） */
+export function ungroupSessionsByGroupIds(groupIds: string[]): string[] {
+  const ids = groupIds.map((id) => String(id || '').trim()).filter(Boolean);
+  if (!ids.length) return [];
+  const placeholders = ids.map(() => '?').join(',');
+  const affected = db
+    .prepare(`SELECT id FROM assistant_sessions WHERE group_id IN (${placeholders})`)
+    .all(...ids)
+    .map((row: any) => String(row.id));
+  if (!affected.length) return [];
+  const stamp = now();
+  db.prepare(
+    `UPDATE assistant_sessions SET group_id = '', arranged_at = ? WHERE group_id IN (${placeholders})`
+  ).run(stamp, ...ids);
+  return affected;
 }
 
 export function deleteSession(id: string): void {

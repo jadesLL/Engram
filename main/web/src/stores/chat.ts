@@ -81,6 +81,31 @@ export interface ChatSession {
   systemKey?: string;
   /** 本对话指定的模型；null/缺省 = 跟随控制台默认模型 */
   model?: ChatModelRoute | null;
+  /** 置顶：历史对话列表单独排在最上面 */
+  pinned?: boolean;
+  /** 置顶时刻（多个置顶之间的稳定次序） */
+  pinnedAt?: string;
+  /** 自定义分组 id（空 = 未分组） */
+  groupId?: string;
+  /** 手动模式下的组内序号 */
+  sortOrder?: number;
+  /** 最近一次整理时刻（跨端合并依据） */
+  arrangedAt?: string;
+}
+
+/** 历史对话的自定义分组（定义随偏好同步；会话行只存 groupId） */
+export interface ChatSessionGroup {
+  id: string;
+  name: string;
+  order: number;
+}
+
+/** 整理一条会话：只提交变化的字段，服务端按 arranged_at 记一次整理 */
+export interface ChatSessionArrangeItem {
+  id: string;
+  pinned?: boolean;
+  groupId?: string;
+  sortOrder?: number;
 }
 
 export interface ChatMessage {
@@ -221,6 +246,8 @@ export const useChatStore = defineStore('chat', {
     initialized: false,
     loading: false,
     sessions: [] as ChatSession[],
+    /** 历史对话的自定义分组（列表接口随会话一起返回） */
+    sessionGroups: [] as ChatSessionGroup[],
     activeSessionId: localStorage.getItem('chatSessionId') || '',
     snapshot: null as ChatSnapshot | null,
     currentContext: {} as ChatContext,
@@ -349,6 +376,9 @@ export const useChatStore = defineStore('chat', {
     async loadSessions() {
       const { data } = await api.get('/api/assistant/sessions');
       this.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      if (Array.isArray(data.sessionGroups)) {
+        this.sessionGroups = data.sessionGroups as ChatSessionGroup[];
+      }
       // 旧服务端没有 sessionPolicy：保留本端已知值，不要每次刷新都退回默认；
       // 同时不渲染归档规则（换了中枢后要按新中枢的事实重新判定）
       if (data.sessionPolicy?.autoArchiveDays !== undefined) {
@@ -417,6 +447,42 @@ export const useChatStore = defineStore('chat', {
         this.snapshot.session = { ...this.snapshot.session, ...data.session };
       }
     },
+    /**
+     * 置顶 / 取消置顶：只改整理字段，不动 updated_at（不会把会话顶成「最近活动」）。
+     * 置顶状态随会话同步到其他端。
+     */
+    async setSessionPinned(id: string, pinned: boolean): Promise<void> {
+      const { data } = await api.patch(`/api/assistant/sessions/${encodeURIComponent(id)}`, { pinned });
+      if (data?.session) this.mergeSession(data.session);
+      if (this.snapshot?.session.id === id && data?.session) {
+        this.snapshot.session = { ...this.snapshot.session, ...data.session };
+      }
+    },
+
+    /**
+     * 批量整理（拖动排序 / 跨分组 / 置顶区拖拽）。服务端返回整份列表与分组，
+     * 直接替换本地状态，避免前端自己再猜一次顺序。
+     */
+    async arrangeSessions(items: ChatSessionArrangeItem[]): Promise<void> {
+      if (!items.length) return;
+      const { data } = await api.post('/api/assistant/sessions/arrange', { items });
+      if (Array.isArray(data?.sessions)) this.sessions = data.sessions as ChatSession[];
+      else await this.loadSessions();
+      if (Array.isArray(data?.sessionGroups)) this.sessionGroups = data.sessionGroups as ChatSessionGroup[];
+      this.syncActiveArchivedFlag();
+      if (this.snapshot?.session && Array.isArray(data?.sessions)) {
+        const fresh = (data.sessions as ChatSession[]).find((item) => item.id === this.snapshot!.session.id);
+        if (fresh) this.snapshot.session = { ...this.snapshot.session, ...fresh };
+      }
+    },
+
+    /** 整体保存分组定义（新建 / 改名 / 排序 / 删除）；删除分组会让组内会话退回未分组 */
+    async saveSessionGroups(groups: Array<{ id?: string; name: string }>): Promise<void> {
+      const { data } = await api.put('/api/assistant/session-groups', { groups });
+      if (Array.isArray(data?.groups)) this.sessionGroups = data.groups as ChatSessionGroup[];
+      await this.loadSessions();
+    },
+
     /** 批量归档 / 恢复：服务端逐条沿用单个动作的口径（跳过正在回复的会话） */
     async bulkArchiveSessions(ids: string[], archived: boolean): Promise<ChatSessionBatchResult> {
       const empty: ChatSessionBatchResult = { affected: [], skipped: [] };
