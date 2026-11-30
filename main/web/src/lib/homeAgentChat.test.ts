@@ -8,11 +8,12 @@ import { fileURLToPath } from 'node:url';
  * AI 首页的对话出口护栏（2026-11-30）。
  *
  * 用户口径：AI 首页发出消息后出现的对话界面，跟左下角 ✨ 打开的内置 Agent 是同一个界面、
- * 共用一套逻辑；对话旁边不再陪一个「今天」右栏，首页也不再自己画对话顶栏。
+ * 共用一套逻辑；首页不再自己画对话顶栏。2026-11-30 起首页每次提问直接开新对话，
+ * 右侧原来的「今天」栏也换成了 Agent 修改实时预览（见 agentWorkspace.test.ts）。
  * 同时 AI 首页的提问框要能选「本对话模型」，与聊天抽屉的模型下拉同一份会话级数据。
  *
  * 锁三件最容易在重构里丢的事：
- *   - HomeAi 发送后走 open-agent（不自己挂 ChatDrawer、不碰 ai-inline）；
+ *   - HomeAi 发送后走 open-agent（不自己挂 ChatDrawer、不碰 ai-inline），且发送前新建会话；
  *   - 看板只转发事件，不再维护主列对话状态；
  *   - Home / EditorView 都从 lib/agentOpen 进同一个入口。
  */
@@ -36,7 +37,7 @@ test('AI 首页发消息后打开内置 Agent，不再自己拼对话壳', () =>
   assert.doesNotMatch(homeAi, /ai-inline|inline-open|inline-close/, 'HomeAi 还留着主列对话壳的接线');
 });
 
-test('看板只转发 open-agent，不维护主列对话状态与「今天」让位', () => {
+test('看板只转发 open-agent，不维护主列对话状态', () => {
   assert.match(board, /@open-agent="openAgent"/, 'HomeAi 的 open-agent 没有接到看板');
   assert.match(board, /\(e: 'open-agent'\): void/, '看板没有声明 open-agent 事件');
   assert.doesNotMatch(board, /aiInline|ai-inline|ai-home-inline/, '看板还留着主列对话状态/样式');
@@ -65,9 +66,10 @@ test('AI 首页提问框能选本对话模型，并与会话落库口径一致',
   assert.match(homeAi, /chat\.setSessionModel\(/, '选模型没有写回当前会话');
   assert.match(
     homeAi,
-    /await applyPendingModel\(\)[\s\S]{0,200}chat\.send\(/,
-    '还没有会话时选的模型没有在发送前落到新会话上'
+    /await startNewConversation\(\)[\s\S]{0,200}chat\.send\(/,
+    '首页提问没有先新建对话再发送'
   );
+  assert.match(homeAi, /chat\.createSession\(/, '首页提问没有新建会话');
   // 与聊天抽屉同一份门禁：没有控制台能力位就不渲染死控件
   assert.match(homeAi, /capabilities\.value\.features\.agentConsole/, '模型下拉没有按能力位显隐');
 });

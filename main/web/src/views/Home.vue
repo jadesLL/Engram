@@ -6,6 +6,9 @@
       'sidebar-full': app.sidebarFull,
       'sidebar-resizing': sidebarResizing,
       'chat-dock-open': chatDockOpen,
+      /* AI 首页的 Agent 工作台：左栏知识库/历史对话 + 中栏对话 + 右侧修改预览 */
+      'agent-workspace': agentWorkspace,
+      'agent-preview-on': workspacePreviewOn,
       'chat-dragging': app.chatDragging,
       'update-notice-visible': updateNoticeVisible && !desktopShell,
       'settings-open': isActive('/settings'),
@@ -18,7 +21,7 @@
       'tabletop': tabletop,
       'tabletop-editor': tabletopEditorOpen,
     }"
-    :style="{ '--sidebar-width': sidebarWidth + 'px', '--chat-w': app.chatDockWidth + 'px' }"
+    :style="{ '--sidebar-width': sidebarWidth + 'px', '--chat-w': app.chatDockWidth + 'px', '--agent-preview-w': workspacePreviewOn ? AGENT_PREVIEW_W + 'px' : '0px' }"
   >
     <!-- 窄图标导航栏：提示一律贴按钮右侧（图标栏只有一列按钮，上/下都会压住相邻图标） -->
     <nav class="rail" aria-label="主导航">
@@ -109,7 +112,20 @@
         :style="{ width: sidebarWidth + 'px' }"
         aria-label="知识库侧边栏"
       >
-        <Sidebar ref="sidebarRef" :inline="mediumTwoPane" :compact="sizeClass === 'compact'" @close="closeSidebar()" @new-page="quickNew" />
+        <Sidebar
+          ref="sidebarRef"
+          :inline="mediumTwoPane"
+          :compact="sizeClass === 'compact'"
+          :tabs="sidebarTabs"
+          :active-tab="sidebarTab"
+          @select-tab="selectSidebarTab"
+          @close="closeSidebar()"
+          @new-page="quickNew"
+        >
+          <template #history>
+            <ChatSessionPanel variant="sidebar" @new-session="newWorkspaceSession" />
+          </template>
+        </Sidebar>
       </aside>
     </transition>
     <!-- 拖动分隔条：桌面端 232–420px，且不超过窗口宽度的 40%（满窗时目录已铺满，分隔条让位） -->
@@ -192,8 +208,15 @@
         v-if="app.chatDrawerOpen"
         :overlay="sidebarOverlay"
         :dock-reserved-left="dockReservedLeft"
+        :workspace="agentWorkspace"
+        :history-open="sidebarTab === 'history'"
+        @toggle-history="toggleWorkspaceHistory"
       />
     </transition>
+
+    <!-- Agent 工作台右栏：Agent 写入知识库时实时预览被改的页面与段落。
+         仅在 AI 首页、且左右两栏都放得下时出现（放不下时侧栏让位或预览暂时收起）。 -->
+    <AgentChangePreview v-if="workspacePreviewOn" class="agent-preview" />
 
     <!-- 内置 Agent 最小化后的常驻状态：有轮次在跑时任何视图都看得到，点它回到对话 -->
     <AgentStatusPill />
@@ -404,7 +427,9 @@ import {
   preferredDrawerWidth,
 } from '../lib/chatDrawer';
 import Sidebar from '../components/Sidebar.vue';
+import ChatSessionPanel from '../components/ChatSessionPanel.vue';
 const ChatDrawer = defineAsyncComponent(() => import('../components/ChatDrawer.vue'));
+const AgentChangePreview = defineAsyncComponent(() => import('../components/AgentChangePreview.vue'));
 const CommandPalette = defineAsyncComponent(() => import('../components/CommandPalette.vue'));
 import AgentStatusPill from '../components/AgentStatusPill.vue';
 import AppContextMenu from '../components/AppContextMenu.vue';
@@ -620,6 +645,122 @@ if (isTouchPointer() && sidebarWidth.value < DEFAULT_SIDEBAR) {
   sidebarWidth.value = DEFAULT_SIDEBAR;
 }
 
+/* ===== AI 首页 Agent 工作台（2026-11-30） =====
+ * 从首页打开内置 Agent 时，expanded 档按三栏排：左栏「知识库 / 历史对话」、中栏对话、右栏修改预览。
+ * 历史对话复用 ChatSessionPanel（与抽屉里的会话列表同一份组件，不另写一套）；
+ * 预览给对话留出的最小宽度是 MIN_CHAT_WITH_PREVIEW：三栏放不下先让侧栏临时让位，
+ * 再不够（窄桌面窗口）就在用户主动打开侧栏时暂时收起预览，对话始终是可读的。
+ */
+const AGENT_PREVIEW_W = 380;
+const MIN_CHAT_WITH_PREVIEW = 420;
+const sidebarTab = ref<'kb' | 'history'>('kb');
+/** 工作台里为了给左栏腾地方暂时收起右栏预览（用户关掉侧栏或窗口变宽后自动恢复） */
+const previewSuppressed = ref(false);
+/** 侧栏是工作台自动展开的：退出工作台时收回去，不改变用户原来的侧栏习惯 */
+const workspaceAutoOpenedSidebar = ref(false);
+/** 侧栏被工作台挤出去过：空间回来后自动放回（与 dock 的让位逻辑同一套口径） */
+const sidebarYieldedToWorkspace = ref(false);
+
+const agentWorkspace = computed(() =>
+  route.path === '/page'
+  && !route.query.file
+  && app.chatDrawerOpen
+  && app.chatDrawerMode === 'full'
+  && sizeClass.value === 'expanded'
+  && !app.sidebarFull
+);
+const sidebarTabs = computed(() =>
+  agentWorkspace.value
+    ? [{ key: 'kb', label: '知识库' }, { key: 'history', label: '历史对话' }]
+    : []
+);
+const workspacePreviewOn = computed(() => agentWorkspace.value && !previewSuppressed.value);
+/** 侧栏 + 对话 + 预览三栏都放得下时，正文（对话）还剩多宽 */
+const workspaceRoomWithPreview = computed(() =>
+  viewportWidth.value - (sidebarWidth.value + CONTENT_SIDEBAR_INSET) - AGENT_PREVIEW_W
+);
+/** 这一帧侧栏实际还剩多少宽度（预览已收起时按无边预览算） */
+const workspaceSidebarRoom = computed(() =>
+  previewSuppressed.value ? workspaceRoomWithPreview.value + AGENT_PREVIEW_W : workspaceRoomWithPreview.value
+);
+const workspaceSqueezesSidebar = computed(() =>
+  agentWorkspace.value
+  && app.sidebarOpen
+  && !app.sidebarFull
+  && workspaceSidebarRoom.value < MIN_CHAT_WITH_PREVIEW
+);
+
+function selectSidebarTab(key: string) {
+  sidebarTab.value = key === 'history' ? 'history' : 'kb';
+}
+
+function newWorkspaceSession() {
+  void chat.createSession();
+}
+
+/**
+ * 对话头部「会话列表」按钮：工作台里把左栏切到历史对话。
+ * 侧栏可能为了让位收起了：先放回来；如果三栏放不下，宁可暂时收起右侧预览，
+ * 也不把对话挤成一条缝（用户关掉侧栏后预览自动回来）。
+ */
+function toggleWorkspaceHistory() {
+  if (!app.sidebarOpen) {
+    if (workspaceRoomWithPreview.value < MIN_CHAT_WITH_PREVIEW) previewSuppressed.value = true;
+    workspaceAutoOpenedSidebar.value = false;
+    sidebarYieldedToWorkspace.value = false;
+    app.sidebarOpen = true;
+    sidebarTab.value = 'history';
+    return;
+  }
+  sidebarTab.value = sidebarTab.value === 'history' ? 'kb' : 'history';
+}
+
+/** 进入 / 退出工作台：默认展开知识库页签；退出时把自动展开的侧栏收回去 */
+watch(
+  agentWorkspace,
+  (on) => {
+    if (!on) {
+      sidebarTab.value = 'kb';
+      previewSuppressed.value = false;
+      workspaceAutoOpenedSidebar.value = false;
+      sidebarYieldedToWorkspace.value = false;
+      return;
+    }
+    // 抽屉里的会话面板在工作台由左栏承载，别同时弹一份
+    chat.toggleSessionPanel(false);
+    sidebarTab.value = 'kb';
+    if (!app.sidebarOpen && workspaceRoomWithPreview.value >= MIN_CHAT_WITH_PREVIEW) {
+      workspaceAutoOpenedSidebar.value = true;
+      app.sidebarOpen = true;
+    }
+  },
+  { flush: 'post' }
+);
+
+/** 窗口变窄 / 变宽：侧栏与预览互相让位，别把对话压成一条缝 */
+watch(
+  [workspaceSqueezesSidebar, agentWorkspace, workspaceRoomWithPreview],
+  () => {
+    if (!agentWorkspace.value) return;
+    if (workspaceSqueezesSidebar.value) {
+      sidebarYieldedToWorkspace.value = true;
+      app.sidebarOpen = false;
+      return;
+    }
+    // 用户主动打开侧栏时收起过预览：窗口变宽、三栏又放得下，就把预览放回来
+    if (previewSuppressed.value && app.sidebarOpen && workspaceRoomWithPreview.value >= MIN_CHAT_WITH_PREVIEW) {
+      previewSuppressed.value = false;
+      return;
+    }
+    if (!sidebarYieldedToWorkspace.value) return;
+    sidebarYieldedToWorkspace.value = false;
+    if (app.sidebarOpen === false && workspaceRoomWithPreview.value >= MIN_CHAT_WITH_PREVIEW) {
+      app.sidebarOpen = true;
+    }
+  },
+  { flush: 'post' }
+);
+
 /*
  * 窄窗口三栏让位（2026-11-22）：图标栏 + 知识库栏 + 正文 + Agent 卡片放不下时，
  * 正文保底 MIN_CONTENT_WITH_DOCK，由知识库栏临时收起；关掉 / 最小化 Agent（或窗口变宽）
@@ -769,9 +910,13 @@ const isActive = (p: string) => route.path.startsWith(p);
 function closeSidebar() {
   // 用户主动收起：之后关掉 Agent 不要再把侧栏弹回来
   sidebarYieldedToDock.value = false;
-  sidebarYieldedToSettings.value = false;
   if (app.sidebarFull) app.setSidebarFull(false);
   app.sidebarOpen = false;
+  sidebarYieldedToSettings.value = false;
+  workspaceAutoOpenedSidebar.value = false;
+  sidebarYieldedToWorkspace.value = false;
+  // 两个状态一起清（满窗残留会让正文停在 pointer-events:none）；关侧栏也把让位的预览收回来
+  previewSuppressed.value = false;
 }
 
 /** rail 的侧栏开关：开着就关（连同满窗），关着就开 */
@@ -789,6 +934,11 @@ function toggleSidebar() {
     app.minimizeChat();
     sidebarYieldedToDock.value = false;
   }
+  // 工作台窄窗口：打开左栏时先收起右栏预览，别把对话挤成一条缝
+  if (agentWorkspace.value && !previewSuppressed.value && workspaceRoomWithPreview.value < MIN_CHAT_WITH_PREVIEW) {
+    previewSuppressed.value = true;
+  }
+  workspaceAutoOpenedSidebar.value = false;
   app.sidebarOpen = true;
 }
 
@@ -1854,6 +2004,30 @@ onUnmounted(() => {
 
 .layout.update-notice-visible .content { padding-top: calc(52px + var(--safe-top)); }
 .layout.chat-dock-open :deep(.update-notice) { right: calc(var(--chat-w) + 24px); }
+
+/*
+ * AI 首页 Agent 工作台（2026-11-30）：满窗对话右侧让出预览栏。
+ * --agent-preview-w 由模板按「预览是否显示」给值（0 时对话自动铺满）；
+ * 进 / 出工作台时右侧边距走与抽屉同一套几何过渡。
+ */
+.layout.agent-workspace :deep(.chat-drawer.full) {
+  right: var(--agent-preview-w, 0px);
+  transition: right var(--motion-base) var(--ease-standard);
+}
+
+.agent-preview {
+  position: absolute;
+  top: var(--safe-top);
+  right: var(--safe-right);
+  bottom: var(--safe-bottom);
+  width: var(--agent-preview-w, 0px);
+  min-width: 0;
+  overflow: hidden;
+  z-index: var(--z-subpanel);
+}
+
+/* 满窗目录铺满正文时预览没有位置（工作台本身也会退出），留一条兜底 */
+.layout.sidebar-full .agent-preview { display: none; }
 
 /*
  * 宽屏设置页自己管两根滚动条（左侧目录列 / 右侧内容列，见 styles/settings.css），内容区

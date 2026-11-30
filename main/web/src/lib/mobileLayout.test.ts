@@ -186,19 +186,27 @@ test('Android WindowSizeClass 的 600 / 840 与壳层同源，不再各写一套
 test('触屏「常显」规则不能写进宽度媒体查询（769px 以上触屏设备会够不到）', () => {
   // 真 bug：ChatDrawer 把 opacity:1 的常显规则写在 (max-width:768px) 里，
   // 折叠屏内屏 / 平板 / 手机横屏（>768px）上复制、改名、删除按钮永远不可见。
+  // 会话行（改名/删除/归档）已抽成 ChatSessionPanel，两个文件都要守住这条。
   const chat = readSrc('components/ChatDrawer.vue');
-  for (const selector of ['.session-action', '.entry .text-action']) {
-    const hidden = ruleBody(chat, selector);
+  const sessions = readSrc('components/ChatSessionPanel.vue');
+  for (const [source, selector] of [
+    [sessions, '.session-action'],
+    [chat, '.entry .text-action'],
+  ] as const) {
+    const hidden = ruleBody(source, selector);
     assert.match(hidden, /opacity:\s*0/, `${selector} 的桌面隐藏规则没了，触屏兜底的依据也就没了`);
+    const touch = mediaBody(source, '(hover: none) and (pointer: coarse)');
+    assert.match(touch, /opacity:\s*1/, `${selector} 的触屏常显规则不在 (hover:none) 块里：大屏触屏设备点不到这些按钮`);
+    if (source.includes('@media (max-width: 768px)')) {
+      const mobile = mediaBody(source, '(max-width: 768px)');
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      assert.doesNotMatch(
+        mobile,
+        new RegExp(escaped + '[\\s\\S]{0,120}?opacity:\\s*1'),
+        '触屏常显规则又塞回宽度媒体查询了：769px 以上的触屏设备会再次够不到',
+      );
+    }
   }
-  const touch = mediaBody(chat, '(hover: none) and (pointer: coarse)');
-  assert.match(touch, /opacity:\s*1/, '触屏常显规则不在 (hover:none) 块里：大屏触屏设备点不到这些按钮');
-  const mobile = mediaBody(chat, '(max-width: 768px)');
-  assert.doesNotMatch(
-    mobile,
-    /\.session-action[\s\S]{0,120}?opacity:\s*1/,
-    '触屏常显规则又塞回宽度媒体查询了：769px 以上的触屏设备会再次够不到',
-  );
 });
 
 test('安卓端接线齐全：透明系统栏 + insets 桥 + 返回钩子 + 键盘 adjustResize', () => {

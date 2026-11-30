@@ -35,7 +35,7 @@ function ruleBody(source: string, selector: string): string {
 
 test('标题栏有满窗入口：maximize 图标 + 满窗提示 + aria-pressed', () => {
   // 手机档（compact）不出现满窗入口（底栏会压住目录、入口也没有第二条退出路径），桌面/平板仍在
-  assert.match(sidebar, /<button\s+v-if="!props\.compact"\s+class="sidebar-full"/, '满窗入口没有按 compact 档隐藏：手机抽屉上会多出一条没法退回的满屏目录');
+  assert.match(sidebar, /<button\s+v-if="!props\.compact[^"]*"\s+class="sidebar-full"/, '满窗入口没有按 compact 档隐藏：手机抽屉上会多出一条没法退回的满屏目录');
   const button = sidebar.match(/<button[^>]*class="sidebar-full"[\s\S]*?<\/button>/);
   assert.ok(button, 'Sidebar.vue 里没有 .sidebar-full 入口按钮');
   const markup = button ? button[0] : '';

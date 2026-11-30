@@ -61,7 +61,7 @@ test('目录抽屉的同步入口：抽屉档用整行通道条，桌面档才�
   const sidebar = readSrc('components/Sidebar.vue');
   assert.match(
     sidebar,
-    /<SyncButton v-if="!drawerMode" \/>/,
+    /<SyncButton v-if="!drawerMode[^"]*" \/>/,
     '抽屉档还把胶囊塞在标题栏里：320px 宽的抽屉放不下，会变成没文字的空胶囊',
   );
   assert.match(
@@ -101,7 +101,7 @@ test('点目录里的条目后自动收回抽屉（只在浮层档），桌面�
   );
   assert.match(
     sidebar,
-    /withDefaults\(defineProps<\{ inline\?: boolean; compact\?: boolean \}>/,
+    /defineProps<\{[\s\S]{0,320}?inline\?: boolean;[\s\S]{0,120}?compact\?: boolean/,
     'Sidebar 没有 inline（并排常驻）/ compact（手机档）属性',
   );
   for (const handler of ['openPage', 'openFile']) {
@@ -483,7 +483,7 @@ test('medium 双栏：目录打开时并排常驻（无遮罩），≥720 才启
     'medium 双栏判定缺失门槛：680px 也会切双栏，两边都不好用',
   );
   assert.match(home, /'two-pane': mediumTwoPane/, 'layout 上没有挂 two-pane 类');
-  assert.match(home, /<Sidebar ref="sidebarRef" :inline="mediumTwoPane"/, 'Sidebar 没有收到 inline（并排常驻）标记');
+  assert.match(home, /<Sidebar[\s\S]{0,160}?:inline="mediumTwoPane"/, 'Sidebar 没有收到 inline（并排常驻）标记');
   // 两栏几何：常驻栏用 clamp(280px, 38vw, 340px)，右栏按同一变量让位
   const at = home.indexOf('medium 双栏（2026-11 折叠屏展开）');
   assert.ok(at >= 0, '找不到 medium 双栏样式段');

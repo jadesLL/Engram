@@ -1,0 +1,86 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * AI 首页 Agent 工作台护栏（2026-11-30）。
+ *
+ * 用户口径：
+ *   - 首页提问直接开新对话，不接上次会话；
+ *   - 右侧不再放「今天」，改成 Agent 修改实时预览（页面正文 + 定位高亮）；
+ *   - 左侧平时是知识库，打开 Agent 后可以切到「历史对话」。
+ *
+ * 三栏是跨四个组件拼出来的，这里锁接线，避免以后单改一处把工作台拆散：
+ *   Home.vue（几何/让位）→ Sidebar.vue（页签 + 历史插槽）→ ChatSessionPanel.vue（列表）
+ *   Home.vue → ChatDrawer.vue（中间对话）→ AgentChangePreview.vue（右栏预览）。
+ */
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const srcRoot = path.resolve(here, '..');
+const readSrc = (rel: string) => fs.readFileSync(path.join(srcRoot, rel), 'utf8');
+
+const home = readSrc('views/Home.vue');
+const sidebar = readSrc('components/Sidebar.vue');
+const drawer = readSrc('components/ChatDrawer.vue');
+const homeAi = readSrc('components/HomeAi.vue');
+const preview = readSrc('components/AgentChangePreview.vue');
+const panel = readSrc('components/ChatSessionPanel.vue');
+
+test('Home 把工作台三栏接起来：左栏页签 + 中栏对话 + 右栏预览', () => {
+  assert.match(home, /'agent-workspace': agentWorkspace/, 'Home 没有挂工作台布局类');
+  assert.match(home, /--agent-preview-w/, 'Home 没有给预览栏留宽度变量');
+  assert.match(home, /<AgentChangePreview v-if="workspacePreviewOn"/, 'Home 没有渲染右侧修改预览');
+  assert.match(home, /<ChatSessionPanel variant="sidebar"/, '左栏历史对话没有接会话列表组件');
+  assert.match(home, /<template #history>/, 'Sidebar 没有收到历史对话插槽');
+  assert.match(home, /:tabs="sidebarTabs"/, 'Sidebar 没有收到知识库/历史对话页签');
+  assert.match(home, /:active-tab="sidebarTab"/, 'Sidebar 没有收到当前页签');
+  assert.match(home, /:workspace="agentWorkspace"/, 'ChatDrawer 不知道自己在工作台里');
+  assert.match(home, /@toggle-history="toggleWorkspaceHistory"/, '对话头部的会话按钮没有接到左栏页签');
+});
+
+test('工作台只在 AI 首页的桌面满窗形态出现，窄窗口自动让位', () => {
+  assert.match(home, /route\.path === '\/page'/, '工作台没有限定 AI 首页路由');
+  assert.match(home, /!route\.query\.file/, '工作台没有排除原始资料阅读（/page?file=）');
+  assert.match(home, /app\.chatDrawerMode === 'full'/, '工作台没有限定满窗形态');
+  assert.match(home, /sizeClass\.value === 'expanded'/, '工作台没有限定 expanded 档');
+  assert.match(home, /MIN_CHAT_WITH_PREVIEW/, '工作台没有给对话保留最小可读宽度');
+  assert.match(home, /workspaceSqueezesSidebar/, '工作台没有侧栏让位判断');
+  assert.match(home, /previewSuppressed/, '工作台没有窄窗口收起预览的退化路径');
+});
+
+test('ChatDrawer 在工作台里不重复显示会话列表，头部按钮切左栏', () => {
+  assert.match(drawer, /v-if="chat\.sessionPanelOpen && !workspace"/, '工作台里聊天抽屉仍会弹出第二份会话列表');
+  assert.match(drawer, /workspace \? emit\('toggle-history'\) : chat\.toggleSessionPanel\(\)/, '头部会话按钮没有在工作台里切左栏');
+  assert.match(drawer, /const emit = defineEmits<\{ \(e: 'toggle-history'\): void \}>\(\)/, 'ChatDrawer 没有声明 toggle-history');
+});
+
+test('Sidebar 提供知识库/历史对话页签与历史插槽，且只在工作台出现', () => {
+  assert.match(sidebar, /props\.tabs\.length/, 'Sidebar 没有按传入页签渲染切换');
+  assert.match(sidebar, /<slot v-if="historyMode" name="history" \/>/, 'Sidebar 没有历史对话插槽');
+  assert.match(sidebar, /emit\('select-tab', tab\.key\)/, 'Sidebar 页签没有发出切换事件');
+  assert.match(sidebar, /const historyMode = computed\(\(\) => props\.tabs\.length > 0 && props\.activeTab === 'history'\)/, 'Sidebar 历史模式判定不对');
+});
+
+test('会话列表抽成独立组件：抽屉与左栏共用，不再各写一套', () => {
+  assert.match(drawer, /import ChatSessionPanel from '\.\/ChatSessionPanel\.vue'/, 'ChatDrawer 没有复用 ChatSessionPanel');
+  assert.match(panel, /variant\?: 'drawer' \| 'sidebar'/, 'ChatSessionPanel 没有左右两种形态');
+  assert.match(panel, /emit\('new-session'\)/, '左栏历史对话没有新建对话入口');
+  assert.doesNotMatch(drawer, /class="session-panel"/, 'ChatDrawer 还留着一份内联会话列表');
+});
+
+test('AI 首页右栏不再有「今天」，换成修改预览卡片', () => {
+  assert.doesNotMatch(homeAi, /class="ai-today"|aria-label="今天"/, 'AI 首页还留着「今天」右栏');
+  assert.match(homeAi, /<AgentChangePreview \/>/, 'AI 首页右栏没有换成修改预览');
+  assert.match(homeAi, /v-if="!chatOpen" class="ai-preview"/, '对话打开时首页右栏没有让位给外壳预览');
+});
+
+test('修改预览：接页面变更事件、按差分标记改动段落', () => {
+  assert.match(preview, /openPageStream\(/, '预览没有订阅页面变更事件');
+  assert.match(preview, /ev\.type !== 'page-changed'/, '预览没有过滤 page-changed');
+  assert.match(preview, /diffAddedLines\(/, '预览没有按写入前后做差分');
+  assert.match(preview, /classList\.add\('cp-changed'\)/, '预览没有标记改动段落');
+  assert.match(preview, /scroller\.scrollTo\(/, '预览没有滚到改动位置');
+  assert.match(preview, /\/api\/pages\/\$\{encodeURIComponent\(id\)\}/, '预览没有读取页面正文');
+});
