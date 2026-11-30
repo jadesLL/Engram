@@ -727,6 +727,7 @@ import { confirmDialog } from '../lib/confirm';
 import { createIdeaNote } from '../lib/quickNote';
 import { useRuntimeCapabilities } from '../lib/capabilities';
 import { openAgentChat } from '../lib/agentOpen';
+import type { AgentOpenDetail } from '../lib/agentOpen';
 import { createThrottledReload } from '../lib/refreshThrottle';
 import { notify } from '../lib/notify';
 import { retryIdeaDistill } from '../lib/ideaDistill';
@@ -2108,8 +2109,12 @@ function go(path: string) {
 /**
  * AI 首页提问后打开内置 Agent：与左下角 ✨ / 命令面板同一个入口。
  * 首页本身没有文档上下文，expanded 档走满窗（文档页才会停靠）。
+ * 提问（detail.tab === 'history'）请求工作台左栏直接停在历史对话：
+ * 左栏归 Home（布局壳）渲染，这里把要求记进 app store，由 Home 进工作台时消费；
+ * 手机/窄档进的是 /agent 独立页、没有左栏，请求会被 Home 忽略，不影响这一页。
  */
-function openAgentFromHome() {
+function openAgentFromHome(detail?: AgentOpenDetail) {
+  if (detail?.tab === 'history') app.requestAgentHistoryTab();
   openAgentChat(router, app);
 }
 

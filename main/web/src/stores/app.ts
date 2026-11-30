@@ -114,6 +114,12 @@ export const useAppStore = defineStore('app', {
       /** 聚焦输入框的请求计数：抽屉已开着时也能把光标送到输入框（自增即触发一次） */
       chatComposerFocus: 0,
       /**
+       * AI 首页提问请求工作台左栏停在「历史对话」的计数（2026-11-30）：
+       * 首页每问一次就开一条新会话，进工作台要先看到它。Home（布局壳）监听自增，
+       * 进工作台时消费一次；手机/窄档没有工作台左栏，请求自然作废。
+       */
+      agentHistoryRequests: 0,
+      /**
        * 侧栏是否显示「AI 工作区」（服务端自动生成的操作日志/索引/关系库）。
        * 默认隐藏：用户日常不需要看这些内容，在 设置 → 账户与外观 → 外观 里打开，
        * 开关存服务端设置（show_ai_workspace），多端一致。
@@ -315,6 +321,10 @@ export const useAppStore = defineStore('app', {
     /** 请聊天抽屉把光标放进输入框（选中文字提问后用户只需敲问题） */
     focusChatComposer() {
       this.chatComposerFocus += 1;
+    },
+    /** 首页提问后请工作台左栏停在「历史对话」（Home 消费一次，见 agentHistoryRequests） */
+    requestAgentHistoryTab() {
+      this.agentHistoryRequests += 1;
     },
     /**
      * 记下抽屉宽度偏好。这里只做安全收敛（不小于 320、不超过窗口宽度）：

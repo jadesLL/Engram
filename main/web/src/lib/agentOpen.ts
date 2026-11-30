@@ -24,6 +24,14 @@ export interface AgentOpenContext {
   filePath?: unknown;
 }
 
+/** 工作台左栏的页签：首页提问后要求直接停在「历史对话」，其它入口默认知识库 */
+export type AgentWorkspaceTab = 'kb' | 'history';
+
+/** 打开 Agent 时带给宿主的附加要求（目前只有左栏页签） */
+export interface AgentOpenDetail {
+  tab?: AgentWorkspaceTab;
+}
+
 export function openAgentChat(
   router: Pick<Router, 'push'>,
   app: AgentOpenHost,

@@ -25,8 +25,21 @@ const home = readSrc('views/Home.vue');
 const sidebar = readSrc('components/Sidebar.vue');
 const drawer = readSrc('components/ChatDrawer.vue');
 const homeAi = readSrc('components/HomeAi.vue');
+const homeBoard = readSrc('components/HomeBoard.vue');
+const editor = readSrc('views/EditorView.vue');
 const preview = readSrc('components/AgentChangePreview.vue');
 const panel = readSrc('components/ChatSessionPanel.vue');
+
+test('首页提问打开工作台时左栏直接停在历史对话', () => {
+  // 首页提问 = 每次开一条新会话：进工作台先看到它，不用再点「会话列表」
+  assert.match(homeAi, /emit\('open-agent', \{ tab: 'history' \}\)/, '首页提问没有请求左栏停在历史对话');
+  assert.match(homeAi, /\(e: 'open-agent', detail\?: AgentOpenDetail\)/, 'HomeAi 的 open-agent 没有透传要求');
+  assert.match(homeBoard, /emit\('open-agent', detail\)/, 'HomeBoard 没有把要求转给宿主');
+  assert.match(editor, /detail\?\.tab === 'history'[\s\S]{0,80}?requestAgentHistoryTab/, '宿主没有把历史对话要求交给工作台');
+  assert.match(home, /const workspaceEntryTab = ref<'kb' \| 'history'>\('kb'\)/, '工作台没有记住进入时的页签');
+  assert.match(home, /sidebarTab\.value = entryTab/, '进工作台没有按首页提问落到历史对话');
+  assert.match(home, /entryTab === 'history' \|\| workspaceSidebarRoom/, '首页提问进来侧栏让位时没有把它放回来');
+});
 
 test('Home 把工作台三栏接起来：左栏页签 + 中栏对话 + 右栏预览', () => {
   assert.match(home, /'agent-workspace': agentWorkspace/, 'Home 没有挂工作台布局类');
