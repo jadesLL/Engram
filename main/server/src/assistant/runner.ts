@@ -1,7 +1,7 @@
 import { startAgentTurn, type AgentTurn } from './dshRuntime.js';
 import { agentModelConfigured } from './config.js';
 import { publishRun, clearRun, hasRunSubscribers } from './events.js';
-import { buildTask, normalizeInboxFiles, type InterfaceContext } from './prompts.js';
+import { buildTask, normalizeInboxFiles, normalizeLibraryFiles, type InterfaceContext } from './prompts.js';
 import { assertPositionRef, preparePositionRef } from './positions.js';
 import { planReasoningReplay, type ReasoningPart } from './mapping.js';
 import { closeQuestionsForRun } from './questions.js';
@@ -287,6 +287,14 @@ function inboxFilesMetadata(context?: InterfaceContext): Record<string, unknown>
 }
 
 /**
+ * 知识库文件引用同样只落规整后的路径与展示名，转录里才能画出「这条消息引了哪些文件」。
+ */
+function libraryFilesMetadata(context?: InterfaceContext): Record<string, unknown> | undefined {
+  const libraryFiles = normalizeLibraryFiles(context);
+  return libraryFiles.length ? { libraryFiles } : undefined;
+}
+
+/**
  * 位置引用也只落一份给界面看的摘要（页面、标题路径、一行预览），不落锚点原文：
  * 锚点原文在 assistant_positions 里已经有一份，转录气泡只需要说明「写到了哪个位置」。
  */
@@ -306,7 +314,11 @@ function positionMetadata(context?: InterfaceContext): Record<string, unknown> |
 }
 
 function userMessageMetadata(context?: InterfaceContext): Record<string, unknown> | undefined {
-  const metadata = { ...(inboxFilesMetadata(context) || {}), ...(positionMetadata(context) || {}) };
+  const metadata = {
+    ...(inboxFilesMetadata(context) || {}),
+    ...(libraryFilesMetadata(context) || {}),
+    ...(positionMetadata(context) || {}),
+  };
   return Object.keys(metadata).length ? metadata : undefined;
 }
 

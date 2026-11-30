@@ -116,3 +116,18 @@ export function chatDrawerModeForContext(context: {
 }): ChatDrawerOpenMode {
   return context.pageId || context.filePath ? 'dock' : 'full';
 }
+
+/**
+ * 导航到「正在编辑/阅读的页面」时内置 Agent 的处理（2026-12-01 用户口径）：
+ * 从满窗工作台左栏（或任何入口）点开一篇页面，是要去写它，不是要关掉对话——
+ * 满窗自动收成右侧并排卡片，正文与 Agent 同时可用。其它导航（设置/搜索/图谱…）
+ * 仍按原规则最小化；返回值只表示「页面目的地该切到的形态」，null = 不需要保留。
+ */
+export function chatModeOnNavigation(to: {
+  path: string;
+  query?: Record<string, unknown>;
+}): ChatDrawerOpenMode | null {
+  const path = String(to.path || '');
+  const isEditor = path.startsWith('/page/') || (path === '/page' && Boolean(to.query?.file));
+  return isEditor ? 'dock' : null;
+}

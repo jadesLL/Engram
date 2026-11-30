@@ -42,6 +42,23 @@ export interface ChatInboxFile {
   source?: 'upload' | 'inbox';
 }
 
+/**
+ * 用户从知识库里挑选的整份文件（Wiki 页面 / 原始资料文件）。
+ *
+ * 与收集箱附件（ChatInboxFile）是两条通道：收集箱是待整理输入，知识库文件是正式内容，
+ * 服务端按知识库的读取与写入规则处理（Wiki 可整页写，原始资料只允许位置插入）。
+ */
+export interface ChatLibraryFile {
+  /** vault 相对路径，如 Wiki/概念/产品.md、原始资料/文档/年报.pdf */
+  path: string;
+  /** 展示名：页面标题或文件名 */
+  name?: string;
+  /** 引用类型，只用于界面图标与提示；服务端按路径重新判定 */
+  kind?: 'page' | 'file';
+  /** 选择器带上的页面 id（只在前端用，不随消息落 metadata） */
+  pageId?: string;
+}
+
 export interface ChatContext {
   route?: string;
   currentPage?: { id?: string; title?: string; path?: string };
@@ -54,6 +71,8 @@ export interface ChatContext {
   positionRef?: PositionRefPayload;
   /** 随消息附带的收集箱文件（服务端规整后落进用户消息 metadata） */
   inboxFiles?: ChatInboxFile[];
+  /** 随消息引用的知识库文件（整份交给 Agent 读，必要时按知识库规则修改） */
+  libraryFiles?: ChatLibraryFile[];
 }
 
 export type TitleSource = 'default' | 'auto' | 'user';
@@ -624,9 +643,18 @@ export const useChatStore = defineStore('chat', {
       // 服务端会把同一份附件落进用户消息 metadata；乐观插入的本地消息先照着画，
       // 等快照回来再以服务端规整后的版本为准（不重复显示）。
       const inboxFiles = Array.isArray(wireContext.inboxFiles) ? wireContext.inboxFiles : [];
+      const libraryFiles = Array.isArray(wireContext.libraryFiles) ? wireContext.libraryFiles : [];
       // 乐观消息也带一份位置摘要，转录里立刻能看出「这条消息写到了哪里」
       const localMetadata: Record<string, unknown> = {};
       if (inboxFiles.length) localMetadata.inboxFiles = inboxFiles;
+      if (libraryFiles.length) {
+        // pageId 只给选择器用，不随消息沉淀；metadata 只留路径/展示名/类型
+        localMetadata.libraryFiles = libraryFiles.map((file) => ({
+          path: file.path,
+          name: file.name,
+          kind: file.kind,
+        }));
+      }
       if (wireContext.positionRef) {
         localMetadata.position = {
           pageTitle: wireContext.positionRef.pageTitle,
