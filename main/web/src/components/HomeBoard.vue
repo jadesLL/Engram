@@ -37,15 +37,9 @@
           :files="stats.files"
           :weekly="glance.weekly"
           :task-count="glance.tasks"
-          :overdue="glance.overdue"
-          :tasks="taskCards"
           :inbox-count="aiInboxCount"
-          :recent="recentItems"
           :agent-name="agentName"
           :prompts="aiPrompts"
-          :runtime-label="aiRuntimeLabel"
-          :sync-label="aiSyncLabel"
-          :sync-ok="aiSyncOk"
           @go="go"
           @note="quickNote"
           @open-agent="openAgent"
@@ -491,22 +485,10 @@ const { capabilities } = useRuntimeCapabilities();
 
 /* ===== AI 首页 → 内置 Agent（2026-11-30） =====
  * 首页提问后不再在看板里另起一套对话壳：直接交给宿主打开内置 Agent
- * （与左下角 ✨ 同一入口、同一份 ChatDrawer），对话旁边的「今天」右栏也随之消失。 */
+ * （与左下角 ✨ 同一入口、同一份 ChatDrawer）。右栏的「今天」已换成修改实时预览。 */
 function openAgent() {
   emit('open-agent');
 }
-/** AI 首页右栏底部：运行形态 + 同步状态；没有同步配置时只说「本地模式」 */
-const aiRuntimeLabel = computed(() =>
-  capabilities.value.runtime === 'desktop' ? '桌面端本地服务'
-    : capabilities.value.runtime === 'android-local' ? '手机本地服务'
-      : '服务器 / Docker'
-);
-const aiSyncView = computed(() => syncStatusView(sync.status, {
-  androidLocal: capabilities.value.runtime === 'android-local',
-  updating: serverUpdate.updating,
-}));
-const aiSyncLabel = computed(() => aiSyncView.value?.label || '本地模式');
-const aiSyncOk = computed(() => aiSyncView.value?.tone === 'ok');
 function activateSummary(row: HomeCardRow) { if (row.action === 'chat') onChat(); else if (row.action === 'capture') quickNote(); else if (row.action === 'jobs') openJobsDrawer(); else if (row.path) go(row.path); }
 
 /**

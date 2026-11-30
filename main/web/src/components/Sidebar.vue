@@ -5,13 +5,26 @@
   >
     <header class="sidebar-header">
       <div class="sidebar-titlebar">
-        <h2>知识库</h2>
+        <div v-if="props.tabs.length" class="sidebar-tabs" role="tablist" aria-label="侧栏内容">
+          <button
+            v-for="tab in props.tabs"
+            :key="tab.key"
+            class="sidebar-tab"
+            type="button"
+            role="tab"
+            :aria-selected="props.activeTab === tab.key"
+            :class="{ active: props.activeTab === tab.key }"
+            @click="emit('select-tab', tab.key)"
+          >{{ tab.label }}</button>
+        </div>
+        <h2 v-else>知识库</h2>
         <div class="sidebar-title-actions">
           <!-- 抽屉档（≤1024px，浮层盖住正文）不在这里塞通道胶囊：320px 宽的抽屉里
                它是被挤到没文字的一条空胶囊（用户报障「看不到文字还很宽」），
                改为独立一行「通道条」，见下方 .sidebar-channel-row -->
-          <SyncButton v-if="!drawerMode" />
+          <SyncButton v-if="!drawerMode && !historyMode && !props.tabs.length" />
           <button
+            v-if="!historyMode"
             class="sidebar-fold"
             type="button"
             v-tooltip="allCollapsed ? '全部展开' : '全部收起'"
@@ -20,12 +33,12 @@
           >
             <Icon :name="allCollapsed ? 'unfold' : 'fold'" :size="16" />
           </button>
-          <button class="sidebar-new" type="button" v-tooltip="'新建页面'" aria-label="新建页面" @click="emit('new-page')">
+          <button v-if="!historyMode" class="sidebar-new" type="button" v-tooltip="'新建页面'" aria-label="新建页面" @click="emit('new-page')">
             <Icon name="plus" :size="16" />
           </button>
           <!-- 满窗：窄栏 232–420px 里长标题一律省略号，点一下把目录铺满正文区（Esc 或「收回侧栏」回来） -->
           <button
-            v-if="!props.compact"
+            v-if="!props.compact && !historyMode && !props.tabs.length"
             class="sidebar-full"
             type="button"
             v-tooltip="'满窗：目录铺满窗口，标题不再被截断'"
@@ -41,11 +54,11 @@
         </div>
       </div>
 
-      <div v-if="drawerMode" class="sidebar-channel-row">
+      <div v-if="drawerMode && !historyMode" class="sidebar-channel-row">
         <SyncButton variant="strip" />
       </div>
 
-      <div class="search-toolbar">
+      <div v-if="!historyMode" class="search-toolbar">
         <div class="search-field">
           <Icon name="search" :size="14" class="search-icon" />
           <input v-model="filter" aria-label="搜索侧边栏" placeholder="搜索页面与资料" />
@@ -63,7 +76,9 @@
       </div>
     </header>
 
-    <div class="side-scroll">
+    <slot v-if="historyMode" name="history" />
+
+    <div v-else class="side-scroll">
       <!-- 类型分区 -->
       <div class="sidebar-category">
         <section v-for="g in typeGroups" :key="g.key" class="section">
@@ -638,17 +653,30 @@ const route = useRoute();
 const router = useRouter();
 const app = useAppStore();
 const sync = useSyncStore();
-const emit = defineEmits(['close', 'new-page']);
+const emit = defineEmits(['close', 'new-page', 'select-tab']);
 
 /**
  * inline：侧栏与正文并排的常驻形态（2026-11 折叠屏 medium 双栏）。
  * 与抽屉的区别只有一处——点条目后不收起自己：右栏一直开着才是双栏的用法。
  */
-const props = withDefaults(defineProps<{ inline?: boolean; compact?: boolean }>(), {
+const props = withDefaults(defineProps<{
+  inline?: boolean;
+  compact?: boolean;
+  /**
+   * AI 首页的 Agent 工作台（2026-11-30）：左栏顶部出现「知识库 / 历史对话」两个页签。
+   * 不传时保持原来的单一「知识库」标题，其他页面不受影响。
+   */
+  tabs?: Array<{ key: string; label: string }>;
+  /** 当前页签 key；history 时正文由宿主通过 #history 插槽换成会话列表 */
+  activeTab?: string;
+}>(), {
   inline: false,
   /** compact 档（<600，手机竖屏 / 折叠屏合上）：满窗入口在手机上会让目录被底栏压住，先不出现 */
   compact: false,
+  tabs: () => [],
+  activeTab: 'kb',
 });
+const historyMode = computed(() => props.tabs.length > 0 && props.activeTab === 'history');
 
 /**
  * 抽屉档（<840px，即 compact + medium）：侧栏是浮层，盖在正文上。手机竖屏里它几乎占满整屏，
@@ -2046,6 +2074,46 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 2px;
+}
+
+/* AI 首页 Agent 工作台的左栏页签：知识库 / 历史对话。
+   两枚小胶囊嵌在标题位，激活项用卡片底 + 发丝框，与其他分段控件同一套语言。 */
+.sidebar-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+}
+
+.sidebar-tab {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sidebar-tab:hover {
+  color: var(--text);
+}
+
+.sidebar-tab.active {
+  background: var(--card-bg);
+  color: var(--text);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.sidebar-tab:focus-visible {
+  outline: 2px solid var(--sidebar-accent);
+  outline-offset: 1px;
 }
 
 .sidebar-fold,

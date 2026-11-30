@@ -1,7 +1,7 @@
 <template>
-  <!-- AI 首页：先问，右侧常驻「今天」。外壳/侧栏/标题栏都不在这里，保持与看板同一页。
-       提问发出后不再自己拼一套对话壳：直接打开内置 Agent（与左下角 ✨ 同一个入口、同一份 ChatDrawer），
-       转录/输入/模型选择/会话列表全部沿用那边，首页只负责把问题递出去。 -->
+  <!-- AI 首页：左边问，右边是 Agent 修改实时预览（2026-11-30 取代原来的「今天」看板）。
+       外壳/侧栏/标题栏都不在这里，保持与看板同一页；提问后不再自己拼一套对话壳，
+       直接打开内置 Agent（与左下角 ✨ 同一个入口），转录/输入/模型选择/会话列表全部沿用那边。 -->
   <section class="home-ai" aria-label="AI 首页">
     <!-- 问候语是横跨两栏的页眉：右栏从 ASK 同一高度起，不再顶到问候语（用户口径：右边和 ask 等高） -->
     <header class="ai-hero">
@@ -11,7 +11,7 @@
       </p>
     </header>
 
-    <div class="ai-grid">
+    <div class="ai-grid" :class="{ 'chat-open': chatOpen }">
       <div class="ai-main">
         <section class="ai-ask" aria-label="向 Engram 提问">
           <div class="ai-kicker"><span>ASK</span><span class="ai-kicker-rest">内置 Agent · 全库 · 会附上出处</span></div>
@@ -130,62 +130,10 @@
         <p class="ai-foot"><b>Enter</b> 发送<span class="sep" aria-hidden="true">·</span><b>Shift</b>+<b>Enter</b> 换行<span class="sep" aria-hidden="true">·</span><b>Ctrl</b>+<b>K</b> 搜索</p>
       </div>
 
-      <aside class="ai-today" aria-label="今天">
-        <article class="ai-pane today">
-          <div class="ai-pane-head"><span class="ai-dot" /><h3>今天</h3><span class="ai-pane-meta">{{ todayLabel }}</span></div>
-          <div class="ai-today-stats">
-            <div><b>{{ taskCount }}</b><span>待办</span></div>
-            <div><b :class="{ warn: overdue > 0 }">{{ overdue }}</b><span>逾期</span></div>
-            <div><b>{{ weekly }}</b><span>本周新增</span></div>
-          </div>
-          <div class="ai-today-tasks">
-            <button
-              v-for="task in topTasks"
-              :key="taskCardKey(task)"
-              class="ai-task"
-              type="button"
-              :title="[task.text, taskMeta(task)].filter(Boolean).join(' · ')"
-              @click="emit('go', '/tasks')"
-            >
-              <span class="ai-check" aria-hidden="true" />
-              <span class="ai-task-text">{{ task.text }}</span>
-              <span class="ai-due" :class="{ warn: isOverdueCard(task) }">{{ dueLabel(task) }}</span>
-            </button>
-            <p v-if="!topTasks.length" class="ai-empty">近期没有待办</p>
-          </div>
-          <button class="ai-pane-link" type="button" @click="emit('go', '/tasks')">打开任务看板<Icon name="chevron-right" :size="12" /></button>
-        </article>
-
-        <article class="ai-pane">
-          <div class="ai-pane-head"><span class="ai-dot" /><h3>收集箱</h3><span class="ai-pane-meta">{{ inboxCount ? `${inboxCount} 待整理` : '空' }}</span></div>
-          <button class="ai-inbox" type="button" @click="emit('go', '/inbox')">
-            <Icon name="inbox" :size="14" />
-            <span>{{ inboxCount ? `${inboxCount} 份资料还没入库` : '空 · 拖文件进来，或从网页剪一份' }}</span>
-          </button>
-        </article>
-
-        <article class="ai-pane">
-          <div class="ai-pane-head"><span class="ai-dot" /><h3>最近更新</h3><span class="ai-pane-meta">{{ topRecent.length }} 条</span></div>
-          <button
-            v-for="page in topRecent"
-            :key="page.id || page.path"
-            class="ai-recent"
-            type="button"
-            :title="titleOf(page)"
-            @click="emit('go', pathOf(page))"
-          >
-            <span class="hb-badge" :class="pageBadge(page).cls">{{ pageBadge(page).label }}</span>
-            <span class="ai-recent-name">{{ titleOf(page) }}</span>
-            <span class="ai-recent-time">{{ sinceShort(page.updated_at) }}</span>
-          </button>
-          <p v-if="!topRecent.length" class="ai-empty">还没有最近更新的页面</p>
-        </article>
-
-        <div class="ai-status">
-          <span class="ai-dot" :class="{ ok: syncOk }" />
-          <span>{{ syncLabel }}</span>
-          <span class="ai-status-ver">{{ runtimeLabel }} · v{{ APP_VERSION }}</span>
-        </div>
+      <!-- 右栏（2026-11-30）：不再放与对话无关的「今天」，改成 Agent 修改实时预览。
+           对话在工作台里打开时这一栏让位给外壳右侧的整高预览（见 Home.vue），这里卸载避免两份同时订阅。 -->
+      <aside v-if="!chatOpen" class="ai-preview" aria-label="修改预览">
+        <AgentChangePreview />
       </aside>
     </div>
   </section>
@@ -195,8 +143,10 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import AppSelect from './ui/AppSelect.vue';
+import AgentChangePreview from './AgentChangePreview.vue';
 import AppSpinner from './ui/AppSpinner.vue';
 import { api } from '../api';
+import { useAppStore } from '../stores/app';
 import { useChatStore } from '../stores/chat';
 import { useRuntimeCapabilities } from '../lib/capabilities';
 import {
@@ -210,11 +160,8 @@ import {
 } from '../lib/chatModel';
 import { errorMessage } from '../lib/agentConsoleApi';
 import { notify } from '../lib/notify';
-import { dueLabel, isOverdueCard, pageBadge, sinceShort, taskMeta } from '../lib/homeBoardData';
-import { documentTitleParts } from '../lib/documentTitle';
-import { taskCardKey, type TaskCard } from '../lib/taskBoard';
+import { sinceShort } from '../lib/homeBoardData';
 import type { HomeAiPrompt } from '../lib/homeAiPrompts';
-import { APP_VERSION } from '../version';
 
 interface AiTool {
   icon: string;
@@ -230,15 +177,9 @@ const props = defineProps<{
   files: number;
   weekly: number;
   taskCount: number;
-  overdue: number;
-  tasks: TaskCard[];
   inboxCount: number;
-  recent: any[];
   agentName: string;
   prompts: HomeAiPrompt[];
-  runtimeLabel: string;
-  syncLabel: string;
-  syncOk: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -248,8 +189,11 @@ const emit = defineEmits<{
   (e: 'open-agent'): void;
 }>();
 
+const app = useAppStore();
 const chat = useChatStore();
 const { capabilities } = useRuntimeCapabilities();
+/** 对话已在工作台里打开：右栏预览交给外壳，这里卸载自己，避免两份预览同时订阅事件 */
+const chatOpen = computed(() => app.chatDrawerOpen && app.chatDrawerMode === 'full');
 
 const draft = ref('');
 const busy = ref(false);
@@ -339,7 +283,22 @@ async function onHomeModelChange(value: string): Promise<void> {
   }
 }
 
-/** 发送 / 继续会话前，把「还没有会话时选的模型」落到刚创建的会话上 */
+/**
+ * 首页每次提问都直接开一条新对话（2026-11-30 用户口径）：
+ * 首页是「想到就问」的入口，不该接着上次没聊完的会话往下写；
+ * 想继续旧对话走「上次会话」卡片或 Agent 工作台左栏的「历史对话」。
+ * 还没有会话时选的模型随第一条消息一起落到这条新会话上。
+ */
+async function startNewConversation(): Promise<void> {
+  const session = await chat.createSession();
+  const route = pendingModel.value;
+  if (route) {
+    await chat.setSessionModel(session.id, route);
+    pendingModel.value = null;
+  }
+}
+
+/** 继续旧会话前，把「还没有会话时选的模型」落到当前会话上 */
 async function applyPendingModel(): Promise<void> {
   const route = pendingModel.value;
   if (!route) return;
@@ -350,13 +309,6 @@ async function applyPendingModel(): Promise<void> {
   pendingModel.value = null;
 }
 
-const topTasks = computed(() => (props.tasks || []).slice(0, 3));
-const topRecent = computed(() => (props.recent || []).slice(0, 3));
-const todayLabel = computed(() => {
-  const now = new Date();
-  const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()];
-  return `${now.getMonth() + 1}/${now.getDate()} ${week}`;
-});
 
 /** 8 条推荐问题分两屏；数据变了回到第一屏，避免停在一个空屏 */
 const visiblePrompts = computed(() => {
@@ -405,15 +357,6 @@ async function openLast() {
   emit('open-agent');
 }
 
-function titleOf(page: any): string {
-  return documentTitleParts(page?.title || String(page?.path || '').split('/').pop() || '未命名').name;
-}
-function pathOf(page: any): string {
-  if (page?.id) return `/page/${page.id}`;
-  if (page?.path) return `/page?file=${encodeURIComponent(page.path)}`;
-  return '/page';
-}
-
 function autoGrow() {
   const el = inputEl.value;
   if (!el) return;
@@ -428,8 +371,8 @@ function onKey(event: KeyboardEvent) {
 
 /**
  * 发送后打开内置 Agent（与左下角 ✨ 同一个入口、同一份 ChatDrawer）：
- * 首页只负责把问题递出去，转录、附件、工具轨迹、来源与模型选择都留在对话里；
- * 不再在首页旁边陪一个「今天」右栏，也不再自己画对话顶栏。
+ * 首页只负责把问题递出去，转录、附件、工具轨迹、来源与模型选择都留在对话里。
+ * 桌面 expanded 档会以三栏工作台展开：左栏知识库/历史对话、中栏对话、右栏修改预览。
  */
 async function send(text?: string) {
   if (busy.value) return;
@@ -442,11 +385,11 @@ async function send(text?: string) {
   busy.value = true;
   error.value = '';
   try {
-    // 还没有会话时选的模型在这里落到新会话上；失败不挡提问（本轮用默认模型）
+    // 每次首页提问都开新对话；建会话失败就停下（不能把问题写进上一条会话）
     try {
-      await applyPendingModel();
+      await startNewConversation();
     } catch (err) {
-      notify.error(errorMessage(err, '切换模型失败，本次将使用默认模型'));
+      throw new Error(errorMessage(err, '新建对话失败，请稍后重试'));
     }
     const accepted = await chat.send(content, { route: '/' });
     if (!accepted) throw new Error(chat.error || '问题没有发出，请稍后重试。');
@@ -701,13 +644,6 @@ async function send(text?: string) {
 .ai-tool-meta { flex: none; margin-left: auto; font-family: var(--cc-mono); font-size: var(--fs-caption); color: var(--text-faint); }
 .ai-tool:hover .ai-tool-meta { color: var(--text-secondary); }
 
-.ai-pane {
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--card-bg);
-  overflow: hidden;
-}
 .ai-session { border: 1px solid var(--border); border-radius: 10px; background: var(--card-bg); overflow: hidden; }
 .ai-pane-head {
   display: flex;
@@ -743,96 +679,35 @@ async function send(text?: string) {
 .ai-foot b { font-weight: 500; color: var(--text-secondary); }
 .ai-foot .sep { margin: 0 7px; color: var(--border-strong); }
 
-.ai-today { min-width: 0; display: flex; flex-direction: column; gap: 12px; position: sticky; top: 0; }
-.ai-today-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: 1px solid var(--border); }
-.ai-today-stats div { display: flex; flex-direction: column; gap: 1px; padding: 9px 11px; border-left: 1px solid var(--border); }
-.ai-today-stats div:first-child { border-left: 0; }
-.ai-today-stats b { font-family: var(--cc-mono); font-size: var(--fs-h2); font-weight: 500; line-height: 1.1; color: var(--text); }
-.ai-today-stats b.warn { color: var(--danger); }
-.ai-today-stats span { font-family: var(--cc-mono); font-size: var(--fs-caption); letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-faint); }
-.ai-today-tasks { padding: 4px 6px; }
-.ai-task {
+/* 右栏：Agent 修改实时预览（替代原来的「今天」看板）。
+   卡片形态与左栏各分区同一档：10px 圆角、发丝框、白卡底；高度跟视口走，内部自己滚。 */
+.ai-preview {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 36px;
-  padding: 3px 6px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  text-align: left;
+  min-width: 0;
+  position: sticky;
+  top: 0;
+  height: min(620px, calc(100vh - 210px));
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card-bg);
 }
-.ai-task:hover { background: var(--hover, var(--sidebar-hover)); }
-.ai-check { width: 11px; height: 11px; border: 1px solid var(--border-strong); border-radius: 50%; flex: none; }
-.ai-task-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-caption); color: var(--text-secondary); }
-.ai-task:hover .ai-task-text { color: var(--text); }
-.ai-due { flex: none; font-family: var(--cc-mono); font-size: var(--fs-caption); color: var(--text-faint); }
-.ai-due.warn { color: var(--danger); }
-.ai-pane-link {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  width: 100%;
-  min-height: 30px;
-  padding: 7px 12px;
-  border: 0;
-  border-top: 1px solid var(--border);
-  border-radius: 0;
+.ai-preview :deep(.change-preview) {
+  flex: 1;
+  min-width: 0;
+  border-left: 0;
   background: transparent;
-  color: var(--text-faint);
-  font-size: var(--fs-caption);
-  text-align: left;
 }
-.ai-pane-link:hover { background: var(--hover, var(--sidebar-hover)); color: var(--text); }
-.ai-pane-link svg { margin-left: auto; }
-
-.ai-inbox {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  width: calc(100% - 20px);
-  margin: 9px 10px 10px;
-  padding: 9px 10px;
-  border: 1px dashed var(--border-strong);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-faint);
-  font-size: var(--fs-caption);
-  text-align: left;
-}
-.ai-inbox:hover { border-color: var(--accent); color: var(--text-secondary); }
-.ai-inbox svg { flex: none; opacity: 0.7; }
-
-.ai-recent {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 32px;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  text-align: left;
-}
-.ai-recent:hover { background: var(--hover, var(--sidebar-hover)); }
-.ai-recent-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-caption); color: var(--text-secondary); }
-.ai-recent:hover .ai-recent-name { color: var(--text); }
-.ai-recent-time { flex: none; font-family: var(--cc-mono); font-size: var(--fs-caption); color: var(--text-faint); }
-.ai-empty { margin: 0; padding: 10px; font-size: var(--fs-caption); color: var(--text-faint); }
-
-.ai-status { display: flex; align-items: center; gap: 6px; padding: 0 4px; font-size: var(--fs-caption); color: var(--text-faint); }
-.ai-status-ver { margin-left: auto; font-family: var(--cc-mono); font-size: var(--fs-caption); }
+/* 对话已在工作台打开：右栏让给外壳的整高预览，这里不重复占列 */
+.ai-grid.chat-open { grid-template-columns: 1fr; }
 
 @media (max-width: 1024px) {
   .ai-hint { display: none; }
 }
 @container (max-width: 840px) {
   .ai-grid { grid-template-columns: 1fr; }
-  .ai-today { position: static; display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
-  .ai-today .today { grid-row: span 2; }
-  .ai-status { grid-column: 1 / -1; }
+  /* 窄容器先保问答主列：预览只在工作台（外壳右栏）里出现 */
+  .ai-preview { display: none; }
 }
 @container (max-width: 600px) {
   .ai-hero { margin-top: 26px; }
@@ -846,9 +721,6 @@ async function send(text?: string) {
   .ai-tool:nth-child(3n + 1) { border-left: 1px solid var(--border); }
   .ai-tool:nth-child(2n + 1) { border-left: 0; }
   .ai-tool:nth-child(n + 3) { border-top: 1px solid var(--border); }
-  .ai-today { grid-template-columns: 1fr; }
-  .ai-today .today { grid-row: auto; }
-  .ai-status { grid-column: auto; }
   .ai-session-body { flex-wrap: wrap; }
   .ai-session .ai-text-btn { margin-left: 33px; }
   .home-ai { padding-bottom: 48px; }
@@ -865,10 +737,6 @@ async function send(text?: string) {
   .ai-tool { height: 58px; }
   .ai-send { min-height: 44px; padding: 0 14px; }
   .ai-text-btn { min-height: 40px; }
-  .ai-task { min-height: 44px; }
-  .ai-recent { min-height: 44px; }
-  .ai-pane-link { min-height: 44px; }
-  .ai-inbox { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ai-prompt, .ai-send, .ai-go { transition: none; }
