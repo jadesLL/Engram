@@ -728,6 +728,7 @@ import { createIdeaNote } from '../lib/quickNote';
 import { useRuntimeCapabilities } from '../lib/capabilities';
 import { openAgentChat } from '../lib/agentOpen';
 import type { AgentOpenDetail } from '../lib/agentOpen';
+import { chatModeOnNavigation } from '../lib/chatDrawer';
 import { createThrottledReload } from '../lib/refreshThrottle';
 import { notify } from '../lib/notify';
 import { retryIdeaDistill } from '../lib/ideaDistill';
@@ -2100,9 +2101,9 @@ const recentPages = computed(() => recentPagesOf(allPages.value));
 /** 近期灵感：只取灵感碎片 */
 const ideaPages = computed(() => ideaPagesOf(allPages.value));
 
-/** 看板「快捷入口」的跳转：与左栏图标同一套（内置 Agent 满窗时先收起来，再跳） */
+/** 看板「快捷入口」的跳转：与左栏图标同一套；点开文档页时交给路由 afterEach 把满窗转并排，不关 Agent */
 function go(path: string) {
-  app.minimizeChatForNavigation();
+  if (!chatModeOnNavigation(router.resolve(path))) app.minimizeChatForNavigation();
   void router.push(path);
 }
 

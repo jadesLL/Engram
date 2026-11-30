@@ -10,6 +10,7 @@ import {
   MIN_DRAWER_WIDTH,
   clampDrawerWidth,
   chatDrawerModeForContext,
+  chatModeOnNavigation,
   defaultDrawerWidth,
   dockContentInset,
   dockContentRoom,
@@ -100,4 +101,19 @@ test('rail ✨ 的展开形态按页面上下文走：文档 / 文章侧边栏�
   assert.equal(chatDrawerModeForContext({}), 'full');
   assert.equal(chatDrawerModeForContext({ pageId: '', filePath: '' }), 'full');
   assert.equal(chatDrawerModeForContext({ pageId: undefined, filePath: undefined }), 'full');
+});
+
+test('导航到文档/文章页时满窗转并排，其它导航仍按原规则最小化', () => {
+  // 编辑页（/page/:id）与文件预览（/page?file=…）都算「去写这一篇」
+  assert.equal(chatModeOnNavigation({ path: '/page/abc' }), 'dock');
+  assert.equal(chatModeOnNavigation({ path: '/page', query: { file: '原始资料/文档/年报.pdf' } }), 'dock');
+  // 首页看板（/page 无 file）、设置、搜索、图谱、收集箱：不保留，按原规则收进胶囊
+  assert.equal(chatModeOnNavigation({ path: '/page' }), null);
+  assert.equal(chatModeOnNavigation({ path: '/page', query: {} }), null);
+  assert.equal(chatModeOnNavigation({ path: '/settings/agent-console' }), null);
+  assert.equal(chatModeOnNavigation({ path: '/search', query: { q: 'x' } }), null);
+  assert.equal(chatModeOnNavigation({ path: '/graph' }), null);
+  assert.equal(chatModeOnNavigation({ path: '/inbox' }), null);
+  // /page 前缀不能误伤 /pages 之类的其它路径
+  assert.equal(chatModeOnNavigation({ path: '/pages' }), null);
 });

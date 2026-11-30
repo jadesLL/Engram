@@ -199,6 +199,18 @@
                 <Icon name="crosshair" :size="11" />
                 <span>{{ positionMessageText(item.message) }}</span>
               </span>
+              <!-- 这条消息引用的知识库文件（Wiki 页面 / 原始资料）：整份交给 Agent 读，metadata 里留路径 -->
+              <div v-if="messageLibraryFiles(item.message).length" class="entry-attachments">
+                <span
+                  v-for="file in messageLibraryFiles(item.message)"
+                  :key="`library-${file.path}`"
+                  class="entry-attachment library"
+                  v-tooltip="libraryFileTip(file)"
+                >
+                  <Icon :name="file.kind === 'page' ? 'pages' : 'file'" :size="11" />
+                  {{ file.name || file.path }}
+                </span>
+              </div>
               <!-- 这条消息附带的文件（对话附件 / 收集箱）：路径清单随消息落 metadata，刷新/多端同步后照样画得出来 -->
               <div v-if="messageInboxFiles(item.message).length" class="entry-attachments">
                 <span
@@ -566,8 +578,29 @@
           </button>
         </span>
       </div>
-      <!-- 附件：刚粘贴/上传的对话附件与从收集箱挑选的文件走同一条上下文通道，但语义分开 -->
-      <div v-if="attachments.length || inbox.uploading.length" class="composer-attachments">
+      <!-- 附件与知识库文件引用：都随这条消息走，但收集箱是待整理输入、知识库文件是正式内容 -->
+      <div
+        v-if="libraryFiles.length || attachments.length || inbox.uploading.length"
+        class="composer-attachments"
+      >
+        <span
+          v-for="file in libraryFiles"
+          :key="`library-${file.path}`"
+          class="attach-chip library"
+          v-tooltip="libraryFileTip(file)"
+        >
+          <Icon :name="file.kind === 'page' ? 'pages' : 'file'" :size="11" />
+          <span class="attach-name">{{ file.name || file.path }}</span>
+          <span class="attach-source">知识库</span>
+          <button
+            class="attach-remove"
+            type="button"
+            :aria-label="`移除 ${file.name || file.path}`"
+            @click="removeLibraryFile(file.path)"
+          >
+            <Icon name="x" :size="11" />
+          </button>
+        </span>
         <span
           v-for="file in attachments"
           :key="file.path"
@@ -607,12 +640,12 @@
           <button
             class="btn icon"
             type="button"
-            v-tooltip="'引用当前正文位置：Agent 会直接写到那里'"
-            aria-label="引用正文位置"
+            v-tooltip="'引用知识库文件：把整份页面或原始资料交给 Agent 读或改'"
+            aria-label="引用知识库文件"
             :disabled="conversionActive"
-            @click="referenceCurrentPosition"
+            @click="libraryPickerOpen = true"
           >
-            <Icon name="crosshair" :size="14" />
+            <Icon name="pages" :size="14" />
           </button>
           <button
             class="btn icon"
@@ -684,6 +717,12 @@
       @close="inboxPickerOpen = false"
       @pick="onInboxFilesPicked"
     />
+    <!-- 引用知识库文件：整份页面/原始资料随这条消息交给 Agent（取代原来的「引用当前光标」） -->
+    <LibraryFilePicker
+      :open="libraryPickerOpen"
+      @close="libraryPickerOpen = false"
+      @pick="onLibraryFilesPicked"
+    />
   </aside>
 </template>
 
@@ -697,6 +736,7 @@ import ChatSessionPanel from './ChatSessionPanel.vue';
 import AppSpinner from './ui/AppSpinner.vue';
 import LiveDuration from './ui/LiveDuration.vue';
 import InboxFilePicker from './InboxFilePicker.vue';
+import LibraryFilePicker from './LibraryFilePicker.vue';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
 import {
@@ -713,6 +753,7 @@ import {
   useChatStore,
   type ChatContext,
   type ChatInboxFile,
+  type ChatLibraryFile,
   type ChatMessage,
   type ChatRun,
   type ChatSubagent,
@@ -730,6 +771,12 @@ import {
   preparePastedFiles,
   removeChatInboxFile,
 } from '../lib/chatInboxFiles';
+import {
+  chatLibraryFilesFromMetadata,
+  composeChatLibraryMessage,
+  mergeChatLibraryFiles,
+  removeChatLibraryFile,
+} from '../lib/chatLibraryFiles';
 import {
   buildAnswer,
   canAnswer,
@@ -767,7 +814,6 @@ import { confirmDialog } from '../lib/confirm';
 import { createMarkdownMemo } from '../lib/markdown';
 import { isComposingKey } from '../lib/ime';
 import { notify } from '../lib/notify';
-import { capturePositionRef } from '../lib/positionRef';
 import { openPageStream } from '../lib/events';
 import { useSyncStore } from '../stores/sync';
 import { useRuntimeCapabilities } from '../lib/capabilities';
@@ -879,9 +925,12 @@ const inboxPickerOpen = ref(false);
 /** 隐藏的 file input：点回形针时唤起系统文件选择（移动端即相册/文件选择器） */
 const fileInput = ref<HTMLInputElement | null>(null);
 
-/** 有文字或附件就能发：只挂附件时由 composeChatInboxMessage 自动补一句任务话术 */
+/** 有文字、附件或知识库引用就能发：只挂文件时自动补一句任务话术 */
 const canSend = computed(
-  () => Boolean((draft.value.trim() || attachments.value.length) && !conversionActive.value)
+  () => Boolean(
+    (draft.value.trim() || attachments.value.length || libraryFiles.value.length)
+    && !conversionActive.value
+  )
 );
 
 /* ===== 本对话模型：只影响当前会话，切换后下一轮生效；不参与多端同步 ===== */
@@ -1255,16 +1304,25 @@ const positionChipTitle = computed(() => {
   return `${ref.pagePath}\n${ref.preview || ref.anchorText.slice(0, 80)}`;
 });
 
-/** 输入区「引用」按钮：从编辑页取当前光标位置；没有编辑页时给出可读提示 */
-async function referenceCurrentPosition() {
-  const ref = await capturePositionRef();
-  if (!ref) {
-    notify.info('先把光标放进编辑正文，再引用位置');
-    return;
-  }
-  chat.setPositionRef(ref);
-  notify.success('已引用当前位置，发送后 Agent 会写到那里');
+/** 输入区「引用知识库文件」：弹层挑整份页面/原始资料，随这条消息交给 Agent */
+const libraryPickerOpen = ref(false);
+const libraryFiles = ref<ChatLibraryFile[]>([]);
+
+function onLibraryFilesPicked(files: ChatLibraryFile[]) {
+  libraryFiles.value = mergeChatLibraryFiles(libraryFiles.value, files);
   focusComposer();
+}
+
+function removeLibraryFile(path: string) {
+  libraryFiles.value = removeChatLibraryFile(libraryFiles.value, path);
+}
+
+/** 引用 chip 悬停：给出完整路径与「这份文件能被怎么用」 */
+function libraryFileTip(file: ChatLibraryFile): string {
+  const kind = file.kind === 'page'
+    ? 'Wiki 页面：可整份读，也可按证据规则写入'
+    : '原始资料：可读；Markdown 只能按位置引用做局部插入';
+  return `${file.path}\n${kind}`;
 }
 
 /* ===== 选中片段：默认展开看全文，点标题收起为一行摘要；新加入的片段自动展开 ===== */
@@ -1545,6 +1603,7 @@ async function newSession() {
   await chat.createSession();
   draft.value = '';
   attachments.value = [];
+  libraryFiles.value = [];
   focusComposer();
 }
 
@@ -1614,6 +1673,11 @@ function messageInboxFiles(message: ChatMessage): ChatInboxFile[] {
   return chatInboxFilesFromMetadata(message.metadata);
 }
 
+/** 某条用户消息当时引用的知识库文件（Wiki 页面 / 原始资料） */
+function messageLibraryFiles(message: ChatMessage): ChatLibraryFile[] {
+  return chatLibraryFilesFromMetadata(message.metadata);
+}
+
 /** 用户消息 metadata 里的位置摘要（服务端只落 pageTitle/headingPath/preview，不落锚点原文） */
 interface MessagePositionMeta {
   pageTitle?: string;
@@ -1681,21 +1745,29 @@ function onDrawerDrop(event: DragEvent) {
 async function send(text?: string) {
   if (conversionActive.value) return;
   const files = attachments.value;
-  const message = composeChatInboxMessage(text ?? draft.value, files);
+  const libraryRefs = libraryFiles.value;
+  // 有草稿用草稿；只挂文件时按通道补默认话术（收集箱与知识库文件可以同时存在）
+  const message = composeChatInboxMessage(text ?? draft.value, files)
+    || composeChatLibraryMessage(text ?? draft.value, libraryRefs);
   if (!message) return;
   // 上传还没收尾就发，Agent 会读到不存在的路径：先拦住，传完再发
   if (inbox.uploading.length) {
     notify.info('文件还在上传，传完再发送');
     return;
   }
-  const context: ChatContext | undefined = files.length
-    ? { ...chat.currentContext, inboxFiles: files }
+  const context: ChatContext | undefined = files.length || libraryRefs.length
+    ? {
+      ...chat.currentContext,
+      ...(files.length ? { inboxFiles: files } : {}),
+      ...(libraryRefs.length ? { libraryFiles: libraryRefs } : {}),
+    }
     : undefined;
   // 清空放在受理之后：发送失败（网络/凭据问题）时草稿与附件还在，不用重新拖一遍
   const accepted = await chat.send(message, context);
   if (!accepted) return;
   draft.value = '';
   attachments.value = [];
+  libraryFiles.value = [];
   await scrollToBottom(true); // 自己刚发的消息一定要看到
 }
 
@@ -1789,10 +1861,13 @@ function copy(text: string) {
 /** 正在解析双链（防连点重复请求） */
 const wikiOpening = ref(false);
 
-/** 跳转前收起抽屉：叠层形态（手机/紧凑）整只收起，满窗形态按导航规则最小化，停靠形态本来就不挡内容 */
+/**
+ * 跳转前收起抽屉：叠层形态（手机/紧凑）整只收起；停靠形态本来就不挡内容。
+ * 桌面满窗不在这里提前收——目标永远是 /page/:id，交给 router.afterEach 转成并排，
+ * 点开一篇页面后 Agent 仍留在右侧（2026-12-01 用户口径）。
+ */
 function collapseForNavigation() {
   if (props.overlay) app.minimizeChat();
-  else app.minimizeChatForNavigation();
 }
 
 /**
@@ -1931,6 +2006,7 @@ watch(() => chat.activeSessionId, (id, prev) => {
   if (!id || id === prev) return;
   draft.value = '';
   attachments.value = [];
+  libraryFiles.value = [];
   void nextTick(() => {
     void scrollToBottom(true);
     if (!props.embedded) focusComposer();
@@ -2619,6 +2695,11 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.entry-attachment.library {
+  border-color: color-mix(in srgb, var(--ai) 26%, transparent);
+  background: color-mix(in srgb, var(--ai-soft) 75%, transparent);
 }
 
 .queued-chip {
@@ -4019,6 +4100,13 @@ onUnmounted(() => {
 .attach-chip.inbox {
   border-color: color-mix(in srgb, var(--accent) 28%, transparent);
   background: var(--accent-soft);
+}
+
+/* 知识库文件引用：暖色（与正文落点标记同一族），和收集箱附件的冷色区分开 */
+.attach-chip.library {
+  border-color: color-mix(in srgb, var(--ai) 26%, transparent);
+  background: var(--ai-soft);
+  color: var(--text-secondary);
 }
 
 .attach-name {

@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { useAppStore } from './stores/app';
 import { useAuthStore } from './stores/auth';
+import { chatModeOnNavigation } from './lib/chatDrawer';
 import { WINDOW_SIZE_EXPANDED } from './lib/windowSizeClass';
 
 export const router = createRouter({
@@ -60,9 +61,12 @@ router.beforeEach(async (to) => {
 });
 
 /*
- * 满窗形态下导航到别的内容（设置、侧栏实体页、搜索、图谱、双链跳转……）：
+ * 满窗形态下导航到别的内容（设置、搜索、图谱……）：
  * 把内置 Agent 最小化，正文立刻占满整屏。挂在路由上而不是逐个按钮上，
  * 这样侧栏、搜索结果、双链、返回轨迹这些入口一个都不漏；非满窗形态不受影响。
+ *
+ * 例外（2026-12-01 用户口径）：目的地是文档/文章页（编辑或阅读）时不收起 Agent——
+ * 用户点开一篇文章是要去写它，满窗自动收成右侧并排，正文与对话同时可用。
  *
  * 知识库侧栏满窗同一条规则：满窗目录里点开一篇、或从别处跳走，目录自动收回窄栏
  * （满窗是「找那一篇」的临时形态，找到了就该让位给正文）。
@@ -77,7 +81,12 @@ router.afterEach((to, from) => {
     if (redirectedFromAgent) app.toggleChat(true);
     return;
   }
-  app.minimizeChatForNavigation();
+  const keepMode = chatModeOnNavigation(to);
+  if (keepMode && app.chatDrawerOpen && app.chatDrawerMode === 'full') {
+    app.setChatDrawerMode(keepMode);
+  } else {
+    app.minimizeChatForNavigation();
+  }
   app.exitSidebarFullForNavigation();
   if (redirectedFromAgent) app.toggleChat(true);
 });

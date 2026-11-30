@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildTask, normalizeInboxFiles } from './prompts.js';
+import { buildTask, normalizeInboxFiles, normalizeLibraryFiles } from './prompts.js';
 
 /**
  * 消息附件在任务文本里的口径：
@@ -119,3 +119,53 @@ test('buildTask：位置已失效时明确禁止写页面', () => {
   // 基础约定里会提到 pages insert 的适用范围，但本轮不得出现可执行的令牌命令
   assert.equal(/engram pages insert pos_/.test(task), false);
 });
+
+test('normalizeLibraryFiles：只留 Wiki/原始资料，规整路径/补名/去重/判定类型/限条数', () => {
+  const files = normalizeLibraryFiles({
+    libraryFiles: [
+      { path: '\\Wiki\\概念\\产品规划.md' },
+      { path: '/原始资料/文档/年报.pdf', name: '  2025 年报  ' },
+      { path: '收集箱/合同.pdf' },
+      { path: 'AIWorks/log/log.md' },
+      { path: 'Wiki/概念/产品规划.md', name: '重复' },
+      { path: '' },
+      { path: '原始资料' },
+    ] as never,
+  });
+  assert.deepEqual(files, [
+    { path: 'Wiki/概念/产品规划.md', name: '产品规划.md', kind: 'page' },
+    { path: '原始资料/文档/年报.pdf', name: '2025 年报', kind: 'file' },
+  ]);
+  assert.deepEqual(normalizeLibraryFiles(undefined), []);
+  assert.deepEqual(normalizeLibraryFiles({ libraryFiles: 'Wiki/a.md' as never }), []);
+  const many = Array.from({ length: 30 }, (_, index) => ({ path: `Wiki/概念/${index}.md` }));
+  assert.equal(normalizeLibraryFiles({ libraryFiles: many as never }).length, 20);
+});
+
+test('buildTask：知识库文件路径进不可信上下文块，读写口径作为可信说明追加', () => {
+  const task = buildTask('把这份产品规划改简洁些', {
+    libraryFiles: [
+      { path: 'Wiki/概念/产品规划.md', name: '产品规划', kind: 'page' },
+      { path: '原始资料/文档/竞品分析.pdf', name: '竞品分析.pdf', kind: 'file' },
+    ],
+  });
+  const contextBlock = task.match(/<界面上下文[^>]*>\n([\s\S]*?)\n<\/界面上下文>/);
+  assert.ok(contextBlock, '应渲染界面上下文块');
+  assert.match(contextBlock[1], /用户引用了 2 份知识库文件/);
+  assert.match(contextBlock[1], /Wiki\/概念\/产品规划\.md/);
+  assert.match(contextBlock[1], /原始资料\/文档\/竞品分析\.pdf/);
+
+  // 读写口径在不可信块之后：模型能分清「路径是数据」「怎么读写是约定」
+  assert.ok(task.indexOf('本次消息附带的是用户在知识库里选定的文件') > task.indexOf('</界面上下文>'));
+  assert.match(task, /engram pages read <路径>/);
+  assert.match(task, /engram files read <路径>/);
+  assert.match(task, /engram pages write/);
+  assert.match(task, /局部插入/);
+  assert.ok(task.trimEnd().endsWith('把这份产品规划改简洁些'));
+
+  // 没有引用时不出现这段说明
+  const plain = buildTask('普通提问');
+  assert.equal(plain.includes('本次消息附带的是用户在知识库里选定的文件'), false);
+  assert.equal(plain.includes('用户引用了 1 份知识库文件'), false);
+});
+
