@@ -55,16 +55,22 @@ test('Home 把工作台三栏接起来：左栏页签 + 中栏对话 + 右栏预
   assert.match(home, /@toggle-history="toggleWorkspaceHistory"/, '对话头部的会话按钮没有接到左栏页签');
 });
 
-test('工作台只在 AI 首页的桌面满窗形态出现，窄窗口自动让位', () => {
-  assert.match(home, /route\.path === '\/page'/, '工作台没有限定 AI 首页路由');
-  assert.match(home, /!route\.query\.file/, '工作台没有排除原始资料阅读（/page?file=）');
-  assert.match(home, /app\.chatDrawerMode === 'full'/, '工作台没有限定满窗形态');
-  assert.match(home, /sizeClass\.value === 'expanded'/, '工作台没有限定 expanded 档');
+test('满窗 Agent 一律是工作台（不限入口路由），窄窗口自动让位', () => {
+  // 2026-11-30 用户口径：从侧边栏 AI 打开最大化，和从 AI 首页打开是同一个页面——
+  // 文章 / 设置等页面把停靠卡片点「全屏」也进三栏工作台，不再只认 AI 首页路由
+  const workspaceBlock = home.match(/const agentWorkspace = computed\(\(\) =>[\s\S]*?\n\);/)?.[0] || '';
+  assert.ok(workspaceBlock, 'Home 里找不到 agentWorkspace 定义');
+  assert.doesNotMatch(workspaceBlock, /route\./, '工作台仍被当前路由限定（全屏入口会得到另一套页面）');
+  assert.match(workspaceBlock, /app\.chatDrawerMode === 'full'/, '工作台没有限定满窗形态');
+  assert.match(workspaceBlock, /sizeClass\.value === 'expanded'/, '工作台没有限定 expanded 档');
+  assert.match(workspaceBlock, /!app\.sidebarFull/, '知识库满窗时工作台应让位');
   assert.match(home, /MIN_CHAT_WITH_PREVIEW/, '工作台没有给对话保留最小可读宽度');
   assert.match(home, /workspaceSqueezesSidebar/, '工作台没有侧栏让位判断');
   assert.match(home, /previewSuppressed/, '工作台没有窄窗口收起预览的退化路径');
   assert.match(home, /previewCollapsed/, '工作台没有「用户主动收起预览」的状态');
   assert.match(home, /@toggle-preview="toggleWorkspacePreview"/, '对话头部的预览开关没有接到 Layout');
+  // 工作台自动展开的侧栏在退出时恢复原状（设置页等入口不会留下一条多出来的知识库栏）
+  assert.match(home, /workspaceAutoOpenedSidebar\.value && !app\.sidebarFull\) app\.sidebarOpen = false/, '退出工作台没有收回自动展开的侧栏');
 });
 
 test('ChatDrawer 在工作台里不重复显示会话列表，头部按钮切左栏', () => {
