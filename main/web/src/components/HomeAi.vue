@@ -154,6 +154,7 @@ import { errorMessage } from '../lib/agentConsoleApi';
 import { notify } from '../lib/notify';
 import { sinceShort } from '../lib/homeBoardData';
 import type { HomeAiPrompt } from '../lib/homeAiPrompts';
+import type { AgentOpenDetail } from '../lib/agentOpen';
 
 interface AiTool {
   icon: string;
@@ -177,8 +178,9 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'go', path: string): void;
   (e: 'note'): void;
-  /** 打开内置 Agent：宿主与左下角 ✨ 走同一个入口（桌面满窗 / 手机独立页） */
-  (e: 'open-agent'): void;
+  /** 打开内置 Agent：宿主与左下角 ✨ 走同一个入口（桌面满窗 / 手机独立页）。
+   *  首页提问带 tab=history：进工作台后左栏直接停在「历史对话」，看到刚开的这条会话。 */
+  (e: 'open-agent', detail?: AgentOpenDetail): void;
 }>();
 
 const chat = useChatStore();
@@ -362,6 +364,7 @@ function onKey(event: KeyboardEvent) {
  * 发送后打开内置 Agent（与左下角 ✨ 同一个入口、同一份 ChatDrawer）：
  * 首页只负责把问题递出去，转录、附件、工具轨迹、来源与模型选择都留在对话里。
  * 桌面 expanded 档会以三栏工作台展开：左栏知识库/历史对话、中栏对话、右栏修改预览。
+ * 提问后左栏直接停在「历史对话」：每次首页提问都开新会话，刚开的那条就在第一行。
  */
 async function send(text?: string) {
   if (busy.value) return;
@@ -387,7 +390,9 @@ async function send(text?: string) {
       await nextTick();
       autoGrow();
     }
-    emit('open-agent');
+    // 首页每次提问都是一条新会话：工作台打开后左栏直接停在历史对话，
+    // 刚开的会话就在第一行，接着问 / 切回旧会话都不用再点一次
+    emit('open-agent', { tab: 'history' });
   } catch (err: any) {
     error.value = err?.message || '发送失败，请稍后重试。';
   } finally {

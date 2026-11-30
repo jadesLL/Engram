@@ -31,7 +31,7 @@ test('AI 首页发消息后打开内置 Agent，不再自己拼对话壳', () =>
   const sendBody = homeAi.match(/async function send\([\s\S]*?\n\}/)?.[0] || '';
   assert.ok(sendBody, 'HomeAi 的 send 函数不在了：护栏要跟着实现更新');
   assert.match(sendBody, /chat\.send\(/, 'send 没有把问题交给 chat store');
-  assert.match(sendBody, /emit\('open-agent'\)/, 'send 没有打开内置 Agent');
+  assert.match(sendBody, /emit\('open-agent', \{ tab: 'history' \}\)/, 'send 没有打开内置 Agent 并停在历史对话');
   assert.ok(!sendBody.includes('app.toggleChat'), 'send 仍在直接操作抽屉（应走共享入口）');
   assert.doesNotMatch(homeAi, /<ChatDrawer\b/, 'HomeAi 又挂了一份 ChatDrawer：对话界面会有第二套');
   assert.doesNotMatch(homeAi, /ai-inline|inline-open|inline-close/, 'HomeAi 还留着主列对话壳的接线');
@@ -39,7 +39,7 @@ test('AI 首页发消息后打开内置 Agent，不再自己拼对话壳', () =>
 
 test('看板只转发 open-agent，不维护主列对话状态', () => {
   assert.match(board, /@open-agent="openAgent"/, 'HomeAi 的 open-agent 没有接到看板');
-  assert.match(board, /\(e: 'open-agent'\): void/, '看板没有声明 open-agent 事件');
+  assert.match(board, /\(e: 'open-agent', detail\?: AgentOpenDetail\): void/, '看板没有声明（并透传）open-agent 事件');
   assert.doesNotMatch(board, /aiInline|ai-inline|ai-home-inline/, '看板还留着主列对话状态/样式');
   assert.doesNotMatch(board, /registerBackHandler/, '主列对话的返回键接管没有撤掉');
 });

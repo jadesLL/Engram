@@ -282,6 +282,7 @@ import {
   type ModuleKind,
 } from '../lib/homeBoard.ts';
 import { homeAiPrompts } from '../lib/homeAiPrompts.ts';
+import type { AgentOpenDetail } from '../lib/agentOpen';
 import { homeDateLine, homeGreeting, pageBadge, sinceShort, dueLabel, taskMeta, isOverdueCard } from '../lib/homeBoardData.ts';
 import {
   GRID_COLS,
@@ -334,8 +335,9 @@ const emit = defineEmits<{
   (e: 'go', path: string): void;
   (e: 'chat'): void;
   (e: 'note'): void;
-  /** AI 首页提问后打开内置 Agent：由宿主按窗口档走与左下角 ✨ 相同的入口 */
-  (e: 'open-agent'): void;
+  /** AI 首页提问后打开内置 Agent：由宿主按窗口档走与左下角 ✨ 相同的入口；
+   *  提问会带 tab=history，让工作台左栏直接停在历史对话 */
+  (e: 'open-agent', detail?: AgentOpenDetail): void;
 }>();
 
 const store = useHomeBoardStore();
@@ -485,9 +487,10 @@ const { capabilities } = useRuntimeCapabilities();
 
 /* ===== AI 首页 → 内置 Agent（2026-11-30） =====
  * 首页提问后不再在看板里另起一套对话壳：直接交给宿主打开内置 Agent
- * （与左下角 ✨ 同一入口、同一份 ChatDrawer）。右栏的「今天」已换成修改实时预览。 */
-function openAgent() {
-  emit('open-agent');
+ * （与左下角 ✨ 同一入口、同一份 ChatDrawer）。右栏的「今天」已换成修改实时预览。
+ * 提问请求左栏停「历史对话」，经宿主（EditorView → app store → Home）交给工作台。 */
+function openAgent(detail?: AgentOpenDetail) {
+  emit('open-agent', detail);
 }
 function activateSummary(row: HomeCardRow) { if (row.action === 'chat') onChat(); else if (row.action === 'capture') quickNote(); else if (row.action === 'jobs') openJobsDrawer(); else if (row.path) go(row.path); }
 

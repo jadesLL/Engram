@@ -655,6 +655,7 @@ if (isTouchPointer() && sidebarWidth.value < DEFAULT_SIDEBAR) {
 
 /* ===== AI 首页 Agent 工作台（2026-11-30） =====
  * 从首页打开内置 Agent 时，expanded 档按三栏排：左栏「知识库 / 历史对话」、中栏对话、右栏修改预览。
+ * 首页提问（每次都开新会话）进工作台时左栏直接停在历史对话，其它入口默认知识库。
  * 历史对话复用 ChatSessionPanel（与抽屉里的会话列表同一份组件，不另写一套）；
  * 预览给对话留出的最小宽度是 MIN_CHAT_WITH_PREVIEW：三栏放不下先让侧栏临时让位，
  * 再不够（窄桌面窗口）就在用户主动打开侧栏时暂时收起预览，对话始终是可读的。
@@ -662,6 +663,12 @@ if (isTouchPointer() && sidebarWidth.value < DEFAULT_SIDEBAR) {
 const AGENT_PREVIEW_W = 380;
 const MIN_CHAT_WITH_PREVIEW = 420;
 const sidebarTab = ref<'kb' | 'history'>('kb');
+/**
+ * 工作台打开时左栏落在哪个页签（2026-11-30 用户口径）：
+ * 首页提问 = history（刚开的新会话就在历史第一行），其它入口默认知识库。
+ * 一次性：进工作台时读走并复位，从 rail ✨ 再打开不会被上一次提问带偏。
+ */
+const workspaceEntryTab = ref<'kb' | 'history'>('kb');
 /** 工作台里为了给左栏腾地方暂时收起右栏预览（用户关掉侧栏或窗口变宽后自动恢复） */
 const previewSuppressed = ref(false);
 /** 用户主动收起预览（右侧预览栏的折叠按钮 / 对话头部按钮）：记住偏好，下次打开工作台仍按它 */
@@ -706,6 +713,27 @@ function selectSidebarTab(key: string) {
   sidebarTab.value = key === 'history' ? 'history' : 'kb';
 }
 
+/**
+ * 首页提问（EditorView → app.requestAgentHistoryTab）要求进工作台直接停在历史对话。
+ * 用 sync 监听：请求先于抽屉打开到达，进工作台的 post 监听随后读走 workspaceEntryTab。
+ * 只有 expanded 档首页才有工作台左栏；手机/窄档（进 /agent 独立页）的请求直接作废，
+ * 否则之后从 rail ✨ 正常打开 Agent 会被上一次提问带偏。
+ */
+watch(
+  () => app.agentHistoryRequests,
+  () => {
+    if (route.path !== '/page' || sizeClass.value !== 'expanded') return;
+    if (agentWorkspace.value) {
+      // 工作台已经开着（首页提问后立刻再发一次）：直接切过去，不走「进入」那段
+      sidebarTab.value = 'history';
+      workspaceEntryTab.value = 'kb';
+      return;
+    }
+    workspaceEntryTab.value = 'history';
+  },
+  { flush: 'sync' }
+);
+
 function newWorkspaceSession() {
   void chat.createSession();
 }
@@ -731,11 +759,11 @@ function collapseWorkspacePreview() {
 }
 
 /**
- * 对话头部「会话列表」按钮：工作台里把左栏切到历史对话。
+ * 点对话头部的会话按钮时把左栏放回来并停在历史对话。
  * 侧栏可能为了让位收起了：先放回来；如果三栏放不下，宁可暂时收起右侧预览，
  * 也不把对话挤成一条缝（用户关掉侧栏后预览自动回来）。
  */
-function toggleWorkspaceHistory() {
+function openWorkspaceHistory() {
   if (!app.sidebarOpen) {
     if (workspacePreviewOn.value && workspaceRoomWithPreview.value < MIN_CHAT_WITH_PREVIEW) {
       previewSuppressed.value = true;
@@ -743,18 +771,26 @@ function toggleWorkspaceHistory() {
     workspaceAutoOpenedSidebar.value = false;
     sidebarYieldedToWorkspace.value = false;
     app.sidebarOpen = true;
-    sidebarTab.value = 'history';
+  }
+  sidebarTab.value = 'history';
+}
+
+/** 对话头部「会话列表」按钮：工作台里切左栏的「历史对话」页签 */
+function toggleWorkspaceHistory() {
+  if (!app.sidebarOpen) {
+    openWorkspaceHistory();
     return;
   }
   sidebarTab.value = sidebarTab.value === 'history' ? 'kb' : 'history';
 }
 
-/** 进入 / 退出工作台：默认展开知识库页签；退出时把自动展开的侧栏收回去 */
+/** 进入 / 退出工作台：默认展开知识库页签（首页提问进来则落在历史对话）；退出时把自动展开的侧栏收回去 */
 watch(
   agentWorkspace,
   (on) => {
     if (!on) {
       sidebarTab.value = 'kb';
+      workspaceEntryTab.value = 'kb';
       previewSuppressed.value = false;
       workspaceAutoOpenedSidebar.value = false;
       sidebarYieldedToWorkspace.value = false;
@@ -762,10 +798,18 @@ watch(
     }
     // 抽屉里的会话面板在工作台由左栏承载，别同时弹一份
     chat.toggleSessionPanel(false);
-    sidebarTab.value = 'kb';
-    if (!app.sidebarOpen && workspaceSidebarRoom.value >= MIN_CHAT_WITH_PREVIEW) {
-      workspaceAutoOpenedSidebar.value = true;
-      app.sidebarOpen = true;
+    const entryTab = workspaceEntryTab.value;
+    workspaceEntryTab.value = 'kb';
+    sidebarTab.value = entryTab;
+    if (!app.sidebarOpen) {
+      // 首页提问进来：左栏必须放回来，不然看不到刚开的会话；三栏放不下就先收起右侧预览
+      if (entryTab === 'history' && workspacePreviewOn.value && workspaceRoomWithPreview.value < MIN_CHAT_WITH_PREVIEW) {
+        previewSuppressed.value = true;
+      }
+      if (entryTab === 'history' || workspaceSidebarRoom.value >= MIN_CHAT_WITH_PREVIEW) {
+        workspaceAutoOpenedSidebar.value = true;
+        app.sidebarOpen = true;
+      }
     }
   },
   { flush: 'post' }
