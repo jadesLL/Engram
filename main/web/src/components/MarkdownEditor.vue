@@ -996,7 +996,7 @@ function emitStableEditorValue(raw: string) {
 function finishComposition() {
   if (!composing) return;
   composing = false;
-  emitStableEditorValue(vditor?.getValue() || '');
+  emitStableEditorValue(readEditorMarkdown());
   nextTick(() => {
     if (!ready || composing || !vditor) return;
     applyModelValue(props.modelValue, false);
@@ -2372,12 +2372,12 @@ function emitEditorValue() {
   // 程序化 setValue 期间禁了 emit；这里先恢复用户编辑态，再走 main 的稳定值通道
   // （IME 保护、双链比较键、AI 管理注释都在那个函数里，不另起一套）
   beginUserEditing();
-  emitStableEditorValue(vditor.getValue());
+  emitStableEditorValue(readEditorMarkdown());
 }
 
 function applySourceTableAction(action: TableEditAction, target: SourceTableTarget) {
   if (!vditor) return;
-  const markdown = vditor.getValue();
+  const markdown = readEditorMarkdown();
   const block = findTableBlocks(markdown)[target.blockIndex];
   if (!block) return;
   const table = block.table;
@@ -2452,7 +2452,7 @@ function removeTableAction(target: TableTarget) {
     emitAfterIrMutation();
     return;
   }
-  const markdown = vditor.getValue();
+  const markdown = readEditorMarkdown();
   const block = findTableBlocks(markdown)[target.blockIndex];
   if (!block) return;
   const nextMarkdown = replaceTableBlock(markdown, block, null);
@@ -4249,6 +4249,8 @@ function openInlineInsert(range: Range) {
   inlineInsertOpen.value = true;
   void nextTick(() => {
     if (!inlineInsertOpen.value) return;
+    // 先让正文在插入点让出一段空位并显示「待写入」效果，用户边想边看得到落点
+    startInlineGhost(inlineInsertRange!, { pending: true });
     positionInlineInsert();
     inlineInsertInput.value?.focus({ preventScroll: true });
     bindInlineInsertDismiss();
@@ -4276,8 +4278,13 @@ function restoreInlineSession(
   inlineInsertElapsed.value = 0;
   inlineInsertMobile.value = mobileViewport.matches;
   inlineInsertOpen.value = true;
+  // 还没写出过内容（只有草稿/被中断）：恢复时也把「待写入」的落点让出来
+  const pendingGap = !inlineInsertMessages.value.some((turn) => turn.role === 'assistant');
   void nextTick(() => {
     if (!inlineInsertOpen.value) return;
+    if (pendingGap && !inlineInsertGhost && inlineInsertRange && rangeIsConnected(inlineInsertRange)) {
+      startInlineGhost(inlineInsertRange, { pending: true });
+    }
     positionInlineInsert();
     bindInlineInsertDismiss();
     scrollInlineThreadToEnd();
@@ -4487,12 +4494,14 @@ function useInlinePreset(instruction: string) {
   void nextTick(() => inlineInsertInput.value?.focus({ preventScroll: true }));
 }
 
-/** 流式占位块：插在插入点，末尾是橙色待写入条；正文随 delta 逐字长出来 */
-function startInlineGhost(range: Range): boolean {
+/** 流式占位块：插在插入点，末尾是橙色待写入条；正文随 delta 逐字长出来。
+ *  pending = 还没开始生成：整块撑开一段宽度并显示待写入底色（让正文先让出位置）。 */
+function startInlineGhost(range: Range, options: { pending?: boolean } = {}): boolean {
   if (!vditor || !rangeIsConnected(range)) return false;
   removeInlineGhost();
   const ghost = document.createElement('span');
   ghost.className = 'ai-write-ghost';
+  if (options.pending) ghost.classList.add('is-pending');
   ghost.setAttribute('contenteditable', 'false');
   ghost.setAttribute('data-ai-write', '1');
   const text = document.createElement('span');
@@ -4516,6 +4525,11 @@ function startInlineGhost(range: Range): boolean {
   return true;
 }
 
+/** 第一段正文到达：占位块收掉「待写入」外观，按文字宽度继续长 */
+function markInlineGhostStreaming() {
+  inlineInsertGhost?.classList.remove('is-pending');
+}
+
 /** 打字节奏：正常 2 字/帧，积压越多追得越快（网络大块回包也不至于愣一下全吐出来） */
 function pumpInlineGhost() {
   inlineInsertGhostFrame = 0;
@@ -4537,6 +4551,7 @@ function pumpInlineGhost() {
 }
 
 function pushInlineGhost(delta: string) {
+  if (delta) markInlineGhostStreaming();
   inlineInsertGhostFull += delta;
   if (!inlineInsertGhost || inlineInsertGhostFrame) return;
   inlineInsertGhostFrame = requestAnimationFrame(pumpInlineGhost);
@@ -4544,6 +4559,7 @@ function pushInlineGhost(delta: string) {
 
 /** 服务端清理规则让已显示内容整体变化（去掉「以下是…」包装等）：直接替换，避免闪烁 */
 function resetInlineGhost(text: string) {
+  if (text) markInlineGhostStreaming();
   inlineInsertGhostFull = text;
   inlineInsertGhostShown = text.length;
   if (inlineInsertGhostText) inlineInsertGhostText.textContent = text;
@@ -4712,11 +4728,13 @@ async function submitInlineInsert() {
   scheduleInlineSessionPersist();
   try {
     const context = contextAroundRange(range);
-    // 占位条先长出来：即使模型还在思考，用户也能看到「要写在这里」
-    if (!startInlineGhost(range)) {
-      inlineInsertError.value = '找不到原来的写入位置（页面可能已被改动），请重新选择位置再试';
-      inlineInsertMessages.value.pop();
-      return;
+    // 打开面板时已经让出了空位：沿用那块占位；没有（例如恢复会话）就现补一块
+    if (!inlineInsertGhost || !inlineInsertGhost.isConnected) {
+      if (!startInlineGhost(range, { pending: true })) {
+        inlineInsertError.value = '找不到原来的写入位置（页面可能已被改动），请重新选择位置再试';
+        inlineInsertMessages.value.pop();
+        return;
+      }
     }
     void nextTick(positionInlineInsert);
     const result = await streamEditorAi(
@@ -4760,6 +4778,8 @@ async function submitInlineInsert() {
       inlineInsertMessages.value.pop();
       if (!inlineInsertInstruction.value.trim()) inlineInsertInstruction.value = instruction;
     }
+    // 落点还在：把「待写入」的空位补回来，用户一眼能看到重试会写在哪里
+    if (rangeIsConnected(range)) startInlineGhost(range, { pending: true });
     scheduleInlineSessionPersist();
     void nextTick(() => inlineInsertInput.value?.focus({ preventScroll: true }));
   } finally {
@@ -4803,6 +4823,10 @@ function clearInlineConversation() {
   releaseInlineInsertSpace();
   void nextTick(() => {
     if (!inlineInsertOpen.value) return;
+    // 回到「刚打开」的状态：落点重新让出空位
+    if (!inlineInsertGhost && inlineInsertRange && rangeIsConnected(inlineInsertRange)) {
+      startInlineGhost(inlineInsertRange, { pending: true });
+    }
     positionInlineInsert();
     inlineInsertInput.value?.focus({ preventScroll: true });
   });
@@ -4836,6 +4860,10 @@ function cancelInlineInsert() {
   inlineInsertElapsed.value = 0;
   scheduleInlineSessionPersist();
   void nextTick(() => {
+    // 停止生成后落点不变：把「待写入」的空位补回来，方便接着重试
+    if (!inlineInsertGhost && inlineInsertRange && rangeIsConnected(inlineInsertRange)) {
+      startInlineGhost(inlineInsertRange, { pending: true });
+    }
     inlineInsertInput.value?.focus({ preventScroll: true });
     positionInlineInsert();
   });
@@ -5301,7 +5329,7 @@ function applyModelValue(v: string, pageChanged = false) {
     applyEditorMarkdown(editorValue, true);
     return;
   }
-  const live = vditor.getValue();
+  const live = readEditorMarkdown();
   // 快速路径 1：父级值与编辑器活值逐字节相同（最常见的 emit 回显），不做全文规范化比较。
   if (editorValue === live) {
     if (!composing) {
@@ -5550,7 +5578,9 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
 
 /* ---------- 流式写入占位块：插入点先长出一条橙色待写入条，文字随 delta 逐字出现 ----------
  * 这些节点只在生成期间存在（contenteditable=false），完成时整体撤掉再 insertValue。
- * 阅读/源码模式不渲染占位块。 */
+ * 阅读/源码模式不渲染占位块。
+ * 「待写入」态（is-pending）：整块撑开一段宽度、底色呼吸+流光，让正文先让出位置；
+ * 第一段正文到达后去掉 is-pending，按文字宽度继续长。 */
 .vditor-host :deep(.ai-write-ghost) {
   color: var(--text-secondary);
   letter-spacing: inherit;
@@ -5568,9 +5598,33 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   background: var(--accent);
   animation: ai-write-bar 1.05s steps(2, start) infinite;
 }
+.vditor-host :deep(.ai-write-ghost.is-pending) {
+  display: inline-block;
+  min-width: 104px;
+  padding: 0 6px;
+  border: 1px dashed var(--accent);
+  border-radius: 6px;
+  background-image: linear-gradient(
+    100deg,
+    var(--accent-soft) 0%,
+    var(--card-bg) 42%,
+    var(--accent-soft) 84%
+  );
+  background-size: 240% 100%;
+  animation: ai-write-pending 1.6s linear infinite;
+}
+.vditor-host :deep(.ai-write-ghost.is-pending .ai-write-bar) {
+  margin-left: 8px;
+  animation: none;
+  opacity: .85;
+}
 @keyframes ai-write-bar {
   0%, 100% { opacity: 1; }
   50% { opacity: .2; }
+}
+@keyframes ai-write-pending {
+  from { background-position: 120% 0; }
+  to { background-position: -120% 0; }
 }
 
 /* ---------- 手机档：选中文字浮动格式条 ----------

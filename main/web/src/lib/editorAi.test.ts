@@ -137,3 +137,22 @@ test('输入过的就地 AI 会话钉在原地：点外不关、删除/关闭按
   assert.match(session, /export function normalizeInlineSession/, '缺少会话数据校验');
   assert.match(editorSource, /@input="scheduleInlineSessionPersist"/, '输入草稿不会触发保存');
 });
+
+test('打开就地 AI 时插入点先让出空位：待写入占位效果', () => {
+  // 打开面板就插占位块（pending），把后面的文字顶开
+  assert.match(editorSource, /startInlineGhost\(inlineInsertRange!, \{ pending: true \}\)/, '打开面板没有让出空位');
+  assert.match(editorSource, /classList\.add\('is-pending'\)/, '缺少待写入态');
+  assert.match(editorSource, /\.ai-write-ghost\.is-pending\)/, '待写入态没有样式');
+  assert.match(editorSource, /min-width: 104px/, '占位块没有撑开宽度');
+  assert.match(editorSource, /@keyframes ai-write-pending/, '待写入态没有呼吸/流光动效');
+  // 第一段正文到达：从「待写入」切换成流式字条
+  assert.match(editorSource, /function markInlineGhostStreaming/, '缺少待写入态切换');
+  assert.match(editorSource, /if \(delta\) markInlineGhostStreaming\(\)/, 'delta 没有切换成流式字条');
+  // 删除 / 失败重试 / 恢复草稿也要把空位补回来
+  assert.match(editorSource, /const pendingGap = !inlineInsertMessages\.value\.some\(\(turn\) => turn\.role === 'assistant'\)/, '恢复会话没有判断是否已写过');
+  assert.match(editorSource, /if \(rangeIsConnected\(range\)\) startInlineGhost\(range, \{ pending: true \}\)/, '失败重试没有补回空位');
+  assert.match(editorSource, /inlineInsertRange && rangeIsConnected\(inlineInsertRange\)[\s\S]{0,80}startInlineGhost\(inlineInsertRange, \{ pending: true \}\)/, '停止/删除后没有补回空位');
+  // 占位块不能进保存内容：所有读正文路径都要避开
+  assert.match(editorSource, /emitStableEditorValue\(readEditorMarkdown\(\)\)/, '组字结束没有避开占位块');
+  assert.match(editorSource, /const live = readEditorMarkdown\(\)/, '模型同步没有避开占位块');
+});
