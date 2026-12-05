@@ -16,7 +16,7 @@ after(async () => {
   fs.rmSync(DATA_TEMP, { recursive: true, force: true });
 });
 
-const { AGENT_CONSOLE_PREFIX, normalizeOrigin, parseConsoleUrl, upstreamPath } = await import('./agentConsole.js');
+const { AGENT_CONSOLE_PREFIX, consoleFailureDetail, normalizeOrigin, parseConsoleUrl, upstreamPath } = await import('./agentConsole.js');
 
 test('parseConsoleUrl：从 dsh 的启动行里取地址与 token', () => {
   const line = 'dsh web: http://127.0.0.1:3099/?token=abcDEF_123-xyz\n';
@@ -58,4 +58,21 @@ test('upstreamPath：剥掉 /agent-console 前缀并保留查询串', () => {
   assert.equal(upstreamPath('/agent-console/api/settings/describe?x=1'), '/api/settings/describe?x=1');
   assert.equal(upstreamPath('/agent-console/api/remote.mux'), '/api/remote.mux');
   assert.equal(AGENT_CONSOLE_PREFIX, '/agent-console');
+});
+
+// 2026-12-06：界面只显示栈尾（`profile-boot…:272:26` + Node 版本），真正的
+// `failed to parse overlay …` 在被截掉的头部里，排查只能靠复现。详情必须取头部。
+test('consoleFailureDetail：保留头部（真正报错），超长时截断并指向服务端日志', () => {
+  assert.equal(consoleFailureDetail(''), '');
+  assert.equal(consoleFailureDetail('  \n\t '), '');
+
+  const short = 'Error: dsh: failed to parse overlay …cordis.patch.yml\n    at parsePatchList (…)';
+  assert.equal(consoleFailureDetail(short), short);
+
+  const long = `Error: 头部原因\n${'x'.repeat(5000)}\nNode.js v22.23.2`;
+  const detail = consoleFailureDetail(long, 100);
+  assert.ok(detail.startsWith('Error: 头部原因'), '头部原因必须保留');
+  assert.ok(detail.length < 200, '超长时截断');
+  assert.ok(detail.includes('服务端日志'), '截断后指向完整输出');
+  assert.ok(!detail.includes('Node.js v22.23.2'), '栈尾不再出现在给用户看的详情里');
 });
