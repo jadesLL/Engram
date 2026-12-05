@@ -8,6 +8,7 @@ import { CONSOLE_PROFILE } from './agentSettings.js';
 import { ensureAgentNodeRuntime } from './agentNode.js';
 import { cleanupLegacyMcpPatches } from './agentPatch.js';
 import { ensureLocalAgentCli } from '../lib/cliShim.js';
+import { repairProfilePatchPlaceholder } from '../lib/agentModelConfig.js';
 import { withManagedPythonEnv } from '../lib/pythonRuntime.js';
 
 /**
@@ -137,6 +138,23 @@ export function normalizeOrigin(protocol: string, host: string): string | null {
   return `${proto}://${authority}`;
 }
 
+/** 启动失败时给用户看的 dsh 输出上限（超出部分指向服务端日志） */
+const FAILURE_DETAIL_LIMIT = 2000;
+
+/**
+ * 启动失败时给用户看的 dsh 输出；纯函数，便于单测。
+ *
+ * 必须取**头部**：Node 的 `Error: …` 与最内层栈帧都在最前面，只留末尾几百字符会把真正原因
+ * 截掉（2026-12-06 排查「控制台启动失败」时，界面只显示栈尾的 `profile-boot…:272:26`，
+ * 真正的 `failed to parse overlay …` 在被截掉的部分里）。
+ */
+export function consoleFailureDetail(log: string, limit = FAILURE_DETAIL_LIMIT): string {
+  const text = (log || '').trim();
+  if (!text) return '';
+  if (text.length <= limit) return text;
+  return `${text.slice(0, limit).trimEnd()}\n…（完整输出见服务端日志）`;
+}
+
 /** 找一个空闲的回环端口给控制台用 */
 function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -197,6 +215,8 @@ function startConsole(origin: string): Promise<ConsoleStatus> {
     }
     const port = await findFreePort();
     const home = bundledDshHome();
+    // 历史遗留的坏 patch（模板 `[]` 占位行后面跟着条目）会让 dsh 直接退出，起进程前先自愈一次
+    repairProfilePatchPlaceholder(home);
     fs.mkdirSync(agentWorkspaceDir(), { recursive: true });
     const originHost = new URL(origin).host;
     // 升级清理 + 知识库 = PATH 里的 engram 命令：与控制台共用同一个 DSH_HOME，skill/令牌都现成。
@@ -241,13 +261,21 @@ function startConsole(origin: string): Promise<ConsoleStatus> {
     ) as ChildProcessWithoutNullStreams;
 
     let logTail = '';
+    /** 完整输出（带上限）：失败时真正的原因在最前面，不能只留尾部 */
+    let logAll = '';
+    const LOG_ALL_LIMIT = 20_000;
+    const appendLog = (chunk: Buffer): void => {
+      const text = chunk.toString('utf8');
+      if (logAll.length < LOG_ALL_LIMIT) logAll += text.slice(0, LOG_ALL_LIMIT - logAll.length);
+      logTail = (logTail + text).slice(-4000);
+    };
     let resolved: { url: string; token: string } | null = null;
     const ready = new Promise<{ url: string; token: string }>((resolve, reject) => {
       const timer = setTimeout(() => {
         reject(new Error('控制台启动超时（dsh web 未在限定时间内打印地址）'));
       }, START_TIMEOUT_MS);
       const onData = (chunk: Buffer) => {
-        logTail = (logTail + chunk.toString('utf8')).slice(-4000);
+        appendLog(chunk);
         const parsed = parseConsoleUrl(logTail);
         if (parsed) {
           resolved = parsed;
@@ -256,9 +284,7 @@ function startConsole(origin: string): Promise<ConsoleStatus> {
         }
       };
       proc.stdout.on('data', onData);
-      proc.stderr.on('data', (chunk: Buffer) => {
-        logTail = (logTail + chunk.toString('utf8')).slice(-4000);
-      });
+      proc.stderr.on('data', appendLog);
       proc.once('error', (error) => {
         clearTimeout(timer);
         reject(error);
@@ -282,7 +308,10 @@ function startConsole(origin: string): Promise<ConsoleStatus> {
       touch();
       return statusOf();
     } catch (error) {
-      lastError = `${(error as Error).message}${logTail ? `：${logTail.slice(-400)}` : ''}`;
+      // 报给用户的是**头部**（Node 的 `Error: …` 与最内层栈），完整输出进服务端日志
+      const detail = consoleFailureDetail(logAll);
+      lastError = `${(error as Error).message}${detail ? `：${detail}` : ''}`;
+      if (logAll.trim()) console.error(`[agent] 内置 Agent 控制台启动失败，dsh 输出：\n${logAll}`);
       try {
         proc.kill();
       } catch {

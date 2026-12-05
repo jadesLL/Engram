@@ -13,6 +13,7 @@ import {
   normalizeAgentModelConfig,
   parseAgentModelConfig,
   readAgentModelConfig,
+  repairProfilePatchPlaceholder,
   stableStringify,
   withoutDefaultModel,
   writeAgentModelConfig,
@@ -441,4 +442,73 @@ test('坏输入：非对象 / 坏 JSON / 空值都按「没有配置」处理，
   assert.equal(applyAgentModelConfigToPatch('', normalizeAgentModelConfig({}) as SyncedAgentModelConfig), '');
   assert.equal(applyAgentModelConfigToCredentials('refs:\n  A: b\n', {}), 'refs:\n  A: b\n');
   assert.equal(AGENT_MODEL_CONFIG_KEY, 'agent_model_config');
+});
+
+/** dsh 初始化 profile 时写下的 patch 模板：注释 + 顶格空数组占位行 */
+const TEMPLATE_PATCH = [
+  '# Your patch layer for this dsh profile, applied after every bundle layer:',
+  '# a top-level YAML array of loader patch entries (id-targeted config',
+  '# overrides, disables, and insert lists; `!!js` expressions allowed).',
+  '[]',
+].join('\n') + '\n';
+
+const EMPTY_ARRAY_LINE = /^\[[ \t]*\][ \t]*(#.*)?$/;
+
+// 2026-12-06 事故：全新机器上 patch 还是模板（末尾 `[]`），同步把条目追加到文件末尾，
+// 于是 `[]` 后面跟了块序列条目 → YAML 非法 → dsh 解析 overlay 直接退出，控制台与聊天都起不来。
+test('applyAgentModelConfigToPatch：全新模板（末尾 `[]`）写入后不残留占位行，首个内容行是条目', () => {
+  const next = applyAgentModelConfigToPatch(TEMPLATE_PATCH, remoteConfig());
+  assert.ok(next.includes('- id: llm-pi-ai'));
+  assert.ok(next.includes('- id: llm-deepseek'));
+  assert.ok(!next.split('\n').some((line) => EMPTY_ARRAY_LINE.test(line)), '模板的 `[]` 占位行必须去掉');
+  const firstContent = next.split('\n').find((line) => line.trim() && !line.trim().startsWith('#'));
+  assert.ok(firstContent?.startsWith('- id:'), `首个内容行必须是条目（否则 YAML 非法），实际：${firstContent}`);
+
+  // 写回文本能再次解析出同样的内容
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-agent-model-template-'));
+  try {
+    fs.mkdirSync(path.dirname(patchPath(tempHome)), { recursive: true });
+    fs.writeFileSync(patchPath(tempHome), next, 'utf8');
+    const reparsed = readAgentModelConfig(tempHome);
+    assert.deepEqual(Object.keys(reparsed.providers).sort(), ['commandcode', 'dashscope']);
+    assert.equal(reparsed.official.maxTokens, 16384);
+  } finally {
+    fs.rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('repairProfilePatchPlaceholder：坏文件（`[]` + 条目）自愈；纯模板 / 已正常 / 无文件都不动', () => {
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-agent-model-repair-'));
+  try {
+    fs.mkdirSync(path.dirname(patchPath(target)), { recursive: true });
+
+    // 1) 纯模板：占位行但没有条目 → 不动（dsh 自己会重建）
+    fs.writeFileSync(patchPath(target), TEMPLATE_PATCH, 'utf8');
+    assert.equal(repairProfilePatchPlaceholder(target), false);
+    assert.equal(fs.readFileSync(patchPath(target), 'utf8'), TEMPLATE_PATCH);
+
+    // 2) 坏文件：占位行 + 条目 → 删占位行、条目保留、修复前留备份
+    const broken = TEMPLATE_PATCH + '\n- id: llm-pi-ai\n  config:\n    providers:\n      dashscope:\n        displayName: 远端\n';
+    fs.writeFileSync(patchPath(target), broken, 'utf8');
+    assert.equal(repairProfilePatchPlaceholder(target), true);
+    const fixed = fs.readFileSync(patchPath(target), 'utf8');
+    assert.ok(!fixed.split('\n').some((line) => EMPTY_ARRAY_LINE.test(line)), '占位行必须删掉');
+    assert.ok(fixed.includes('- id: llm-pi-ai'), '条目必须保留');
+    assert.equal(fs.readFileSync(patchPath(target) + '.engram-bak', 'utf8'), broken, '修复前留备份');
+
+    // 3) 已经正常：不再改（幂等）
+    assert.equal(repairProfilePatchPlaceholder(target), false);
+    assert.equal(fs.readFileSync(patchPath(target), 'utf8'), fixed);
+
+    // 4) 没有 patch 文件：不抛、不创建
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-agent-model-repair-none-'));
+    try {
+      assert.equal(repairProfilePatchPlaceholder(empty), false);
+      assert.equal(fs.existsSync(patchPath(empty)), false);
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true });
+  }
 });

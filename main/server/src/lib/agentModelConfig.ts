@@ -582,11 +582,42 @@ export function agentModelConfigDigest(config: SyncedAgentModelConfig): string {
  * 写回 dsh 配置（文本级保守编辑）
  * ------------------------------------------------------------------ */
 
+/**
+ * dsh 初始化 profile 时写下的 patch 模板末尾是**顶格空数组占位行**（`[]`）。
+ *
+ * 本方在「条目不存在」时是把新条目追加到文件末尾，于是 `[]` 后面跟了块序列条目 → YAML 直接非法。
+ * 实测（2026-12-06，全新安装 + 同步到对端模型配置）：dsh 报
+ * `failed to parse overlay …cordis.patch.yml: YAMLException: end of the stream or a document
+ * separator is expected`，控制台与聊天进程 code 1 提前退出；同步幂等不会再重写它，坏文件会一直留着。
+ * 只认顶格占位行，缩进在块内的 `[]`（用户手写的嵌套值）不动。
+ */
+const EMPTY_ARRAY_PLACEHOLDER = /^\[[ \t]*\][ \t]*(#.*)?$/;
+
+/** 是否已有顶层条目（顶格 `- id:`） */
+function hasTopLevelEntry(lines: string[]): boolean {
+  return lines.some((line) => /^-\s+id:/.test(line));
+}
+
+/** 去掉顶格空数组占位行（无条件；调用方保证马上会有顶层条目） */
+function stripEmptyArrayPlaceholder(lines: string[]): string[] {
+  return lines.filter((line) => !EMPTY_ARRAY_PLACEHOLDER.test(line));
+}
+
+/**
+ * 修掉「占位行 + 已有顶层条目」的坏文件：两者同时成立才删占位行。
+ * 纯模板文件（只有注释与 `[]`）保持原样，交给 dsh 自己重建。
+ */
+function repairEmptyArrayPlaceholder(lines: string[]): string[] {
+  if (!hasTopLevelEntry(lines)) return lines;
+  return stripEmptyArrayPlaceholder(lines);
+}
+
 /** 确保某个顶层条目存在（不存在就追加到文件末尾）；返回新行数组 */
 function ensureEntryWithConfig(lines: string[], entryId: string): string[] {
   const block = findTopLevelEntry(lines, entryId);
   if (!block) {
-    const out = [...lines];
+    // 追加前先去掉模板的 `[]` 占位行：留着它，追加出来的条目会让整个文件变成非法 YAML
+    const out = stripEmptyArrayPlaceholder([...lines]);
     // 只去掉尾部空行；尾部注释是用户的文档内容，必须保留（注释跟着哪个条目走不该由我们判断）
     while (out.length && out[out.length - 1].trim() === '') out.pop();
     if (out.length) out.push('');
@@ -848,11 +879,15 @@ function editOfficialEntry(lines: string[], official: SyncedOfficialConfig): str
  *
  * 刻意不写 `agent-default-model`：默认模型属于各端本地选择，同步一直线上可能同时有桌面、
  * Docker、手机三种偏好，谁都不该替别人决定「下一轮用哪个模型」。
+ *
+ * 新建条目时会把 dsh 模板末尾的 `[]` 占位行一起去掉（见 EMPTY_ARRAY_PLACEHOLDER）；
+ * 已经坏掉的文件（占位行 + 条目并存）在这里顺带修好。
  */
 export function applyAgentModelConfigToPatch(text: string, config: SyncedAgentModelConfig): string {
   let lines = splitLines(text);
   if (Object.keys(config.providers).length) lines = editProvidersEntry(lines, config.providers);
   if (Object.keys(config.official).length) lines = editOfficialEntry(lines, config.official);
+  lines = repairEmptyArrayPlaceholder(lines);
   // 只去掉我们编辑过程中可能留下的尾部空行，保留用户原有的结尾注释
   while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
   if (!lines.length) return '';
@@ -952,4 +987,30 @@ export function writeAgentModelConfig(home: string, config: SyncedAgentModelConf
     }
   }
   return { patchChanged, credentialsChanged };
+}
+
+/**
+ * 修掉历史遗留的坏 patch（顶格 `[]` 占位行后面跟着顶层条目），让已经中招的机器自愈。
+ *
+ * 2026-12-06 之前的版本在「全新机器 + 同步到对端模型配置」时会把条目追加到模板的 `[]` 之后，
+ * 生成的文件 dsh 解析不了（控制台 / 聊天进程 code 1 提前退出）；同步幂等不会再重写它，
+ * 所以必须在起 dsh 之前主动修一次。文本级修复、留 `.engram-bak`，读不到 / 写不了都不抛
+ * （不能因此阻断控制台与聊天启动）。
+ *
+ * @returns 是否真的改了文件
+ */
+export function repairProfilePatchPlaceholder(home: string): boolean {
+  const file = profilePatchPath(home);
+  const before = readText(file);
+  if (!before) return false;
+  const lines = splitLines(before);
+  if (!lines.some((line) => EMPTY_ARRAY_PLACEHOLDER.test(line))) return false;
+  const repaired = repairEmptyArrayPlaceholder(lines);
+  if (repaired.length === lines.length) return false;
+  try {
+    writeWithBackup(file, repaired.join('\n'));
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -18,6 +18,7 @@ import { CONSOLE_PROFILE, agentSettingsStateFingerprint } from './agentSettings.
 import { resolveAgentModelRoute, type AgentModelRoute } from './agentModelRoute.js';
 import { cleanupLegacyMcpPatches, writeChatPatch } from './agentPatch.js';
 import { ensureLocalAgentCli } from '../lib/cliShim.js';
+import { repairProfilePatchPlaceholder } from '../lib/agentModelConfig.js';
 import { withManagedPythonEnv } from '../lib/pythonRuntime.js';
 import { INITIALIZE_TIMEOUT_MS, startWithRetry } from './handshake.js';
 import { mapNotification, type AgentEvent } from './mapping.js';
@@ -160,6 +161,8 @@ function acquireRuntime(key: string, model: AgentModelRoute | null = null): Runt
   }
   // 升级清理：MCP 端点已删除，旧版本写的 MCP 覆盖层与 home patch 条目必须清掉（幂等）
   cleanupLegacyMcpPatches(home);
+  // 历史遗留的坏 patch（模板 `[]` 占位行后面跟着条目）会让 dsh 直接退出，起进程前先自愈一次
+  repairProfilePatchPlaceholder(home);
   // 覆盖层只剩聊天专用 sdk 应用（知识库走 PATH 里的 engram 命令，不再有 MCP 条目）
   const chatPatch = writeChatPatch(home);
   // 本机 CLI 接入：写 <home>/.engram/bin/engram(.cmd) 包装脚本 + 装 engram skill，
