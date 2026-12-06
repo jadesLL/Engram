@@ -9,6 +9,7 @@ import {
   parseAgentModelConfig,
   readAgentModelConfig,
   stableStringify,
+  usableTombstones,
   withoutDefaultModel,
   writeAgentModelConfig,
   type SyncedAgentModelConfig,
@@ -84,6 +85,10 @@ function applyRemoteConfig(remote: SyncedAgentModelConfig, remoteUpdatedAt: numb
   // digest 永远对不上，每轮同步都回推一次（还会把对端的默认模型顶掉）。
   const local = withoutDefaultModel(readAgentModelConfig(home));
   const merged = withoutDefaultModel(mergeAgentModelConfig(local, remote));
+  // 合并结果里消失的本机提供商 / Key 就是要落盘删除的内容：
+  // Key 只在「已删除提供商专用且再无其它引用」时才会从 keys 里消失（见 mergeAgentModelConfig）
+  const removeProviders = Object.keys(local.providers).filter((id) => !merged.providers[id]);
+  const removeKeys = Object.keys(local.keys).filter((ref) => !merged.keys[ref]);
   const localDigest = agentModelConfigDigest(local);
   const mergedDigest = agentModelConfigDigest(merged);
   const remoteDigest = agentModelConfigDigest(remote);
@@ -91,7 +96,7 @@ function applyRemoteConfig(remote: SyncedAgentModelConfig, remoteUpdatedAt: numb
   let wrote = false;
   if (mergedDigest !== localDigest) {
     try {
-      const result = writeAgentModelConfig(home, merged);
+      const result = writeAgentModelConfig(home, merged, { removeProviders, removeKeys });
       wrote = result.patchChanged || result.credentialsChanged;
     } catch (error) {
       // 写失败不能打断同步轮：暂存 payload，下次镜像 / 启动 / 打开面板时重试
@@ -175,6 +180,15 @@ export function retryPendingAgentModelConfig(): Promise<void> {
 }
 
 /**
+ * 上一份载荷里的墓碑能否继续用：本机没有重新添加该提供商（否则删除已作废）、未过期。
+ * 这里**不做**「上一份有、本机没有 → 新增墓碑」的推断：dsh 目录被重置 / 换机时本机配置为空，
+ * 自动推断会把「什么都没读到」当成用户删光了配置并推给所有端。
+ */
+function carriedTombstones(previous: SyncedAgentModelConfig | null, local: SyncedAgentModelConfig): Record<string, number> {
+  return usableTombstones(previous?.removedProviders, local.providers);
+}
+
+/**
  * 镜像本机模型配置到偏好（本机 → 同步）。
  *
  * 只有 digest 变化时才写偏好 / stamp / 入队：每 5 分钟轮询与每次打开设置页都会调到这里，
@@ -187,8 +201,15 @@ export function mirrorAgentModelConfig(home = bundledDshHome()): boolean {
     // 上次写失败还没补上时先重试；仍失败就本轮不镜像（本机文件还是旧内容，不能拿它覆盖远端）
     if (!retryPendingSync()) return false;
     // 默认模型只留在本机（控制台里各端自己选），同步载荷里恒为空
-    const config = withoutDefaultModel(readAgentModelConfig(home));
-    if (!hasAgentModelConfig(config)) return false;
+    const local = withoutDefaultModel(readAgentModelConfig(home));
+    // 删除墓碑随载荷一起走：上一份载荷里有、本机没重新添加的继续带上
+    const tombstones = carriedTombstones(readSyncedAgentModelConfig(), local);
+    const config: SyncedAgentModelConfig = {
+      ...local,
+      ...(Object.keys(tombstones).length ? { removedProviders: tombstones } : {}),
+    };
+    // 删到只剩墓碑也要上传：否则「删掉最后一个提供商」永远同步不出去
+    if (!hasAgentModelConfig(config) && !Object.keys(tombstones).length) return false;
     const value = stableStringify(config);
     if (Buffer.byteLength(value, 'utf8') > AGENT_MODEL_CONFIG_MAX_BYTES) {
       logSyncEvent('warn', 'agent-model-mirror-too-large', {
@@ -211,6 +232,32 @@ export function mirrorAgentModelConfig(home = bundledDshHome()): boolean {
   } catch (error) {
     // 镜像属 instrumentation：异常只记日志，不影响其它同步内容与业务读写
     warn('[sync] 镜像内置 Agent 模型配置失败（不影响其它同步）:', error);
+    return false;
+  }
+}
+
+/**
+ * 记录一次「删除提供商」并立即镜像（BFF 删除成功后调用）。
+ *
+ * dsh 文件里删掉提供商后，只靠镜像的并集语义传不出去：对端仍持有它，下一轮合并就会带回来。
+ * 这里显式写一条墓碑再镜像，让删除跨端生效；本机已无其它模型配置时墓碑本身仍会上传。
+ *
+ * @returns 是否写入并推送了偏好（同步关闭 / 没有变化时 false，不影响删除本身）
+ */
+export function markAgentProviderDeleted(providerId: string, home = bundledDshHome()): boolean {
+  const id = String(providerId || '').trim();
+  if (!id) return false;
+  try {
+    const current = readSyncedAgentModelConfig() ?? withoutDefaultModel(readAgentModelConfig(home));
+    setSetting(AGENT_MODEL_CONFIG_KEY, stableStringify({
+      ...current,
+      default: { provider: '', model: '' },
+      removedProviders: { ...(current.removedProviders ?? {}), [id]: Date.now() },
+    }));
+    return mirrorAgentModelConfig(home);
+  } catch (error) {
+    // 墓碑写失败不影响本机删除；只记日志，等下一次删除 / 镜像
+    warn('[sync] 记录内置 Agent 提供商删除失败（本机删除不受影响）:', error);
     return false;
   }
 }

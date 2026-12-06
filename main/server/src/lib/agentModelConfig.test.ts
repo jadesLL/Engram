@@ -512,3 +512,157 @@ test('repairProfilePatchPlaceholder：坏文件（`[]` + 条目）自愈；纯�
     fs.rmSync(target, { recursive: true, force: true });
   }
 });
+
+/* ------------------------------------------------------------------ *
+ * 删除墓碑：删掉的提供商 / 专用 Key 跨端生效（并集合并表达不了删除）
+ * ------------------------------------------------------------------ */
+
+test('normalizeAgentModelConfig：墓碑只接受合法 providerId 与正整数时间戳', () => {
+  const config = normalizeAgentModelConfig({
+    version: 1,
+    providers: {},
+    official: {},
+    keys: {},
+    removedProviders: {
+      dashscope: 1_700_000_000_000,
+      'bad id': 1_700_000_000_000,
+      negative: -5,
+      text: 'tomorrow' as unknown as number,
+    },
+  });
+  assert.deepEqual(config?.removedProviders, { dashscope: 1_700_000_000_000 });
+  // 空墓碑不落字段（digest 与老载荷保持一致）
+  const empty = normalizeAgentModelConfig({ version: 1, providers: {}, official: {}, keys: {}, removedProviders: {} });
+  assert.equal(empty?.removedProviders, undefined);
+});
+
+test('mergeAgentModelConfig：远端墓碑删掉提供商与它的专用 Key，其它内容保留', () => {
+  seedHome();
+  const local = readAgentModelConfig(home);
+  const remote = normalizeAgentModelConfig({
+    version: 1,
+    providers: {},
+    official: {},
+    keys: {},
+    removedProviders: { dashscope: Date.now() },
+  }) as SyncedAgentModelConfig;
+  const merged = mergeAgentModelConfig(local, remote);
+  assert.equal(merged.providers.dashscope, undefined, '墓碑里的提供商不能出现在合并结果里');
+  assert.equal(merged.providers['local-only']?.displayName, '本机独有提供商', '其它提供商保留');
+  assert.equal(merged.keys.DASHSCOPE_API_KEY, undefined, '被删提供商专用的 Key 一并移除');
+  assert.equal(merged.keys.DEEPSEEK_API_KEY, 'sk-deepseek-local', '官方 Key 不受影响');
+  assert.ok((merged.removedProviders?.dashscope ?? 0) > 0, '墓碑继续随载荷带走，避免被旧载荷顶回来');
+});
+
+test('mergeAgentModelConfig：远端仍列出该提供商 = 重新添加，本地墓碑作废', () => {
+  seedHome();
+  const local = {
+    ...readAgentModelConfig(home),
+    removedProviders: { dashscope: Date.now() },
+  } as SyncedAgentModelConfig;
+  const merged = mergeAgentModelConfig(local, remoteConfig());
+  assert.ok(merged.providers.dashscope, '远端载荷仍列出 = 对端认为它还在（或重新添加）');
+  assert.equal(merged.removedProviders, undefined, '对应的本地墓碑必须丢掉，否则刚加回来又会被删');
+});
+
+test('mergeAgentModelConfig：共享 Key 仍被其它提供商引用时不随墓碑删除', () => {
+  const local = normalizeAgentModelConfig({
+    version: 1,
+    providers: {
+      alpha: { apiKeyEnv: 'SHARED_API_KEY', models: [{ id: 'a' }] },
+      beta: { apiKeyEnv: 'SHARED_API_KEY', models: [{ id: 'b' }] },
+    },
+    official: {},
+    keys: { SHARED_API_KEY: 'sk-shared' },
+  }) as SyncedAgentModelConfig;
+  const remote = normalizeAgentModelConfig({
+    version: 1,
+    providers: {},
+    official: {},
+    keys: {},
+    removedProviders: { alpha: Date.now() },
+  }) as SyncedAgentModelConfig;
+  const merged = mergeAgentModelConfig(local, remote);
+  assert.equal(merged.providers.alpha, undefined);
+  assert.ok(merged.providers.beta);
+  assert.equal(merged.keys.SHARED_API_KEY, 'sk-shared', 'beta 还在用这个 Key，不能删');
+});
+
+test('applyAgentModelConfigToPatch：removeProviders 删整块、保留其它条目；删空写成 providers: {}', () => {
+  const empty: SyncedAgentModelConfig = { version: 1, official: {}, providers: {}, default: { provider: '', model: '' }, keys: {} };
+  const one = applyAgentModelConfigToPatch(PATCH, empty, ['dashscope']);
+  assert.ok(!one.includes('dashscope:'), '目标提供商整块删除');
+  assert.ok(one.includes('local-only:'), '其它提供商保留');
+  assert.ok(one.includes('- id: llm-deepseek'), '官方条目保留');
+  assert.ok(one.includes('# Your patch layer'), '文件头注释保留');
+  assert.ok(one.includes('- id: agent-default-model'), '默认模型条目保留');
+
+  const two = applyAgentModelConfigToPatch(one, empty, ['local-only']);
+  assert.ok(!two.includes('local-only:'));
+  assert.ok(two.includes('providers: {}'), '删空后写成显式空映射（`providers:` 单独一行是 null）');
+
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-agent-model-remove-patch-'));
+  try {
+    fs.mkdirSync(path.dirname(patchPath(target)), { recursive: true });
+    fs.writeFileSync(patchPath(target), two, 'utf8');
+    assert.deepEqual(readAgentModelConfig(target).providers, {}, '写回后重读没有提供商');
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+
+  // 不存在的提供商 / 没有 llm-pi-ai 条目：原样返回
+  assert.equal(applyAgentModelConfigToPatch('# only\n', empty, ['dashscope']), '# only\n');
+});
+
+test('applyAgentModelConfigToCredentials：removeKeys 删 ref；载荷仍给新值视为重新添加；删空写 refs: {}', () => {
+  const removed = applyAgentModelConfigToCredentials(CREDENTIALS, {}, ['DASHSCOPE_API_KEY']);
+  assert.ok(!removed.includes('DASHSCOPE_API_KEY'), '墓碑里的 ref 从凭据文件移除');
+  assert.ok(removed.includes("DEEPSEEK_API_KEY: 'sk-deepseek-local'"), '其它 ref 保留');
+  assert.ok(removed.includes('UNRELATED_API_KEY'), '本机其它凭据（非同步 ref）保留');
+  assert.ok(removed.includes('records:'), 'records 段保留');
+
+  // 这次载荷仍给出该 ref 的新值 = 重新添加，以载荷为准
+  const readded = applyAgentModelConfigToCredentials(CREDENTIALS, { DASHSCOPE_API_KEY: 'sk-new' }, ['DASHSCOPE_API_KEY']);
+  assert.ok(readded.includes("DASHSCOPE_API_KEY: 'sk-new'"));
+
+  const emptied = applyAgentModelConfigToCredentials("version: 1\nrefs:\n  A: 'x'\n", {}, ['A']);
+  assert.equal(emptied, 'version: 1\nrefs: {}\n', '删空写显式空映射');
+  // 删不存在的 ref：内容没变，原样返回（幂等）
+  assert.equal(applyAgentModelConfigToCredentials(CREDENTIALS, {}, ['NOPE_API_KEY']), CREDENTIALS);
+});
+
+test('writeAgentModelConfig：按墓碑删除本机提供商与凭据，二次写入幂等', () => {
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-agent-model-remove-write-'));
+  try {
+    seedHome(target);
+    const local = readAgentModelConfig(target);
+    const remote = normalizeAgentModelConfig({
+      version: 1,
+      providers: {},
+      official: {},
+      keys: {},
+      removedProviders: { dashscope: Date.now() },
+    }) as SyncedAgentModelConfig;
+    const merged = mergeAgentModelConfig(local, remote);
+    const result = writeAgentModelConfig(target, merged, {
+      removeProviders: ['dashscope'],
+      removeKeys: ['DASHSCOPE_API_KEY'],
+    });
+    assert.equal(result.patchChanged, true);
+    assert.equal(result.credentialsChanged, true);
+    const patchText = fs.readFileSync(patchPath(target), 'utf8');
+    assert.ok(!patchText.includes('dashscope:'));
+    assert.ok(patchText.includes('local-only:'));
+    const credentialsText = fs.readFileSync(credentialsPath(target), 'utf8');
+    assert.ok(!credentialsText.includes('DASHSCOPE_API_KEY'));
+    assert.ok(credentialsText.includes('DEEPSEEK_API_KEY'));
+
+    // 同样内容再写一次：不应产生变化（digest 抑制的上游口径）
+    assert.deepEqual(
+      writeAgentModelConfig(target, merged, { removeProviders: ['dashscope'], removeKeys: ['DASHSCOPE_API_KEY'] }),
+      { patchChanged: false, credentialsChanged: false }
+    );
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+});

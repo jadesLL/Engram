@@ -13,7 +13,7 @@ import { ConsoleRpcError, createConsoleRpc } from '../assistant/agentConsoleRpc.
 import { bundledDshHome, bundledDshVersion } from '../assistant/config.js';
 import { pickDefaultPresetId } from '../assistant/agentPresets.js';
 import { DEFAULT_OFFICIAL_INPUT_MODALITIES, normalizeInputModalities } from '../assistant/modelCapabilities.js';
-import { mirrorAgentModelConfig } from '../sync/agentModelSync.js';
+import { mirrorAgentModelConfig, markAgentProviderDeleted } from '../sync/agentModelSync.js';
 
 /**
  * 控制台的模型保存接口是**唯一拿到 Key 明文**的入口：保存成功后顺带把本机模型配置镜像进同步。
@@ -410,10 +410,16 @@ async function removeProvider(origin: string, providerId: string): Promise<any> 
   const existing = customProvidersOf(piView).find((item) => item.id === id);
   if (!existing) throw new ConsoleRpcError(`没有找到提供者「${id}」`, { status: 404, code: 'not-found' });
   const ref = profileRef(existing.raw, id);
-  if (existing.raw?.apiKeyEnv === ref) {
+  await mutateNamespace(origin, PI_AI_NS, [{ op: 'unset', path: ['providers', id] }], viewRevision(piView));
+  // 删完再看这个 ref 是否还有人用：其它提供商可能共用同一 apiKeyEnv，官方配置也可能用同名 ref。
+  // 没人用了才清凭据（旧代码只在显式写了 apiKeyEnv 时清，缺省推导的 <ID>_API_KEY 会残留）。
+  const after = await describeSettings(origin);
+  const officialRef = String(viewValue(namespaceView(after, 'llm-deepseek')).apiKeyEnv || 'DEEPSEEK_API_KEY');
+  const stillReferenced = officialRef === ref
+    || customProvidersOf(namespaceView(after, PI_AI_NS)).some((item) => profileRef(item.raw, item.id) === ref);
+  if (!stillReferenced) {
     await consoleRpc.call(origin, 'credentials/unset', { ref }).catch(() => undefined);
   }
-  await mutateNamespace(origin, PI_AI_NS, [{ op: 'unset', path: ['providers', id] }], viewRevision(piView));
   return modelsPayload(origin);
 }
 
@@ -861,7 +867,10 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
   app.delete('/api/agent-console/models/providers/:id', async (req, reply) => {
     try {
       const id = (req.params as { id?: string }).id ?? '';
-      return await removeProvider(await ensureOrigin(req), id);
+      const payload = await removeProvider(await ensureOrigin(req), id);
+      // 删除要立刻跨端生效：并集合并里「不存在」表达不了删除，靠墓碑让其它端也移除
+      markAgentProviderDeleted(id);
+      return payload;
     } catch (error) {
       return sendConsoleError(reply, error);
     }

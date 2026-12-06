@@ -765,7 +765,7 @@ async function removeProvider(provider: CustomProviderPayload): Promise<void> {
   if (!writable.value || deletingId.value) return;
   const ok = await confirmDialog({
     title: '删除模型提供商',
-    message: `删除「${provider.displayName}」会移除它的配置；正在使用它的会话需要重新选择模型。`,
+    message: `删除「${provider.displayName}」会一并移除它保存的密钥，并同步从其它设备删除；正在使用它的会话需要重新选择模型。`,
     confirmText: '删除',
     danger: true,
   });

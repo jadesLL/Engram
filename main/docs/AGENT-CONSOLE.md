@@ -138,7 +138,7 @@ MCP/工具结果里的图片被投影成占位文本（`model "..." does not dec
 
 - **同步什么**：自定义提供商（`llm-pi-ai` 的 `config.providers.*`：displayName / api / baseURL / apiKeyEnv / models）、官方 DeepSeek 配置（`llm-deepseek` 的 apiKeyEnv / baseURL / maxTokens / models），以及**只被这些提供商引用到的** Key（`.credentials.yaml` 的 `refs`）。**默认模型不同步**（每端按自己的控制台选择跑）；插件 / Agent 预设 / 权限模式 / dsh 的其它凭据仍各端自配。
 - **走哪条管道**：偏好项 `agent_model_config`（JSON 字符串，`version: 1`），归属「设置」分类——设置 → 多端同步 → 同步内容 里关掉「设置」就不再收发；分类开关按设备保存。`video_config` 的开关同样登记进偏好项，两端开着视频理解才一致。
-- **合并口径：并集**。本机独有内容保留；同 provider id / 同 Key 引用远端胜；official 只在远端有值时才覆盖；`default` 恒为空（不同步，旧载荷里的 default 也会被丢弃）。**删除不跨端**：一端删掉某个提供商，会被另一端的并集带回来，需要各端各自删。应用远端后把合并结果写回同一偏好项，并用 digest（设置 `agent_model_sync_digest`）抑制回声——只有「合并结果与远端不同」时才回推一次，收敛即停。
+- **合并口径：并集 + 删除墓碑**。本机独有内容保留；同 provider id / 同 Key 引用远端胜；official 只在远端有值时才覆盖；`default` 恒为空（不同步，旧载荷里的 default 也会被丢弃）。**删除提供商跨端生效**：在模型面板删除提供商时，BFF 先写墓碑（`removedProviders[id]`）再镜像，其它端收到后会把该提供商连同它专用的 Key 一起移除；本机重新添加同 id 提供商后墓碑作废。只删单个 Key、保留提供商的操作仍不存在（界面只提供删除整个提供商）。应用远端后把合并结果写回同一偏好项，并用 digest（设置 `agent_model_sync_digest`）抑制回声——只有「合并结果与远端不同」时才回推一次，收敛即停。注意：群组里未升级的一端仍会按并集把它还持有的提供商推回来，删除语义要各端都更新后才完整。
 - **写入本机的方式**：不在同步回调里起 dsh，直接改它读的两个文件——`profiles/web/cordis.patch.yml`（只动 `llm-pi-ai` / `llm-deepseek` 两个顶层条目，其余条目 / 注释 / 缩进逐字保留；**不碰 `agent-default-model`**）与 `.credentials.yaml`（只重写顶层 `refs:` 段），写前各留一份 `*.engram-bak`。写完若控制台在跑就重启它；聊天运行时按配置指纹变化在下一轮自动重开。写失败不打断同步轮：payload 暂存设置 `agent_model_sync_pending`，下次启动 / 读取 / 保存时重试。
 - **视频侧回退**：视频解析先读本机 dsh 配置，缺 Key（或本机根本没有 dashscope 提供商）时用同步设置里的 `providers.dashscope` + 对应 Key 补上——对端只同步到了配置、dsh 还没重读时视频理解也能直接用。面板按 `status.keySource` 显示「本机控制台已配置 / 来自多端同步（本机未配置）/ 未配置」，只显示来源、不显示 Key。
 - **手机端**：不参与、也不落模型 Key——Kotlin 侧不加这些 preference key，未知 key 按现有逻辑跳过；手机上看到的是中枢那份配置与状态（窄代理），视频提炼与聊天都在中枢执行。
