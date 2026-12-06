@@ -3,8 +3,8 @@
 // 原因见 server/src/assistant/agentNode.ts 顶部注释。
 //
 // 用法：
-//   node desktop/scripts/prepare-node-runtime.js                  # Windows 打包机：复制本机 node.exe
-//   node desktop/scripts/prepare-node-runtime.js --from <node.exe># 指定一份 node.exe
+//   node desktop/scripts/prepare-node-runtime.js                  # Windows 打包机：复制本机 node.exe（需 Node 24+）
+//   node desktop/scripts/prepare-node-runtime.js --from <node.exe># 指定一份 node.exe（需 Node 24+）
 //   node desktop/scripts/prepare-node-runtime.js --download       # CI（Linux 容器）：按固定版本下载 win32-x64 node.exe
 //   node desktop/scripts/prepare-node-runtime.js --verify-only    # 只校验现有产物（打包前守门）
 //
@@ -40,7 +40,7 @@ function usage() {
     [
       '用法：node desktop/scripts/prepare-node-runtime.js [--download] [--from <node.exe>] [--version <x.y.z>] [--verify-only] [--force]',
       '',
-      '  （默认）Windows 打包机：复制本机 node.exe 到 desktop/node/node.exe',
+      '  （默认）Windows 打包机：复制本机 node.exe 到 desktop/node/node.exe（需 Node 24+）',
       '  --download  从镜像下载固定版本的 win32-x64 node.exe（CI 用）',
       '  --verify-only  只校验 desktop/node/node.exe 是否就绪（不生成）',
     ].join('\n'),
@@ -51,14 +51,23 @@ function describe(validation) {
   return `${(validation.size / 1048576).toFixed(1)}MB sha256=${validation.sha256.slice(0, 12)}…`;
 }
 
+/** 内置 Agent（dsh 0.2.2）要求 Node >= 24.9：本机复制与产物校验都按大版本守住 */
+const MIN_BUNDLED_NODE_MAJOR = 24;
+
+function nodeMajor(version) {
+  return Number(String(version || '').split('.')[0]) || 0;
+}
+
 function existingIsReusable(version) {
   const validation = rt.validateNodeExeFile(target);
   if (!validation.ok) return { ok: false, validation };
   const record = rt.readBundleRecord(desktopRoot);
   const sameFile = record && record.sha256 === validation.sha256 && record.bytes === validation.size;
-  // 下载模式要同一个固定版本；本地复制模式只要求同一份文件（版本可能随打包机 Node 变化）
+  // 下载模式要同一个固定版本；本地复制模式只要求同一份文件（版本可能随打包机 Node 变化），
+  // 但两者都必须满足 dsh 的 Node >= 24.9——旧版 22 运行时打进包会让内置 Agent 起不来。
   const sameVersion = !version || !record || record.version === version;
-  return { ok: Boolean(sameFile && sameVersion), validation, record };
+  const supported = record && nodeMajor(record.version) >= MIN_BUNDLED_NODE_MAJOR;
+  return { ok: Boolean(sameFile && sameVersion && supported), validation, record };
 }
 
 async function fetchToFile(url, file) {
@@ -99,8 +108,11 @@ function copyLocal(from) {
   const source = from || process.execPath;
   if (!source) throw new Error('没有可用的本机 node.exe（请用 --from 指定，或 --download）');
   const current = process.versions.node;
-  if (!current || Number(current.split('.')[0]) < 20) {
-    throw new Error(`本机 Node 版本过低（v${current}），桌面端内置 Agent 需要 20+`);
+  if (nodeMajor(current) < MIN_BUNDLED_NODE_MAJOR) {
+    throw new Error(
+      `本机 Node 版本过低（v${current}），内置 Agent（dsh 0.2.2）需要 Node ${MIN_BUNDLED_NODE_MAJOR}+；` +
+        '请用 Node 24+ 运行打包脚本，或改用 --download 拉取固定版本',
+    );
   }
   console.log(`[prepare-node] 复制本机 Node v${current}：${source}`);
   fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -119,7 +131,13 @@ async function main() {
     const validation = rt.validateNodeExeFile(target);
     if (!validation.ok) throw new Error(`随包 Node 运行时未就绪：${validation.error}（先运行 node desktop/scripts/prepare-node-runtime.js）`);
     const record = rt.readBundleRecord(desktopRoot);
-    console.log(`[prepare-node] ✓ 就绪：node v${record && record.version ? record.version : '?'}（${describe(validation)}）`);
+    if (!record || nodeMajor(record.version) < MIN_BUNDLED_NODE_MAJOR) {
+      throw new Error(
+        `随包 Node 运行时版本过低（v${record ? record.version : '?'}），内置 Agent 需要 ${MIN_BUNDLED_NODE_MAJOR}+；` +
+          '请重新运行 node desktop/scripts/prepare-node-runtime.js --download --force',
+      );
+    }
+    console.log(`[prepare-node] ✓ 就绪：node v${record.version}（${describe(validation)}）`);
     return;
   }
 

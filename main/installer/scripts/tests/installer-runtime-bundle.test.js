@@ -25,7 +25,7 @@ const check = (name, ok, detail) => cases.push({ name, ok: Boolean(ok), detail }
 
 // ---------- 1) 版本 pin 一致 ----------
 const pinned = prepare.readPinnedVersions(ps1);
-check('ps1 声明 Node 22.20.0', pinned.node === '22.20.0', pinned.node);
+check('ps1 声明 Node 24.23.0', pinned.node === '24.23.0', pinned.node);
 check('ps1 声明 pnpm 10.20.0', pinned.pnpm === '10.20.0', pinned.pnpm);
 check('prepare-runtime 默认读取 ps1 的版本 pin',
   prepare.readPinnedVersions().node === pinned.node && prepare.readPinnedVersions().pnpm === pinned.pnpm);
@@ -41,7 +41,7 @@ check('与 Dockerfile 的 pnpm pin 一致（' + (mPnpm ? mPnpm[1] : '?') + '）'
   Boolean(mPnpm) && mPnpm[1] === pinned.pnpm, mPnpm ? mPnpm[1] : 'not found');
 
 // ---------- 2) 部署脚本：内置优先，npm 只在无运行时兜底 ----------
-check('脚本声明 ENGINE_VERSION 4', /^# ENGINE_VERSION: 4$/m.test(text));
+check('脚本声明 ENGINE_VERSION 5', /^# ENGINE_VERSION: 5$/m.test(text));
 check('脚本能定位内置运行时目录', text.includes('$runtimeDir') && text.includes('ENGRAM_RUNTIME_DIR'));
 check('识别资源目录 runtime\\node zip', text.includes('Join-Path $runtimeDir $nodeZip'));
 check('识别资源目录 runtime\\pnpm\\pnpm.cjs', text.includes("Join-Path $runtimeDir 'pnpm'"));
@@ -92,7 +92,7 @@ check('runtime 产物被 .gitignore 排除',
 
 // ---------- 5) 引擎选择接线（旧克隆不能盖新 exe） ----------
 const engineLib = require(path.join(installerDir, 'scripts', 'lib', 'engine.js'));
-check('部署脚本版本标记可被 GUI 引擎选择器识别', engineLib.parseEngineVersion(text) === 4);
+check('部署脚本版本标记可被 GUI 引擎选择器识别', engineLib.parseEngineVersion(text) === 5);
 
 let failed = 0;
 for (const c of cases) {

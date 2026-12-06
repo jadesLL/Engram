@@ -108,7 +108,7 @@ Fastify：/api/agent-console/* BFF（routes/agentConsole.ts）
 不在模型目录里，dsh 对目录外模型一律按纯文本处理（`inputModalities: ['text']`），于是
 MCP/工具结果里的图片被投影成占位文本（`model "..." does not declare image input`），控制台里
 给模型勾的「图片」也永远不生效——控制台的 `agent-default-model` 设置只被 dsh 网页端与 headless 读，
-0.2.1-rc.2 的 SDK 会话不读它。
+dsh 0.2.x（含 0.2.2）的 SDK 会话不读它。
 
 因此聊天运行时启动前会用 `dsh --profile web --dump-config` 读一次「有效默认模型」，再显式交给 SDK
 （`assistant/agentModelRoute.ts`）：

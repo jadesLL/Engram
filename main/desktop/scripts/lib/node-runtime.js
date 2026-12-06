@@ -10,8 +10,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-/** 与 install-engram.ps1 的 $nodeVer 对齐：Node 20+ 即满足 dsh engines，22 与 Dockerfile/CI 同大版本 */
-const NODE_VERSION = '22.20.0';
+/** 与 install-engram.ps1 的 $nodeVer 对齐：dsh 0.2.2 起要求 Node >= 24.9，24 与 Dockerfile 同大版本 */
+const NODE_VERSION = '24.23.0';
 
 /** 随包文件相对 desktop/ 的路径（electron-builder extraResources: node/node.exe → resources/node/node.exe） */
 const BUNDLED_NODE_REL = ['node', 'node.exe'];

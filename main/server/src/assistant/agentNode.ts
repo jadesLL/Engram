@@ -15,7 +15,7 @@ import { execFileSync } from 'node:child_process';
  *   V8 13.6.233.17-electron.0 (supported Electron versions: 43.0.0, 44.0.0, 44.7.0, 45.0.0-alpha.6))
  *
  * 于是「内置 Agent 控制台」进程 code 1 提前退出，聊天运行时同理。Docker 里 server 本身就是
- * 真实 Node，不受影响。结论：桌面端必须用**真实 Node.js（>=20）**拉 dsh。
+ * 真实 Node，不受影响。结论：桌面端必须用**真实 Node.js（>=24，dsh 0.2.2 起要求）**拉 dsh。
  *
  * 真实 Node 从哪儿来：
  *  - 安装包形态：desktop/package.json 的 extraResources 带上 resources/node/node.exe，
@@ -32,8 +32,8 @@ import { execFileSync } from 'node:child_process';
  * 换成真实路径再交给 Node。
  */
 
-/** dsh 官方要求 Node >= 20（@deepseek-ai/dsh 的 engines） */
-export const MIN_NODE_MAJOR = 20;
+/** dsh 官方要求 Node >= 24.9（@deepseek-ai/dsh 0.2.2 的 engines），按大版本校验 */
+export const MIN_NODE_MAJOR = 24;
 
 /**
  * 启动本进程的可执行文件（Electron 形态下就是 Engram.exe）。
@@ -41,7 +41,7 @@ export const MIN_NODE_MAJOR = 20;
  * 必须在模块加载时抓一次：ensureAgentNodeRuntime() 成功后会故意把 process.execPath 改指真实
  * Node（聊天 SDK 只认 process.execPath），之后再拿「当前的 process.execPath」当「进程自身」
  * 排除，就会把刚解析到的真实 Node 排除掉——2026-11-23 语音设置面板报「未找到可运行内置
- * Agent 的 Node.js 20+」即由此而来（nodeAvailable 恒为 false，模型下载好了也用不了）。
+ * Agent 的 Node.js 24+」即由此而来（nodeAvailable 恒为 false，模型下载好了也用不了）。
  */
 const launcherExecPath = process.execPath;
 
@@ -56,7 +56,7 @@ export interface AgentNodeStatus {
   /** 实际用于拉起 dsh 的 Node 可执行文件；失败时为空串 */
   path: string;
   source: AgentNodeSource;
-  /** 真实 Node 的版本号（形如 22.20.0）；失败时为空串 */
+  /** 真实 Node 的版本号（形如 24.23.0）；失败时为空串 */
   version: string;
   /** 失败原因（给设置页/日志的人话） */
   error: string;
@@ -178,7 +178,7 @@ export function nativePathForPlainNode(file: string, exists: (p: string) => bool
   }
 }
 
-/** 在候选里挑第一个「能跑且版本 >= 20」的 Node（探测函数可注入，便于单测） */
+/** 在候选里挑第一个「能跑且版本 >= 24」的 Node（探测函数可注入，便于单测） */
 export function pickUsableAgentNode(
   candidates: NodeCandidate[],
   probe: (file: string) => string | null,
@@ -194,8 +194,8 @@ export function pickUsableAgentNode(
 
 /** 失败时给用户看的说明（设置页控制台状态会直接显示） */
 export const AGENT_NODE_MISSING_ERROR =
-  '未找到可运行内置 Agent 的 Node.js 20+：桌面端必须用真实 Node 启动 dsh（Electron 36 的运行时不被 dsh 原生模块支持）。' +
-  '源码模式请安装 Node.js 20+（或重跑 install-engram.ps1 装便携 Node）；安装包形态应随包携带 resources/node/node.exe。';
+  '未找到可运行内置 Agent 的 Node.js 24+：dsh 0.2.2 起要求 Node >= 24.9（Electron 36 的运行时也不被 dsh 原生模块支持）。' +
+  '源码模式请安装 Node.js 24+（或重跑 install-engram.ps1 装便携 Node）；安装包形态应随包携带 resources/node/node.exe。';
 
 let cachedStatus: AgentNodeStatus | null = null;
 
@@ -205,18 +205,20 @@ export function resetAgentNodeRuntimeCache(): void {
 }
 
 /**
- * 确保进程用真实 Node 拉 dsh：非 Electron（Docker / 源码直跑）直接用进程自身；
- * Electron 模式解析真实 Node 并覆盖 process.execPath。结果缓存，失败也缓存（避免反复探测）。
+ * 确保进程用真实 Node 拉 dsh：非 Electron（Docker / 源码直跑）进程自身版本够就直接用；
+ * 版本不够（源码模式跑在 Node 22）或 Electron 模式才解析候选 Node 并覆盖 process.execPath。
+ * 结果缓存，失败也缓存（避免反复探测）。
  */
 export function ensureAgentNodeRuntime(options: AgentNodeOptions = {}): AgentNodeStatus {
   if (cachedStatus) return cachedStatus;
   const versions = options.processVersions ?? process.versions;
-  if (!isElectronRuntime(versions)) {
+  const ownVersion = parseNodeVersion((versions as unknown as Record<string, string | undefined>).node) ?? '';
+  if (!isElectronRuntime(versions) && nodeMajor(ownVersion) >= MIN_NODE_MAJOR) {
     cachedStatus = {
       ok: true,
       path: options.execPath ?? process.execPath,
       source: 'process',
-      version: parseNodeVersion((versions as unknown as Record<string, string | undefined>).node) ?? '',
+      version: ownVersion,
       error: '',
     };
     return cachedStatus;
@@ -227,14 +229,15 @@ export function ensureAgentNodeRuntime(options: AgentNodeOptions = {}): AgentNod
   const picked = pickUsableAgentNode(candidates, probe);
   if (!picked) {
     const hint = candidates.length
-      ? `候选 Node 都不可用（需要 20+）：${candidates.map((c) => c.path).join('、')}`
+      ? `候选 Node 都不可用（需要 24+）：${candidates.map((c) => c.path).join('、')}`
       : '没有找到任何候选 Node（ENGRAM_NODE_BIN / resources/node / 便携 Node / PATH 均为空）';
     cachedStatus = { ok: false, path: '', source: 'none', version: '', error: `${AGENT_NODE_MISSING_ERROR}（${hint}）` };
     return cachedStatus;
   }
 
   // 聊天运行时走官方 SDK，SDK 内部固定用 process.execPath 起子进程，没有注入点——
-  // 只能把进程的 execPath 指向真实 Node（Electron 36 的纯 Node 模式里该属性可写，已实测）。
+  // 只能把进程的 execPath 指向真实 Node（Electron 36 的纯 Node 模式里该属性可写，已实测；
+  // 源码模式在旧 Node 下同样可写，用于回退到便携 Node 24）。
   try {
     const apply =
       options.applyExecPath ??

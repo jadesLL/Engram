@@ -755,7 +755,7 @@ async function startLocalModeInner(notice) {
     ENGRAM_APP_VERSION: app.getVersion(),
     ENGRAM_GIT_SHA: identity.commit,
     ENGRAM_INSTANCE_ID: instanceId,
-    // 仅「真实 Node」路径有意义：server 会把它探测校验（>=20）后覆盖 process.execPath 再拉起 dsh
+    // 仅「真实 Node」路径有意义：server 会把它探测校验（>=24）后覆盖 process.execPath 再拉起 dsh
     ...(agentNode ? { ENGRAM_NODE_BIN: agentNode.path } : {}),
   };
   // 命门：必须 fork（默认 execPath=electron.exe）+ ELECTRON_RUN_AS_NODE，子进程才以 Electron 纯

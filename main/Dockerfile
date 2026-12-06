@@ -1,5 +1,5 @@
 # ---------- 前端构建 ----------
-FROM node:22-slim AS build
+FROM node:24-slim AS build
 RUN corepack enable && corepack prepare pnpm@10.20.0 --activate
 RUN pnpm config set registry https://registry.npmmirror.com
 WORKDIR /app
@@ -48,7 +48,7 @@ COPY docs/PLATFORM-PARALLEL-DEV.md docs/MOBILE-SYNC-LEDGER.md ./docs/
 COPY docker-compose.yml ./
 
 # ---------- 生产依赖（编译 better-sqlite3 原生模块） ----------
-FROM node:22-slim AS deps
+FROM node:24-slim AS deps
 # 显式使用 HTTPS；只替换域名会保留基础镜像的 HTTP 协议，下载 .deb 时曾返回 403。
 # 同时兼容基础镜像中 HTTP/HTTPS 两种源地址，保留 Debian 自带的签名与 TLS 校验。
 # slim 缺少系统 CA：用 Node 内置的 Mozilla 根证书引导 APT，随后安装 Debian CA 包。
@@ -109,7 +109,7 @@ RUN pnpm lint && pnpm typecheck && pnpm test
 CMD ["node", "-e", "console.log('Engram verification passed')"]
 
 # ---------- 运行时 ----------
-FROM node:22-slim
+FROM node:24-slim
 ENV NODE_ENV=production \
     DATA_DIR=/data \
     PORT=8080

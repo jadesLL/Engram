@@ -94,8 +94,8 @@ engram_configure_build_network() {
   fi
 
   ENGRAM_BUILD_NETWORK="none"
-  docker image inspect node:22-slim >/dev/null 2>&1 || \
-    engram_die "本机缺少 node:22-slim；未获得下载许可，拒绝拉取基础镜像"
+  docker image inspect node:24-slim >/dev/null 2>&1 || \
+    engram_die "本机缺少 node:24-slim；未获得下载许可，拒绝拉取基础镜像"
 }
 
 engram_explain_offline_build_failure() {

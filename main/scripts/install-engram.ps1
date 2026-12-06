@@ -62,7 +62,7 @@ $mingitUrls = @(
   "https://mirrors.huaweicloud.com/git-for-windows/$mingitTag/$mingitZip",
   "https://github.com/git-for-windows/git/releases/download/$mingitTag/$mingitZip"
 )
-$nodeVer = '22.20.0'               # 与 CI/Dockerfile 同一大版本（node:22），>=20 即满足 engines
+$nodeVer = '24.23.0'               # 与 CI/Dockerfile 同一大版本（node:24）；dsh 0.2.2 起要求 >= 24.9
 $nodeZip = "node-v$nodeVer-win-x64.zip"
 $nodeUrls = @(
   "https://registry.npmmirror.com/-/binary/node/v$nodeVer/$nodeZip",
@@ -73,15 +73,16 @@ if ($env:ENGRAM_MINGIT_URL) { $mingitUrls = @($env:ENGRAM_MINGIT_URL) }
 if ($env:ENGRAM_NODE_URL) { $nodeUrls = @($env:ENGRAM_NODE_URL) }
 
 # 引擎版本：GUI 用它和克隆目录里的旧引擎比较取高者，避免旧克隆脚本盖掉安装器 exe 里的新修复。
+# 5：内置运行时升 Node 24.23.0（dsh 0.2.2 起要求 Node >= 24.9）；旧克隆的 22.20.0 引擎不得再跑。
 # 4：预构建快装包保留完整 .git 源码态（不删除 .git）、落位便携 pnpm/MinGit、保留旧更新源。
-# ENGINE_VERSION: 4
-$engineVersion = 4
+# ENGINE_VERSION: 5
+$engineVersion = 5
 # pnpm 精确版本：仓库仅在 10.20.0 上构建验证过（CI Dockerfile 与 packageManager 同值）。
 $pnpmVer = '10.20.0'
 
 # ---------- 内置运行时（安装器 exe 自带 Node/pnpm，有就离线优先） ----------
 # 打包前由 installer/scripts/prepare-runtime.js 生成 resources\runtime\：
-#   node-v22.20.0-win-x64.zip                 官方便携 Node（解压即用，不再联网下载）
+#   node-v24.23.0-win-x64.zip                 官方便携 Node（解压即用，不再联网下载）
 #   pnpm\pnpm.cjs + pnpm.cmd + pnpm.ps1      pnpm 10.20.0 bundled 发行版（node 直接跑，无需 npm）
 # 脚本随安装器放在 resources 根时 runtime 与脚本同级；从仓库 main\scripts 直接跑则找 ..\installer\resources\runtime。
 # ENGRAM_RUNTIME_DIR 可显式指定（测试/离线镜像场景）。
@@ -762,13 +763,13 @@ if ($bundledNodeZip -and (Test-Path $bundledNodeZip)) {
 } else {
   $nodeOk = $false
   if (Test-Command 'node') {
-    $nodeOk = [int]((node -v) -replace '^v(\d+)\..*$', '$1') -ge 20
+    $nodeOk = [int]((node -v) -replace '^v(\d+)\..*$', '$1') -ge 24
   }
   if ($nodeOk) { StepDone 'node' "使用系统 Node $(node -v)" }
   if (-not $nodeOk) {
     if (-not (Test-Path (Join-Path $portableNodeDir 'node.exe'))) {
       $current = if (Test-Command 'node') { node -v } else { '未安装' }
-      StepLog "本机 Node 缺失或低于 20（当前 $current），下载便携 Node v$nodeVer（约 35MB，装在 $portableNodeDir）"
+      StepLog "本机 Node 缺失或低于 24（当前 $current），下载便携 Node v$nodeVer（约 35MB，装在 $portableNodeDir）"
       $script:fallback = @($nodeUrls | Select-Object -Skip 1)
       Get-RemoteFile $nodeUrls[0] (Join-Path $InstallDir $nodeZip)
       $extracted = Join-Path $InstallDir "node-v$nodeVer-win-x64"

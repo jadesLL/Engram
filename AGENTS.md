@@ -92,4 +92,4 @@ Engram 是「一套产品内核 + 三个运行壳」：`main/server` + `main/web
 * sqlite-vec 在 asar 下 `loadExtension` 需真实路径：`server/src/lib/db.ts` 已把路径转成 `app.asar.unpacked`；**改了 db.ts 必须重 build server**，否则本地模式必崩。
 * 本地模式默认端口 18180（Docker 版 18080，可共存）；被占需改 `LOCAL_PORT` 或加端口回退。
 * 端到端验证必做：`ELECTRON_RUN_AS_NODE=1 <exe> app.asar/server/dist/index.js` 实际 fork server，等 `/health` 返回 200，并 `curl /assets/SettingsView-*.js` 确认前端版本号为当前版本，才算通过。
-* 内置 Agent 控制台也要按真实路径验一次：打开 设置 → Agent 与自动化 →「内置 Agent 控制台」，状态栏应显示运行中且 iframe 加载出 DSH 界面；server 日志有 `[agent] dsh 运行时 Node：…\resources\node\node.exe` 一行。若报「未找到可运行内置 Agent 的 Node.js 20+」，说明 `resources/node/node.exe` 没进包或 PATH 解析到了 Electron。
+* 内置 Agent 控制台也要按真实路径验一次：打开 设置 → Agent 与自动化 →「内置 Agent 控制台」，状态栏应显示运行中并加载出 DSH 控制台数据；server 日志有 `[agent] dsh 运行时 Node：…\resources\node\node.exe` 一行。若报「未找到可运行内置 Agent 的 Node.js 24+」，说明 `resources/node/node.exe` 没进包、进包版本低于 24，或 PATH 解析到了 Electron。
