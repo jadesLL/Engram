@@ -78,7 +78,7 @@ create_docker_fixture() {
   local extra_volume="engram-extra-data-$feature"
   local network="${project}_default"
 
-  docker tag node:22-slim "$image"
+  docker tag node:24-slim "$image"
   docker volume create \
     --label com.engram.scope=feature \
     --label "com.engram.feature=$feature" \
@@ -136,13 +136,13 @@ printf '/worktrees/*\n' > "$TEST_REPO/.gitignore"
 printf 'base\n' > "$TEST_REPO/main/base.txt"
 cp "$SCRIPT_DIR/../docker-compose.worktree.yml" "$TEST_REPO/main/docker-compose.worktree.yml"
 cat > "$TEST_REPO/main/Dockerfile" <<'EOF'
-FROM node:22-slim AS verify
+FROM node:24-slim AS verify
 WORKDIR /app
 COPY . .
 RUN test -f base.txt
 CMD ["node", "-e", "console.log('verified')"]
 
-FROM node:22-slim
+FROM node:24-slim
 CMD ["node", "-e", "require('node:http').createServer((_req,res)=>res.end('ok')).listen(8080,'0.0.0.0')"]
 EOF
 git -C "$TEST_REPO" add .gitignore main/base.txt main/docker-compose.worktree.yml main/Dockerfile
@@ -171,7 +171,7 @@ printf '== on-demand labeled preview resources ==\n'
 docker volume create "$TEST_MAIN_VOLUME" >/dev/null
 MSYS_NO_PATHCONV=1 docker run --rm \
   -v "$TEST_MAIN_VOLUME:/dst" \
-  node:22-slim sh -c 'printf seeded > /dst/seed.txt'
+  node:24-slim sh -c 'printf seeded > /dst/seed.txt'
 CREATE_PORT="$(
   node -e "const net=require('node:net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})"
 )"
@@ -204,7 +204,7 @@ git config --global --add safe.directory "%(prefix)/$FEATURE_WORKTREE"
 git config --global --add safe.directory "$FEATURE_WORKTREE"
 
 printf '== labeled docker fixture ==\n'
-docker image inspect node:22-slim >/dev/null
+docker image inspect node:24-slim >/dev/null
 create_docker_fixture "$FEATURE"
 
 printf '== merge, verify, and zero-residue cleanup ==\n'
@@ -287,7 +287,7 @@ case "${1:-}" in
         ;;
       inspect)
         case "${3:-}" in
-          node:22-slim) printf 'sha256:node-test\n'; exit 0 ;;
+          node:24-slim) printf 'sha256:node-test\n'; exit 0 ;;
           engram:main-old-test) printf 'sha256:main-old\n'; exit 0 ;;
           engram:pre-old-test) printf 'sha256:pre-old\n'; exit 0 ;;
           engram:a1b2c3d) printf 'sha256:commit-old\n'; exit 0 ;;

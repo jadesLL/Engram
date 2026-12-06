@@ -166,7 +166,7 @@ cd main
 docker build -t engram:<版本> .
 ```
 
-`main/Dockerfile` 是多阶段构建：`build`（装依赖 + 编译 server/web + 写入 `/app/VERSION`）→ `deps`（生产依赖 + better-sqlite3 原生编译）→ `test` / `verify`（跑测试，CI 用）→ 最终运行时镜像（`node:22-slim`，`CMD node dist/index.js`，暴露 8080，数据卷 `/data`）。
+`main/Dockerfile` 是多阶段构建：`build`（装依赖 + 编译 server/web + 写入 `/app/VERSION`）→ `deps`（生产依赖 + better-sqlite3 原生编译）→ `test` / `verify`（跑测试，CI 用）→ 最终运行时镜像（`node:24-slim`，`CMD node dist/index.js`，暴露 8080，数据卷 `/data`）。
 
 只想验证代码而不出镜像时，可以只构建 verify 阶段（typecheck + test 在 `docker build` 期间执行，失败即构建失败）：
 

@@ -44,9 +44,9 @@ function tmpdir(tag) {
 }
 
 test('node.exe 下载地址：npmmirror 优先、官方兜底，目录名是 win-x64（不是 win32-x64）', () => {
-  const urls = rt.nodeExeUrls('22.20.0');
-  assert.equal(urls[0], 'https://registry.npmmirror.com/-/binary/node/v22.20.0/win-x64/node.exe');
-  assert.ok(urls.some((u) => u === 'https://nodejs.org/dist/v22.20.0/win-x64/node.exe'));
+  const urls = rt.nodeExeUrls('24.23.0');
+  assert.equal(urls[0], 'https://registry.npmmirror.com/-/binary/node/v24.23.0/win-x64/node.exe');
+  assert.ok(urls.some((u) => u === 'https://nodejs.org/dist/v24.23.0/win-x64/node.exe'));
   assert.ok(urls.every((u) => u.startsWith('https://')), '只允许 https');
   assert.ok(urls.every((u) => u.includes('/win-x64/node.exe')), 'Windows x64 目录名必须正确');
 });
@@ -82,9 +82,9 @@ test('validateNodeExeFile：校验真实文件（PE 头 + 体积阈值 + sha256�
 test('版本记录：读写往返（打包链用它判断是否已就绪）', () => {
   const dir = tmpdir('record');
   assert.equal(rt.readBundleRecord(dir), null);
-  rt.writeBundleRecord(dir, { version: '22.20.0', sha256: 'a'.repeat(64), bytes: 87000000 });
+  rt.writeBundleRecord(dir, { version: '24.23.0', sha256: 'a'.repeat(64), bytes: 87000000 });
   const record = rt.readBundleRecord(dir);
-  assert.equal(record.version, '22.20.0');
+  assert.equal(record.version, '24.23.0');
   assert.equal(record.bytes, 87000000);
   assert.equal(fs.existsSync(path.join(dir, ...rt.BUNDLED_NODE_REL)), false, '记录不能顺手伪造 node.exe');
 });

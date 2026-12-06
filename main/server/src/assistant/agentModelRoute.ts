@@ -13,7 +13,7 @@ import { CONSOLE_PROFILE, agentSettingsStateFingerprint } from './agentSettings.
  * 于是 MCP 工具返回的图片被投影成占位文本（`model "..." does not declare image input`）——
  * 控制台模型目录里给模型勾的「图片」永远不生效，切默认模型对聊天也是空操作（2026-11-08 实测）。
  *
- * 控制台的默认模型存在 dsh 自己的 `agent-default-model` 设置里，0.2.1-rc.2 只有 dsh 网页端
+ * 控制台的默认模型存在 dsh 自己的 `agent-default-model` 设置里，dsh 0.2.x（含 0.2.2）只有 dsh 网页端
  * 与 headless 读它，SDK 会话不读。所以这里按控制台同一口径把「有效默认模型」读出来，显式交给 SDK：
  *  - 用户在控制台保存过默认模型 → profile patch 顶层 `agent-default-model` 的 config；
  *  - 没保存过 → dsh 自带 bundle 的默认值（`deepseek-flash`，目录里声明了 text+image）。

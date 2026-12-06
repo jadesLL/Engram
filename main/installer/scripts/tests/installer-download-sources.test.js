@@ -79,7 +79,7 @@ for (const [label, urls, zip] of [['MinGit', mingitUrls, mingitZip], ['Node', no
 }
 // 版本号必须出现在 URL 路径里：拼错变量会让所有镜像一起 404，这条是最廉价的拦截
 check('MinGit URL 路径含版本标签', mingitUrls.every((u) => u.includes('/v2.55.0.windows.5/')), mingitUrls[0]);
-check('Node URL 路径含版本目录', nodeUrls.every((u) => u.includes('/v22.20.0/')), nodeUrls[0]);
+check('Node URL 路径含版本目录', nodeUrls.every((u) => u.includes('/v24.23.0/')), nodeUrls[0]);
 
 // 覆盖开关也要在
 check('支持 ENGRAM_MINGIT_URL 覆盖', srcBlock.includes('ENGRAM_MINGIT_URL'));

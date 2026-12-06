@@ -73,7 +73,7 @@
 需要在**发版之外**单独更新。因此它不挂 Release，而是发布到 Gitea generic 包的固定版本
 `latest`——下载链接永不变，每次发布覆盖同名文件。
 
-安装器 exe 现在**内置 Node 22.20.0（便携 zip）与 pnpm 10.20.0**（`resources\runtime\`，由
+安装器 exe 现在**内置 Node 24.23.0（便携 zip）与 pnpm 10.20.0**（`resources\runtime\`，由
 `installer/scripts/prepare-runtime.js` 在打包前生成）：客户机安装不联网下载 Node、也不执行
 `npm install`，避开 Node 22 的 npm.ps1 吞参数（`Unknown command: "file"`）与 pnpm 版本漂移。
 内置运行时约 43MB，安装器 exe 因此增大约 40MB；从仓库直接跑脚本（无内置运行时）才退回旧下载路径。

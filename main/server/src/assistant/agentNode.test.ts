@@ -16,16 +16,16 @@ import {
 
 /** 假 versions：带 electron 即模拟桌面端 ELECTRON_RUN_AS_NODE 纯 Node 模式 */
 function versions(extra: Record<string, string> = {}): NodeJS.ProcessVersions {
-  return { node: '22.19.0', ...extra } as unknown as NodeJS.ProcessVersions;
+  return { node: '24.23.0', ...extra } as unknown as NodeJS.ProcessVersions;
 }
 
 test('parseNodeVersion / nodeMajor：容忍 v 前缀与空白，非法版本按 0 处理', () => {
-  assert.equal(parseNodeVersion('v22.20.0\n'), '22.20.0');
-  assert.equal(parseNodeVersion('22.19.0'), '22.19.0');
+  assert.equal(parseNodeVersion('v24.23.0\n'), '24.23.0');
+  assert.equal(parseNodeVersion('24.23.0'), '24.23.0');
   assert.equal(parseNodeVersion('  v20.1.2  '), '20.1.2');
   assert.equal(parseNodeVersion('not-a-version'), null);
   assert.equal(parseNodeVersion(undefined), null);
-  assert.equal(nodeMajor('22.20.0'), 22);
+  assert.equal(nodeMajor('24.23.0'), 24);
   assert.equal(nodeMajor(''), 0);
 });
 
@@ -92,7 +92,7 @@ test('agentNodeCandidates：进程自身（Electron）即使出现在 PATH 里�
 
 test('agentNodeCandidates：process.execPath 被改指真实 Node 后，默认仍把该 Node 当候选（语音面板回归）', () => {
   // ensureAgentNodeRuntime 成功后会覆盖 process.execPath；此时默认参数不能再拿「当前 execPath」
-  // 当进程自身排除，否则真实 Node 会被自己排除掉，语音面板报「未找到可运行内置 Agent 的 Node.js 20+」。
+  // 当进程自身排除，否则真实 Node 会被自己排除掉，语音面板报「未找到可运行内置 Agent 的 Node.js 24+」。
   const isWin = process.platform === 'win32';
   const fakeNode = path.resolve(isWin ? 'C:/engram/node/node.exe' : '/opt/engram/bin/node');
   const originalExecPath = process.execPath;
@@ -129,17 +129,17 @@ test('nativePathForPlainNode：app.asar → app.asar.unpacked（仅当真实文�
   assert.equal(nativePathForPlainNode('/repo/main/server/node_modules/x/lib/bin.js'), '/repo/main/server/node_modules/x/lib/bin.js');
 });
 
-test('pickUsableAgentNode：跳过探测失败与版本过低，取第一个 >= 20', () => {
+test('pickUsableAgentNode：跳过探测失败与版本过低，取第一个 >= 24', () => {
   const nodes = [
     { path: '/a/node', source: 'path' as const },
     { path: '/b/node', source: 'portable' as const },
     { path: '/c/node', source: 'bundled' as const },
   ];
-  const versions: Record<string, string | null> = { '/a/node': null, '/b/node': '18.19.0', '/c/node': '22.20.0' };
+  const versions: Record<string, string | null> = { '/a/node': null, '/b/node': '22.20.0', '/c/node': '24.23.0' };
   assert.deepEqual(pickUsableAgentNode(nodes, (f) => versions[f] ?? null), {
     path: '/c/node',
     source: 'bundled',
-    version: '22.20.0',
+    version: '24.23.0',
   });
   assert.equal(pickUsableAgentNode(nodes, () => '18.0.0'), null);
 });
@@ -156,7 +156,7 @@ test('ensureAgentNodeRuntime：真实 Node 进程直接用自己的 execPath（D
   assert.equal(status.ok, true);
   assert.equal(status.source, 'process');
   assert.equal(status.path, '/usr/bin/node');
-  assert.equal(status.version, '22.19.0');
+  assert.equal(status.version, '24.23.0');
   resetAgentNodeRuntimeCache();
 });
 
@@ -173,13 +173,13 @@ test('ensureAgentNodeRuntime：Electron 模式覆盖 execPath 指向真实 Node�
     execPath: path.resolve('C:/engram/Engram.exe'),
     probe: () => {
       probes += 1;
-      return '22.20.0';
+      return '24.23.0';
     },
     applyExecPath: (file) => applied.push(file),
   });
   assert.equal(status.ok, true);
   assert.equal(status.source, 'env');
-  assert.equal(status.version, '22.20.0');
+  assert.equal(status.version, '24.23.0');
   assert.deepEqual(applied, [nodeBin]);
   // 缓存：第二次不再探测
   ensureAgentNodeRuntime({ processVersions: versions({ electron: '36.9.5' }), probe: () => null });
@@ -206,5 +206,25 @@ test('ensureAgentNodeRuntime：Electron 模式找不到 Node 时给出可操作�
   assert.equal(applied, 0);
   assert.ok(status.error.includes(AGENT_NODE_MISSING_ERROR));
   assert.ok(status.error.includes('没有找到任何候选 Node'));
+  resetAgentNodeRuntimeCache();
+});
+
+test('ensureAgentNodeRuntime：源码模式进程自身 Node 低于 24 时回退到候选 Node 24', () => {
+  resetAgentNodeRuntimeCache();
+  const applied: string[] = [];
+  const node24 = path.resolve('/opt/engram/bin/node24');
+  const status = ensureAgentNodeRuntime({
+    processVersions: versions({ node: '22.19.0' }), // 无 electron：源码模式跑在旧 Node 上
+    env: { ENGRAM_NODE_BIN: node24 } as NodeJS.ProcessEnv,
+    exists: (p) => p === node24,
+    platform: 'linux',
+    execPath: '/usr/bin/node22',
+    probe: () => '24.23.0',
+    applyExecPath: (file) => applied.push(file),
+  });
+  assert.equal(status.ok, true);
+  assert.equal(status.source, 'env');
+  assert.equal(status.version, '24.23.0');
+  assert.deepEqual(applied, [node24]);
   resetAgentNodeRuntimeCache();
 });

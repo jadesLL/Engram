@@ -70,7 +70,7 @@ Windows PowerShell 必须显式调用 Git Bash（避免命中 WSL 的 `bash.exe`
 
 依赖清单/锁文件未变化而 Docker 离线缓存不足时，`preview-feature.sh` 会用共享 pnpm 在仓库外临时目录构建，把 dist 叠加到当前主运行镜像创建隔离预览；`merge-feature.sh --deploy` 在兼容性检查通过时用同样方式生成主镜像。依赖有变化或兼容检查不通过时直接失败，不得复用旧依赖。Dockerfile 依赖安装层在源码复制之前，清单未变时多个 worktree 共享不可变依赖层和构建缓存。
 
-三个生命周期脚本默认 `network=none` 且要求本机已有 `node:22-slim`。Docker 依赖层缺失时，Windows UNC 环境回退到代码库外本机临时目录，用 pnpm `--offline` 复用已有 store，验证后删除；Docker 和本地离线缓存都不足时直接失败。只有用户明确批准下载环境文件后，才可为当前命令加 `--allow-downloads`——该许可只对本次动作生效。确实无法在 Docker 完成的宿主机原生任务（如 Windows 桌面端打包），经用户同意后可建持久本地依赖环境。
+三个生命周期脚本默认 `network=none` 且要求本机已有 `node:24-slim`。Docker 依赖层缺失时，Windows UNC 环境回退到代码库外本机临时目录，用 pnpm `--offline` 复用已有 store，验证后删除；Docker 和本地离线缓存都不足时直接失败。只有用户明确批准下载环境文件后，才可为当前命令加 `--allow-downloads`——该许可只对本次动作生效。确实无法在 Docker 完成的宿主机原生任务（如 Windows 桌面端打包），经用户同意后可建持久本地依赖环境。
 
 ## 运行资源隔离
 

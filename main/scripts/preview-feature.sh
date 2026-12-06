@@ -182,7 +182,7 @@ else
       --label "com.engram.feature=$FEATURE" \
       -v "$MAIN_VOLUME:/src:ro" \
       -v "$ENGRAM_VOLUME:/dst" \
-      node:22-slim sh -c 'cp -a /src/. /dst/'
+      node:24-slim sh -c 'cp -a /src/. /dst/'
   fi
 fi
 

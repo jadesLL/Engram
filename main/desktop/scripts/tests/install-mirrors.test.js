@@ -34,7 +34,7 @@ assert.equal(
 
 // Docker 构建的系统依赖源也必须显式指定 HTTPS；仅换域名会继承基础镜像的 HTTP。
 const dockerfile = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'Dockerfile'), 'utf8');
-const depsStage = dockerfile.split('FROM node:22-slim AS deps')[1].split('FROM build AS test')[0];
+const depsStage = dockerfile.split('FROM node:24-slim AS deps')[1].split('FROM build AS test')[0];
 for (const host of ['deb.debian.org', 'security.debian.org']) {
   const escapedHost = host.replaceAll('.', '\\.');
   assert.ok(

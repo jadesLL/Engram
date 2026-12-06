@@ -7,7 +7,7 @@
 #   -SilentStart：构建完成后把实例启动到系统托盘（应用内更新从开机自启实例交接时带这个标记，
 #                 否则更新后主窗会弹出来——2026-11-27 用户报「更新后没有静默启动」）。
 #
-# 前置（一次性）：Git + Node 22 + pnpm 在 PATH，本仓库已 clone。
+# 前置（一次性）：Git + Node 24 + pnpm 在 PATH，本仓库已 clone。
 # 数据与配置在 %APPDATA%\@engram\desktop，与打包版共用；本脚本只重建代码，不碰数据。
 # 注意：与打包版共用 userData，受单实例锁互斥——同时只能运行一个，启动前请先退出另一个。
 # 依赖同步（装不装、装什么）统一交给 desktop\scripts\sync-deps.js：按依赖指纹判断，只在依赖
@@ -44,6 +44,15 @@ if ($installRoot -and $installRoot -ne $portableRoot) {
   foreach ($p in @((Join-Path $installRoot 'node'), (Join-Path $installRoot 'pnpm'), (Join-Path $installRoot 'MinGit\cmd'))) {
     if (Test-Path $p) { $env:Path = "$p;$env:Path" }
   }
+}
+
+# 内置 Agent（dsh 0.2.2）要求 Node >= 24.9：便携 Node 还是旧版时先提示重跑安装器，
+# 否则应用能起来但聊天抽屉/控制台会报「未找到 Node.js 24+」。
+$nodeMajor = 0
+try { $nodeMajor = [int]((node -v) -replace '^v(\d+)\..*$', '$1') } catch { }
+if ($nodeMajor -lt 24) {
+  $currentNode = try { node -v } catch { '未安装' }
+  Write-Host "!! 内置 Agent 需要 Node 24+（当前 $currentNode）；重跑 install-engram.ps1 或安装 Node 24 后再更新" -ForegroundColor Yellow
 }
 
 function Step([string]$msg) { Write-Host "`n>> $msg" -ForegroundColor Cyan }

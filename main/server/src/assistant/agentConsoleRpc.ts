@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
  * 原生控制台不再用 iframe：Engram 服务端直接调 dsh web 自己的 HTTP RPC
  * （官方网页界面用的同一套接口，配置仍是 dsh 进程里的那一份，聊天 Agent 直接受益）。
  *
- * 鉴权链路（已在 dsh 0.2.1-rc.2 上实测）：
+ * 鉴权链路（已在 dsh 0.2.2-rc.5 上实测）：
  *  1. dsh web 启动时打印带一次性启动 token 的 URL；
  *  2. GET /?token=<token>（Host = 浏览器访问 Engram 的 authority）会下发 dsh-auth-* cookie；
  *  3. 之后 POST /api/<endpoint>（同一 Host + Origin + cookie）即通过 DSH 的浏览器信任围栏。

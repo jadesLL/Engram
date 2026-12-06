@@ -125,7 +125,7 @@ test('缓存键：随 profile patch 内容变化（控制台改了默认模型�
     fs.mkdirSync(profile, { recursive: true });
     const patch = path.join(profile, 'cordis.patch.yml');
     fs.writeFileSync(patch, '[]\n', 'utf8');
-    const options = { node: '/usr/bin/node', dshBin: '/app/dsh/bin.js', home, version: '0.2.1-rc.2' };
+    const options = { node: '/usr/bin/node', dshBin: '/app/dsh/bin.js', home, version: '0.2.2-rc.5' };
     const before = agentModelRouteCacheKey(options);
     fs.writeFileSync(patch, '- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: deepseek-v4-pro\n', 'utf8');
     const after = agentModelRouteCacheKey(options);
