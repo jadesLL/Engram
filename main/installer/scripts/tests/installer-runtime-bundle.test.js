@@ -35,6 +35,13 @@ const mNode = /const NODE_VERSION = '([^']+)'/.exec(nodeRuntimeLib);
 check('与桌面端随包 Node 版本一致（' + (mNode ? mNode[1] : '?') + '）',
   Boolean(mNode) && mNode[1] === pinned.node, mNode ? mNode[1] : 'not found');
 
+const updateScript = fs.readFileSync(path.join(mainDir, 'scripts', 'update-from-source.ps1'), 'utf8');
+const mUpdateNode = /\$ver = '([^']+)'/.exec(updateScript);
+check('更新脚本自动安装便携 Node（版本与安装器一致）',
+  updateScript.includes('function Ensure-PortableNode24') && Boolean(mUpdateNode) && mUpdateNode[1] === pinned.node,
+  mUpdateNode ? mUpdateNode[1] : 'not found');
+check('更新脚本在构建前调用自动安装', updateScript.includes('\n  Ensure-PortableNode24\n'));
+
 const dockerfile = fs.readFileSync(path.join(mainDir, 'Dockerfile'), 'utf8');
 const mPnpm = /corepack prepare pnpm@([0-9.]+) --activate/.exec(dockerfile);
 check('与 Dockerfile 的 pnpm pin 一致（' + (mPnpm ? mPnpm[1] : '?') + '）',

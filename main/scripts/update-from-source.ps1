@@ -46,13 +46,63 @@ if ($installRoot -and $installRoot -ne $portableRoot) {
   }
 }
 
-# 内置 Agent（dsh 0.2.2）要求 Node >= 24.9：便携 Node 还是旧版时先提示重跑安装器，
-# 否则应用能起来但聊天抽屉/控制台会报「未找到 Node.js 24+」。
-$nodeMajor = 0
-try { $nodeMajor = [int]((node -v) -replace '^v(\d+)\..*$', '$1') } catch { }
-if ($nodeMajor -lt 24) {
-  $currentNode = try { node -v } catch { '未安装' }
-  Write-Host "!! 内置 Agent 需要 Node 24+（当前 $currentNode）；重跑 install-engram.ps1 或安装 Node 24 后再更新" -ForegroundColor Yellow
+# 内置 Agent（dsh 0.2.2）要求 Node >= 24.9。更新时如果便携 Node 还是旧版，直接装好固定版本，
+# 不让客户自己去装环境（版本与 install-engram.ps1 / 桌面随包 Node 保持一致）。
+function Ensure-PortableNode24 {
+  $ver = '24.23.0'
+  $major = 0
+  try { $major = [int]((node -v) -replace '^v(\d+)\..*$', '$1') } catch { }
+  if ($major -ge 24) { return }
+  $nodeDir = Join-Path $portableRoot 'node'
+  Step "内置 Agent 需要 Node $ver：自动安装便携 Node（首次约 35MB）"
+  try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+  # dsh 是真实 node.exe 子进程，主应用退出后它可能还握着旧 node.exe；先按便携路径收掉
+  Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($nodeDir, [System.StringComparison]::OrdinalIgnoreCase) } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Milliseconds 500
+  $zip = "node-v$ver-win-x64.zip"
+  $urls = @(
+    "https://registry.npmmirror.com/-/binary/node/v$ver/$zip",
+    "https://mirrors.huaweicloud.com/nodejs/v$ver/$zip",
+    "https://nodejs.org/dist/v$ver/$zip"
+  )
+  if ($env:ENGRAM_NODE_URL) { $urls = @($env:ENGRAM_NODE_URL) }
+  New-Item -ItemType Directory -Path $portableRoot -Force | Out-Null
+  $tmp = Join-Path $env:TEMP "engram-node-$ver.zip"
+  $downloaded = $false
+  foreach ($url in $urls) {
+    try {
+      Write-Host "   下载 $url"
+      Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri $url -OutFile $tmp
+      $downloaded = $true
+      break
+    } catch {
+      Write-Warning "   下载失败（$url）：$($_.Exception.Message)"
+    }
+  }
+  if (-not $downloaded) { throw "无法下载 Node $ver：所有镜像都不可用" }
+  $extracted = Join-Path $portableRoot "node-v$ver-win-x64"
+  if (Test-Path $extracted) { Remove-Item $extracted -Recurse -Force -ErrorAction SilentlyContinue }
+  Expand-Archive -LiteralPath $tmp -DestinationPath $portableRoot -Force
+  if (-not (Test-Path (Join-Path $extracted 'node.exe'))) { throw "Node 压缩包解压失败：$tmp" }
+  # 先留旧目录再换入；换入失败时恢复，避免把可用的旧运行时弄丢
+  $backup = "$nodeDir.old"
+  if (Test-Path $backup) { Remove-Item $backup -Recurse -Force -ErrorAction SilentlyContinue }
+  if (Test-Path $nodeDir) { Move-Item $nodeDir $backup -Force }
+  try {
+    Move-Item $extracted $nodeDir -Force
+    $got = & (Join-Path $nodeDir 'node.exe') -v
+    if ($got -notmatch '^v24\.') { throw "便携 Node 安装后版本不符：$got" }
+  } catch {
+    if (Test-Path $nodeDir) { Remove-Item $nodeDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $backup) { Move-Item $backup $nodeDir -Force }
+    throw
+  }
+  if (Test-Path $backup) { Remove-Item $backup -Recurse -Force -ErrorAction SilentlyContinue }
+  Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+  $env:Path = "$nodeDir;$env:Path"
+  Write-Host "   ✓ 便携 Node $got 已安装到 $nodeDir" -ForegroundColor Green
 }
 
 function Step([string]$msg) { Write-Host "`n>> $msg" -ForegroundColor Cyan }
@@ -148,6 +198,7 @@ Get-CimInstance Win32_Process -Filter "Name='electron.exe' OR Name='Engram.exe'"
 $updateFailed = $false
 $updateError = ''
 try {
+  Ensure-PortableNode24
   # 2) 同步工作区依赖：依赖指纹变化才 pnpm install --frozen-lockfile（sync-deps.js 判定，
   #    与应用内「检查更新」同一实现；依赖无变化时只打印一行说明）
   Step '同步工作区依赖（依赖变化时 pnpm install --frozen-lockfile）'

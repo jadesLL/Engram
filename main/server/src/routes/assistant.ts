@@ -5,6 +5,7 @@ import { saveChat } from '../lib/chat.js';
 import { subscribeRun } from '../assistant/events.js';
 import { AgentNotConfiguredError, cancelRun, isRunning, RunConflictError, submitMessage } from '../assistant/runner.js';
 import { agentRuntimeStatus } from '../assistant/dshRuntime.js';
+import { ensureAgentNodeReady } from '../assistant/agentNode.js';
 import { chatModelsPayload } from '../assistant/chatModels.js';
 import { AgentQuestionError, answerAgentQuestion } from '../assistant/questions.js';
 import {
@@ -439,6 +440,9 @@ export async function assistantRoutes(app: FastifyInstance) {
     const body = (req.body || {}) as { message?: string; context?: InterfaceContext };
     const message = (body.message || '').trim();
     if (!message) return reply.code(400).send({ error: 'message 不能为空' });
+    // 旧机器缺 Node 24 时先自动下载运行时再起 dsh（首次约 87MB，只发生一次）
+    const node = await ensureAgentNodeReady();
+    if (!node.ok) return reply.code(503).send({ error: node.error });
     try {
       const { run, queued } = submitMessage({ sessionId, message, context: body.context });
       return reply.code(202).send({ run, queued });
@@ -506,6 +510,8 @@ export async function assistantRoutes(app: FastifyInstance) {
     } catch {
       context = undefined;
     }
+    const node = await ensureAgentNodeReady();
+    if (!node.ok) return reply.code(503).send({ error: node.error });
     try {
       const researchTaskId = customerResearchRetryTask(run.id, context?.researchTaskId);
       const { run: next, queued } = submitMessage({ sessionId: run.sessionId, message: message.content, context });

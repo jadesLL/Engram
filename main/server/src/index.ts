@@ -125,7 +125,7 @@ import { startDdnsScheduler, stopDdnsScheduler } from './lib/ddns.js';
 import { startDreamScheduler, stopDreamScheduler } from './assistant/dreamCycle.js';
 import { closeConsoleOnExit } from './assistant/agentConsole.js';
 import { closeAllRuntimes } from './assistant/dshRuntime.js';
-import { ensureAgentNodeRuntime } from './assistant/agentNode.js';
+import { ensureAgentNodeRuntime, prepareAgentNodeRuntime } from './assistant/agentNode.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -301,6 +301,9 @@ async function main() {
       ? `[agent] dsh 运行时 Node：${agentNode.path}（${agentNode.source}，v${agentNode.version}）`
       : `[agent] 未找到可用的 Node.js 运行时：${agentNode.error}`,
   );
+  // 旧机器（源码模式的便携 Node 还是 22）缺 Node 24：后台自动下载到数据目录，不阻塞启动。
+  // 打开 Agent 控制台/发消息时如果还没下完，会在那里等同一份下载（单飞）。
+  prepareAgentNodeRuntime();
   markStartup('agent-node');
   migrate();
   markStartup('migrate');

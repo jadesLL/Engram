@@ -1,6 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { nativePathForPlainNode } from '../lib/asarPath.js';
+import {
+  ensureNodeRuntime,
+  managedNodeBinary,
+  nodeRuntimeStatus,
+  nodeRuntimeSupported,
+} from '../lib/nodeRuntime.js';
+
+export { nativePathForPlainNode };
 
 /**
  * 内置 Agent（dsh）的 Node 运行时解析——桌面端的关键路径。
@@ -49,7 +58,7 @@ const launcherExecPath = process.execPath;
 export const PORTABLE_NODE_REL = ['engram', 'node', 'node.exe'];
 
 /** Node 可执行文件的来源，只用于状态展示与排查 */
-export type AgentNodeSource = 'process' | 'env' | 'bundled' | 'portable' | 'path' | 'none';
+export type AgentNodeSource = 'process' | 'env' | 'bundled' | 'managed' | 'portable' | 'path' | 'none';
 
 export interface AgentNodeStatus {
   ok: boolean;
@@ -71,6 +80,7 @@ export interface AgentNodeOptions {
   env?: NodeJS.ProcessEnv;
   exists?: (file: string) => boolean;
   platform?: NodeJS.Platform;
+  arch?: string;
   /** Electron 的 process.resourcesPath（安装包含 resources/node/node.exe） */
   resourcesPath?: string;
   /** 进程自带的 versions（默认 process.versions） */
@@ -81,6 +91,8 @@ export interface AgentNodeOptions {
   probe?: (file: string) => string | null;
   /** 把 process.execPath 指向真实 Node 的方式（单测注入；默认 defineProperty 覆盖） */
   applyExecPath?: (file: string) => void;
+  /** 托管 Node 路径覆盖（单测注入；默认 <数据目录>/runtime/node/<版本>/node.exe） */
+  managedNodePath?: string;
 }
 
 function nodeBinaryName(platform: NodeJS.Platform): string {
@@ -123,8 +135,11 @@ export function probeNodeVersion(file: string): string | null {
  *
  * 1. ENGRAM_NODE_BIN：desktop 主进程显式传入（安装包 resources/node 或它解析出的便携/系统 Node）；
  * 2. 安装包随包：<resourcesPath>/node/node.exe；
- * 3. 源码模式便携 Node：%LOCALAPPDATA%\engram\node\node.exe（install-engram.ps1 装的）；
- * 4. PATH 里的 node（源码模式机器通常有；桌面安装包也会命中用户自己装的 Node）。
+ * 3. 托管运行时：<数据目录>/runtime/node/<版本>/node.exe（旧机器缺 Node 24 时自动下载）；
+ * 4. 源码模式便携 Node：%LOCALAPPDATA%\engram\node\node.exe（install-engram.ps1 装的）；
+ * 5. PATH 里的 node（源码模式机器通常有；桌面安装包也会命中用户自己装的 Node）。
+ *
+ * 托管运行时排在便携 Node 之前：旧便携 Node 可能还是 22，而托管目录一定是当前要求的 24。
  */
 export function agentNodeCandidates(options: AgentNodeOptions = {}): NodeCandidate[] {
   const env = options.env ?? process.env;
@@ -151,6 +166,7 @@ export function agentNodeCandidates(options: AgentNodeOptions = {}): NodeCandida
 
   push(env.ENGRAM_NODE_BIN, 'env');
   if (options.resourcesPath) push(path.join(options.resourcesPath, 'node', binary), 'bundled');
+  push(options.managedNodePath ?? managedNodeBinary({ platform }), 'managed');
   const localAppData = env.LOCALAPPDATA || env.LocalAppData;
   if (localAppData) push(path.join(localAppData, ...PORTABLE_NODE_REL), 'portable');
   const pathValue = env.PATH || env.Path || '';
@@ -160,22 +176,6 @@ export function agentNodeCandidates(options: AgentNodeOptions = {}): NodeCandida
     push(path.join(dir, binary), 'path');
   }
   return out;
-}
-
-/**
- * 把 app.asar 里的路径换成真实文件路径（app.asar.unpacked）。
- * 非 asar 路径（源码模式 / Docker）原样返回；映射目标不存在也原样返回，交给上层报错。
- */
-export function nativePathForPlainNode(file: string, exists: (p: string) => boolean = fs.existsSync): string {
-  if (!file) return file;
-  const marker = /([\\/])app\.asar([\\/])/;
-  if (!marker.test(file)) return file;
-  const candidate = file.replace(marker, '$1app.asar.unpacked$2');
-  try {
-    return exists(candidate) ? candidate : file;
-  } catch {
-    return file;
-  }
 }
 
 /** 在候选里挑第一个「能跑且版本 >= 24」的 Node（探测函数可注入，便于单测） */
@@ -195,7 +195,7 @@ export function pickUsableAgentNode(
 /** 失败时给用户看的说明（设置页控制台状态会直接显示） */
 export const AGENT_NODE_MISSING_ERROR =
   '未找到可运行内置 Agent 的 Node.js 24+：dsh 0.2.2 起要求 Node >= 24.9（Electron 36 的运行时也不被 dsh 原生模块支持）。' +
-  '源码模式请安装 Node.js 24+（或重跑 install-engram.ps1 装便携 Node）；安装包形态应随包携带 resources/node/node.exe。';
+  'Engram 会自动下载所需运行时；下载失败时可重跑 install-engram.ps1，或自行安装 Node.js 24+。';
 
 let cachedStatus: AgentNodeStatus | null = null;
 
@@ -230,8 +230,14 @@ export function ensureAgentNodeRuntime(options: AgentNodeOptions = {}): AgentNod
   if (!picked) {
     const hint = candidates.length
       ? `候选 Node 都不可用（需要 24+）：${candidates.map((c) => c.path).join('、')}`
-      : '没有找到任何候选 Node（ENGRAM_NODE_BIN / resources/node / 便携 Node / PATH 均为空）';
-    cachedStatus = { ok: false, path: '', source: 'none', version: '', error: `${AGENT_NODE_MISSING_ERROR}（${hint}）` };
+      : '没有找到任何候选 Node（ENGRAM_NODE_BIN / resources/node / 托管运行时 / 便携 Node / PATH 均为空）';
+    cachedStatus = {
+      ok: false,
+      path: '',
+      source: 'none',
+      version: '',
+      error: `${AGENT_NODE_MISSING_ERROR}（${hint}）${managedNodeHint()}`,
+    };
     return cachedStatus;
   }
 
@@ -263,4 +269,69 @@ export function ensureAgentNodeRuntime(options: AgentNodeOptions = {}): AgentNod
 
   cachedStatus = { ok: true, path: picked.path, source: picked.source, version: picked.version, error: '' };
   return cachedStatus;
+}
+
+/** 缺 Node 时补一句「Engram 会自动装」的说明（Windows 支持托管下载时） */
+function managedNodeHint(): string {
+  const runtime = nodeRuntimeStatus();
+  if (!runtime.supported) return '';
+  if (runtime.phase === 'downloading') {
+    const done = Math.round(runtime.downloadedBytes / 1048576);
+    const total = Math.round(runtime.totalBytes / 1048576);
+    return `；Engram 正在自动下载 Node ${runtime.version} 运行时（${done}/${total}MB），完成后重试即可`;
+  }
+  if (runtime.phase === 'error') {
+    return `；Node ${runtime.version} 运行时自动下载失败：${runtime.error}`;
+  }
+  return `；Engram 会自动下载 Node ${runtime.version} 运行环境（首次约 87MB），完成后重试即可`;
+}
+
+/**
+ * 异步版：没有可用 Node 时，先把托管运行时下载好再重新解析。
+ *
+ * 控制台启动、聊天发送这类可以 await 的入口用它——客户不需要知道「先去装 Node」，
+ * 首次打开 Agent 时等一次下载即可；Docker / 已有 Node 24 的机器直接返回，不触发下载。
+ */
+export async function ensureAgentNodeReady(
+  options: AgentNodeOptions = {},
+  deps: { provision?: () => Promise<unknown> } = {},
+): Promise<AgentNodeStatus> {
+  const status = ensureAgentNodeRuntime(options);
+  if (status.ok || !nodeRuntimeSupported({ platform: options.platform, arch: options.arch })) return status;
+  try {
+    await (deps.provision ?? (() => ensureNodeRuntime()))();
+  } catch (error) {
+    return {
+      ...status,
+      error: `${status.error}（Node ${nodeRuntimeVersion()} 运行时自动下载失败：${(error as Error)?.message || error}）`,
+    };
+  }
+  resetAgentNodeRuntimeCache();
+  return ensureAgentNodeRuntime(options);
+}
+
+/**
+ * 启动时后台准备托管 Node 运行时：已有可用 Node（含随包/系统 24）时什么都不做；
+ * 旧机器缺 24 时自动下载到数据目录，完成后清掉解析缓存，无需客户装环境。
+ */
+export function prepareAgentNodeRuntime(options: AgentNodeOptions = {}): void {
+  if (!nodeRuntimeSupported({ platform: options.platform, arch: options.arch })) return;
+  const status = ensureAgentNodeRuntime(options);
+  if (status.ok) return;
+  const runtime = nodeRuntimeStatus();
+  if (runtime.phase === 'downloading' || runtime.phase === 'installing') return;
+  console.info(`[agent] ${status.error}`);
+  console.info(`[agent] 开始自动下载 Node ${runtime.version} 运行时（约 87MB，仅首次）…`);
+  void ensureNodeRuntime()
+    .then((ready) => {
+      resetAgentNodeRuntimeCache();
+      console.info(`[agent] Node ${runtime.version} 运行时已就绪：${ready.binary}`);
+    })
+    .catch((error) => {
+      console.warn(`[agent] Node 运行时自动下载失败：${(error as Error)?.message || error}`);
+    });
+}
+
+function nodeRuntimeVersion(): string {
+  return nodeRuntimeStatus().version;
 }
