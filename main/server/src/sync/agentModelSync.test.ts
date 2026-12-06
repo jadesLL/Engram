@@ -292,3 +292,95 @@ test('坏偏好值不抛：mergePreference 拒绝坏结构，应用入口静默�
   // 其它 key 完全不受影响
   await sync.onAgentModelPreferenceApplied('theme', Date.now());
 });
+
+/* ------------------------------------------------------------------ *
+ * 删除提供商跨端生效：本机墓碑 + 远端应用
+ * ------------------------------------------------------------------ */
+
+/** 用最小 dsh 配置重写本机两个文件（模拟用户在模型面板增删提供商后的落盘状态） */
+function writeHomeConfig(providers: Array<{ id: string; displayName?: string; apiKeyEnv?: string; key?: string }>): void {
+  const lines = ['- id: llm-pi-ai', '  config:', '    providers:'];
+  for (const provider of providers) {
+    lines.push(`      ${provider.id}:`);
+    if (provider.displayName) lines.push(`        displayName: ${provider.displayName}`);
+    if (provider.apiKeyEnv) lines.push(`        apiKeyEnv: ${provider.apiKeyEnv}`);
+    lines.push('        models:', `        - id: ${provider.id}-model`);
+  }
+  fs.writeFileSync(patchPath(), lines.join('\n') + '\n', 'utf8');
+  const refs = providers
+    .filter((provider) => provider.key)
+    .map((provider) => `  ${provider.apiKeyEnv}: '${provider.key}'`);
+  fs.writeFileSync(credentialsPath(), ['version: 1', 'refs:', ...refs].join('\n') + '\n', 'utf8');
+}
+
+test('markAgentProviderDeleted：写墓碑并立即镜像，删掉的提供商不再出现在载荷里', () => {
+  writeHomeConfig([
+    { id: 'alpha', displayName: 'Alpha', apiKeyEnv: 'ALPHA_API_KEY', key: 'sk-alpha' },
+    { id: 'beta', displayName: 'Beta', apiKeyEnv: 'BETA_API_KEY', key: 'sk-beta' },
+  ]);
+  setSetting('agent_model_sync_digest', '');
+  assert.equal(sync.mirrorAgentModelConfig(), true);
+
+  // 用户删除 beta：dsh 文件里已经没有它，BFF 删除成功后再标记墓碑
+  writeHomeConfig([{ id: 'alpha', displayName: 'Alpha', apiKeyEnv: 'ALPHA_API_KEY', key: 'sk-alpha' }]);
+  const before = oplogCount();
+  assert.equal(sync.markAgentProviderDeleted('beta'), true);
+  assert.equal(oplogCount(), before + 1, '删除要立刻入队');
+  const preference = preferences.preferenceValue('agent_model_config');
+  const parsed = agentModelConfig.parseAgentModelConfig(preference!.value);
+  assert.ok(parsed);
+  assert.deepEqual(Object.keys(parsed!.providers).sort(), ['alpha']);
+  assert.ok((parsed!.removedProviders?.beta ?? 0) > 0, '墓碑写进载荷');
+  assert.equal(parsed!.keys.BETA_API_KEY, undefined, '被删提供商的 Key 不再随载荷下发');
+  // 墓碑在后续镜像里保留（不会因为本机文件里没有就丢）
+  assert.equal(sync.mirrorAgentModelConfig(), false, 'digest 未变，不应重复推送');
+  assert.ok((agentModelConfig.parseAgentModelConfig(getSetting('agent_model_config'))!.removedProviders?.beta ?? 0) > 0);
+});
+
+test('markAgentProviderDeleted：重新添加同 id 的提供商后墓碑作废', () => {
+  writeHomeConfig([
+    { id: 'alpha', displayName: 'Alpha', apiKeyEnv: 'ALPHA_API_KEY', key: 'sk-alpha' },
+    { id: 'beta', displayName: 'Beta 重加', apiKeyEnv: 'BETA_API_KEY', key: 'sk-beta-new' },
+  ]);
+  assert.equal(sync.mirrorAgentModelConfig(), true);
+  const parsed = agentModelConfig.parseAgentModelConfig(preferences.preferenceValue('agent_model_config')!.value);
+  assert.ok(parsed);
+  assert.ok(parsed!.providers.beta, '重新添加的提供商回到载荷里');
+  assert.equal(parsed!.removedProviders, undefined, '墓碑必须作废，否则会被自己的镜像再删一次');
+});
+
+test('应用远端墓碑：本机删除提供商与它的专用 Key，写回偏好并收敛不回推', async () => {
+  const remote = agentModelConfig.normalizeAgentModelConfig({
+    version: 1,
+    providers: {
+      alpha: { displayName: 'Alpha 远端', apiKeyEnv: 'ALPHA_API_KEY', models: [{ id: 'alpha-model' }] },
+    },
+    official: {},
+    keys: { ALPHA_API_KEY: 'sk-alpha' },
+    removedProviders: { beta: Date.now() },
+  });
+  assert.ok(remote);
+  const remoteUpdatedAt = Date.now() + 6_000_000;
+  const before = oplogCount();
+  assert.equal(preferences.mergePreference('agent_model_config', {
+    value: agentModelConfig.stableStringify(remote),
+    updatedAt: remoteUpdatedAt,
+    nodeId: 'remote-node-delete',
+  }), true);
+
+  await waitFor('远端墓碑把 beta 从本机 patch 删掉', () =>
+    !fs.readFileSync(patchPath(), 'utf8').includes('beta:'));
+  const patchText = fs.readFileSync(patchPath(), 'utf8');
+  assert.ok(patchText.includes('alpha:'), '其它提供商保留');
+  assert.ok(patchText.includes('Alpha 远端'), '远端字段照常生效');
+  const credentialsText = fs.readFileSync(credentialsPath(), 'utf8');
+  assert.ok(!credentialsText.includes('BETA_API_KEY'), '被删提供商的专用 Key 一并移除');
+  assert.ok(credentialsText.includes('ALPHA_API_KEY'));
+
+  const preference = preferences.preferenceValue('agent_model_config');
+  const parsed = agentModelConfig.parseAgentModelConfig(preference!.value);
+  assert.ok(parsed);
+  assert.equal(parsed!.providers.beta, undefined);
+  assert.ok((parsed!.removedProviders?.beta ?? 0) > 0, '墓碑继续留在偏好里，避免被旧载荷顶回来');
+  assert.equal(oplogCount(), before, '本机没有独有内容：合并结果与远端一致，不回推');
+});

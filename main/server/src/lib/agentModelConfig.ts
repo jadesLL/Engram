@@ -37,6 +37,8 @@ import {
 export const AGENT_MODEL_CONFIG_KEY = 'agent_model_config';
 /** 同步值上限（契约 256KB；mergePreference 另有 1MB 兜底） */
 export const AGENT_MODEL_CONFIG_MAX_BYTES = 256 * 1024;
+/** 删除墓碑保留时长：过期墓碑不再随载荷传输（防止载荷随时间无限增长） */
+export const AGENT_MODEL_TOMBSTONE_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 
 /** 第三方 / 自定义提供商的模型条目（dsh llm-pi-ai 的 models） */
 export interface SyncedProviderModel {
@@ -91,11 +93,28 @@ export interface SyncedAgentModelConfig {
   providers: Record<string, SyncedProviderConfig>;
   default: SyncedDefaultModel;
   keys: Record<string, string>;
+  /**
+   * 已删除提供商的墓碑：providerId → 删除时间（ms）。
+   *
+   * 并集合并无法表达「删除」：没有这个字段时，任何一端删掉的提供商都会被仍持有它的
+   * 对端在下一轮合并里带回来（2026-12-06 用户报「密钥删了又被同步回来」）。
+   * 墓碑只描述「删除动作」、不改并集语义：远端载荷里仍列出的提供商视为重新添加，
+   * 以远端为准丢掉本地墓碑；老载荷没有该字段 = 没有删除记录，行为与之前一致。
+   */
+  removedProviders?: Record<string, number>;
 }
 
 export interface AgentModelWriteResult {
   patchChanged: boolean;
   credentialsChanged: boolean;
+}
+
+/** 写回时的删除动作（远端墓碑 / 本机显式删除） */
+export interface AgentModelWriteOptions {
+  /** 要从本机 patch 里删掉的提供商 id */
+  removeProviders?: string[];
+  /** 要从本机凭据文件里删掉的 ref（已被删除的提供商专用且不再被引用） */
+  removeKeys?: string[];
 }
 
 /* ------------------------------------------------------------------ *
@@ -490,7 +509,23 @@ export function normalizeAgentModelConfig(input: unknown): SyncedAgentModelConfi
       if (typeof value === 'string' && value.length > 0) keys[ref] = value;
     }
   }
-  return { version: 1, official, providers, default: defaultModel, keys };
+  // 删除墓碑：只接受合法 providerId 与正整数时间戳，坏值直接丢弃（不传播脏数据）
+  const removedProviders: Record<string, number> = {};
+  if (isPlainObject(input.removedProviders)) {
+    for (const [id, ts] of Object.entries(input.removedProviders)) {
+      if (!/^[A-Za-z0-9._-]+$/.test(id)) continue;
+      if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) continue;
+      removedProviders[id] = Math.floor(ts);
+    }
+  }
+  return {
+    version: 1,
+    official,
+    providers,
+    default: defaultModel,
+    keys,
+    ...(Object.keys(removedProviders).length ? { removedProviders } : {}),
+  };
 }
 
 /** 偏好项字符串 → 同步结构（坏 JSON / 坏结构返回 null） */
@@ -523,9 +558,39 @@ function mergeProvider(local: SyncedProviderConfig, remote: SyncedProviderConfig
   return merged;
 }
 
+/** 一份配置里仍被引用到的 Key ref（provider 的 apiKeyEnv 或官方 apiKeyEnv） */
+function referencedKeyRefs(config: Pick<SyncedAgentModelConfig, 'providers' | 'official'>): Set<string> {
+  const refs = new Set<string>();
+  for (const [id, provider] of Object.entries(config.providers)) refs.add(modelKeyRef(id, provider.apiKeyEnv));
+  if (Object.keys(config.official).length > 0) refs.add(officialKeyRef(config.official));
+  return refs;
+}
+
+/** 有效墓碑：只保留合法时间戳、未过期，且本机没有重新添加的提供商 */
+export function usableTombstones(
+  tombstones: Record<string, number> | undefined,
+  liveProviders: Record<string, SyncedProviderConfig>
+): Record<string, number> {
+  const now = Date.now();
+  const out: Record<string, number> = {};
+  for (const [id, ts] of Object.entries(tombstones ?? {})) {
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    if (now - ts >= AGENT_MODEL_TOMBSTONE_TTL_MS) continue;
+    if (liveProviders[id]) continue;
+    out[id] = ts;
+  }
+  return out;
+}
+
 /**
- * 合并口径 = 并集：本机独有保留；同 provider id / 同 key ref 远端胜；
- * official 只在远端有值时才覆盖；删除不传播（删掉的提供商会由对端带回来）。
+ * 合并口径 = 并集 + 删除墓碑：
+ * - 本机独有保留；同 provider id / 同 key ref 远端胜；official 只在远端有值时才覆盖；
+ * - 墓碑描述「删除动作」：远端载荷里仍列出某提供商 = 对端认为它还在（或重新添加过），
+ *   以远端为准丢掉该 id 的墓碑；其余墓碑把合并结果里对应提供商删掉，
+ *   它专用的 Key 也一并移除（仍被其它提供商 / 官方配置引用的保留）。
+ *
+ * 远端载荷是 LWW 的最新一份（mergePreference 只在远端 updatedAt 更新时才应用），
+ * 因此「远端没有列出 + 墓碑在远端」就是一次比本机更晚的删除，不需要再比时间戳。
  *
  * 默认模型不参与同步：结果里的 `default` 恒为空，写回时也不会碰 `agent-default-model`。
  * 对话模型（会话行 `model_route`）是另一条本地数据，根本不进同步载荷。
@@ -544,12 +609,40 @@ export function mergeAgentModelConfig(
   if (remote.official.baseURL !== undefined) official.baseURL = remote.official.baseURL;
   if (remote.official.maxTokens !== undefined) official.maxTokens = remote.official.maxTokens;
   if (remote.official.models !== undefined) official.models = remote.official.models.map((model) => ({ ...model }));
+
+  // 墓碑：先合并且只保留合法 / 未过期的；再按「这一侧是否仍列出该提供商」清掉已重新添加的墓碑。
+  // 注意不能用并集后的 providers 过滤——本机仍持有的提供商正是要被远端墓碑删掉的对象。
+  const tombstones = usableTombstones(
+    { ...(local.removedProviders ?? {}), ...(remote.removedProviders ?? {}) },
+    {}
+  );
+  // 远端载荷（LWW 最新的一份）仍列出该提供商 = 对端认为它还在（或重新添加过），以远端为准
+  for (const id of Object.keys(remote.providers)) delete tombstones[id];
+  // 本机有该提供商、远端也没打算删它 → 本地墓碑是陈旧的（本机重新添加过）
+  for (const id of Object.keys(local.providers)) {
+    const remoteDeletes = remote.removedProviders?.[id] !== undefined && !remote.providers[id];
+    if (!remoteDeletes) delete tombstones[id];
+  }
+
+  const removedRefs = new Set<string>();
+  for (const id of Object.keys(tombstones)) {
+    const provider = providers[id];
+    if (!provider) continue;
+    removedRefs.add(modelKeyRef(id, provider.apiKeyEnv));
+    delete providers[id];
+  }
+  const liveRefs = referencedKeyRefs({ providers, official });
+  const keys: Record<string, string> = { ...local.keys, ...remote.keys };
+  for (const ref of removedRefs) {
+    if (!liveRefs.has(ref)) delete keys[ref];
+  }
   return {
     version: 1,
     official,
     providers,
     default: { provider: '', model: '' },
-    keys: { ...local.keys, ...remote.keys },
+    keys,
+    ...(Object.keys(tombstones).length ? { removedProviders: tombstones } : {}),
   };
 }
 
@@ -801,6 +894,31 @@ function setProviderModels(lines: string[], providerId: string, models: SyncedPr
   return lines;
 }
 
+/**
+ * 删除 llm-pi-ai providers 下的某个提供商块（含它的 models 等子行）。
+ *
+ * 删到 providers 映射为空时收成 `providers: {}`：`providers:` 后面没有子项在 YAML 里是 null，
+ * 与 dsh 期望的「映射」语义不一致；显式空映射对老版本也更安全。
+ */
+function removeProviderBlock(lines: string[], providerId: string): string[] {
+  const location = locateProvider(lines, providerId);
+  if (!location) return lines;
+  lines.splice(location.providerLine, location.providerEnd - location.providerLine);
+  // 重新定位（上面的 splice 让行号整体前移）：映射空了就写成 `providers: {}`
+  const block = findTopLevelEntry(lines, 'llm-pi-ai');
+  if (!block) return lines;
+  const config = findConfigRange(lines, block);
+  if (!config) return lines;
+  const providersLine = mappingEntries(lines, config.start, config.end, config.indent + 2)
+    .find((item) => item.key === 'providers');
+  if (!providersLine) return lines;
+  const remaining = mappingEntries(lines, providersLine.line + 1, providersLine.end, config.indent + 4);
+  if (remaining.length === 0) {
+    lines[providersLine.line] = ' '.repeat(config.indent + 2) + 'providers: {}';
+  }
+  return lines;
+}
+
 /** 序列化一个完整 provider 块（远端独有、本机要新增时用） */
 function serializeProviderBlock(providerId: string, provider: SyncedProviderConfig, idIndent: number): string[] {
   const fieldIndent = idIndent + 2;
@@ -883,8 +1001,14 @@ function editOfficialEntry(lines: string[], official: SyncedOfficialConfig): str
  * 新建条目时会把 dsh 模板末尾的 `[]` 占位行一起去掉（见 EMPTY_ARRAY_PLACEHOLDER）；
  * 已经坏掉的文件（占位行 + 条目并存）在这里顺带修好。
  */
-export function applyAgentModelConfigToPatch(text: string, config: SyncedAgentModelConfig): string {
+export function applyAgentModelConfigToPatch(
+  text: string,
+  config: SyncedAgentModelConfig,
+  removeProviders: string[] = []
+): string {
   let lines = splitLines(text);
+  // 先删墓碑里的提供商，再合并目录：删完行号整体前移，后面的定位函数都会重新读当前行数组
+  for (const providerId of removeProviders) lines = removeProviderBlock(lines, providerId);
   if (Object.keys(config.providers).length) lines = editProvidersEntry(lines, config.providers);
   if (Object.keys(config.official).length) lines = editOfficialEntry(lines, config.official);
   lines = repairEmptyArrayPlaceholder(lines);
@@ -899,12 +1023,20 @@ export function applyAgentModelConfigToPatch(text: string, config: SyncedAgentMo
  * ------------------------------------------------------------------ */
 
 /** 同步结构里的 keys → 新的凭据文本（保留 version / records 等段落） */
-export function applyAgentModelConfigToCredentials(text: string, keys: Record<string, string>): string {
-  if (!Object.keys(keys).length) return text;
+export function applyAgentModelConfigToCredentials(
+  text: string,
+  keys: Record<string, string>,
+  removeKeys: string[] = []
+): string {
+  if (!Object.keys(keys).length && !removeKeys.length) return text;
   const lines = splitLines(text);
   const existing = parseCredentialRefs(text);
   // 同 ref 远端胜；本机其它凭据（browser-session 等）原样保留
   const merged: Record<string, string> = { ...existing, ...keys };
+  // 删除墓碑带来的 ref：这次载荷仍给出新值就以载荷为准（= 重新添加），否则从凭据文件移除
+  for (const ref of removeKeys) {
+    if (!(ref in keys)) delete merged[ref];
+  }
   // 内容没变就原样返回：否则每次同步都会把 flow map 重排成「块状 + 排序」，文本一变
   // 就被判成 changed，导致凭据文件在两端之间反复改写（与 patch 的幂等口径不一致）
   const existingRefs = Object.keys(existing).sort();
@@ -912,8 +1044,10 @@ export function applyAgentModelConfigToCredentials(text: string, keys: Record<st
   const unchanged = existingRefs.length === mergedRefs.length
     && mergedRefs.every((ref) => existing[ref] === merged[ref]);
   if (unchanged) return text;
-  const refs = mergedRefs;
-  const refLines = ['refs:', ...refs.map((ref) => '  ' + ref + ": '" + merged[ref].replace(/'/g, "''") + "'")];
+  // 空映射写成 `refs: {}`：`refs:` 后面没有子项在 YAML 里是 null，dsh 侧按「映射」读取
+  const refLines = mergedRefs.length
+    ? ['refs:', ...mergedRefs.map((ref) => '  ' + ref + ": '" + merged[ref].replace(/'/g, "''") + "'")]
+    : ['refs: {}'];
   let refsIndex = -1;
   for (let index = 0; index < lines.length; index += 1) {
     if (/^refs:\s*(#.*)?$/.test(lines[index])) {
@@ -963,15 +1097,19 @@ function writeWithBackup(file: string, text: string): void {
  * 把合并后的配置写回本机 dsh 的两个文件（写前各留 .engram-bak）。
  * 失败时抛出 Error（由调用方记 pending + warn，不能把同步轮打断）。
  */
-export function writeAgentModelConfig(home: string, config: SyncedAgentModelConfig): AgentModelWriteResult {
+export function writeAgentModelConfig(
+  home: string,
+  config: SyncedAgentModelConfig,
+  options: AgentModelWriteOptions = {}
+): AgentModelWriteResult {
   const patchFile = profilePatchPath(home);
   const credentialsFile = path.join(home, '.credentials.yaml');
   const patchBefore = readText(patchFile);
-  const patchAfter = applyAgentModelConfigToPatch(patchBefore, config);
+  const patchAfter = applyAgentModelConfigToPatch(patchBefore, config, options.removeProviders ?? []);
   // 写后为空说明本来就没内容且这次也没配上：不创建空文件
   const patchChanged = patchAfter.trim().length > 0 && patchAfter !== patchBefore;
   const credentialsBefore = readText(credentialsFile);
-  const credentialsAfter = applyAgentModelConfigToCredentials(credentialsBefore, config.keys);
+  const credentialsAfter = applyAgentModelConfigToCredentials(credentialsBefore, config.keys, options.removeKeys ?? []);
   const credentialsChanged = credentialsAfter !== credentialsBefore;
   if (patchChanged) writeWithBackup(patchFile, patchAfter);
   if (credentialsChanged) writeWithBackup(credentialsFile, credentialsAfter);

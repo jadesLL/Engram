@@ -27,7 +27,9 @@
 - 不同步 dsh 的其它凭据（如 `client-connection/browser-session`）：**只同步模型提供商引用到的 Key**。
 - Android 手机不持有模型 Key：手机不跑 dsh，视频提炼与聊天都在中枢执行（手机只经窄代理读状态、改中枢配置）。
   Kotlin 侧**不加**这些 preference key（未知 key 按现有逻辑跳过，属预期；在 ANDROID.md 写清楚）。
-- 不做「删除提供商」的跨端删除语义：合并是**并集**，删除不同步（文档写明）。
+- 不做「清除单个 Key 但保留提供商」的跨端语义：界面只提供「删除提供商」（连带它的 Key）。
+- 删除传播只覆盖**提供商**（含它专用的 Key）；官方 DeepSeek 配置的 Key 仍按保存 / 留空语义处理。
+- 墓碑需要各端都更新到带删除语义的版本；未升级的一端仍会按并集把它还持有的提供商推回来。
 
 ## 数据契约
 
@@ -56,12 +58,19 @@ interface SyncedAgentModelConfig {
   default: { provider: string; model: string; reasoningEffort?: string };
   /** 只含上面 provider/official 引用到的 Key（ref → 明文），绝不出接口、不进日志 */
   keys: Record<string, string>;
+  /**
+   * 删除墓碑：providerId → 删除时间（ms）。只在「删除提供商」时写入，随载荷一起同步；
+   * 合并时把对应提供商（及它专用的 Key）从结果里移除，从而让删除跨端生效。
+   * 老载荷没有该字段 = 没有删除记录；墓碑保留 180 天，过期不再传输。
+   */
+  removedProviders?: Record<string, number>;
 }
 ```
 
 - 大小上限：`value` ≤ 1MB（`mergePreference` 已有 1MB 限制，沿用；内部再限 256KB 防滥用）。
 - 来源/时间戳用既有 preference meta（`sync_preference:agent_model_config` 里的 updatedAt/nodeId）。
-- 只有本机确实读到了模型配置（providers 或 official 非空）才镜像；空配置不上传。
+- 镜像条件：providers 或 official 非空；**只剩墓碑也要上传**（删掉最后一个提供商时要能同步出去）。
+  空配置且没有墓碑不上传（避免 dsh 目录被重置 / 换机时把「什么都没读到」当成删光配置推给对端）。
 
 ## 本机读取（源）
 
@@ -84,12 +93,14 @@ interface SyncedAgentModelConfig {
 
 1. `profiles/web/cordis.patch.yml`：只处理两个顶层条目
    - `llm-pi-ai`：`config.providers` 与远端合并（同 id 远端胜；本机独有保留）；
+     远端墓碑里的提供商整块删除（删空后写 `providers: {}`）；
    - `llm-deepseek`：远端有值才覆盖对应字段（baseURL / maxTokens / models / apiKeyEnv）；
    - **不写 `agent-default-model`**：默认模型是各端本地选择，同步载荷里的 `default` 一律忽略。
    其余顶层条目、注释、缩进逐字保留（复用 `findTopLevelEntry` + 行列替换；写入前备份
    `cordis.patch.yml.engram-bak`，同一次写覆盖旧备份）。
 2. `.credentials.yaml`：只重写顶层 `refs:` 段（保留 `version`/`records` 等其它段），
    合并后 refs 用块状 map 输出（`REF: 'value'`，值用单引号并把 `'` 转义成 `''`）；
+   墓碑里已被删除、且不再被任何提供商 / 官方配置引用的 ref 从段里移除（删空写 `refs: {}`）；
    同样写前备份 `.credentials.yaml.engram-bak`。
 3. 写完后若控制台在运行（`consoleStatus().running`）调用 `restartConsole()` 让 dsh 重读配置；
    聊天运行时的配置指纹（`agentSettingsStateFingerprint` 含这两个文件）变化会让它下一轮自动重开。
@@ -98,8 +109,15 @@ interface SyncedAgentModelConfig {
 
 ## 合并与回声抑制
 
-- 合并 = **并集**：本机 ∪ 远端；同 provider id / 同 key ref 远端胜；official 远端有值才覆盖；
-  `keys` 并集；`default` 恒为空（不同步）。删除不传播。
+- 合并 = **并集 + 删除墓碑**：本机 ∪ 远端；同 provider id / 同 key ref 远端胜；official 远端有值才覆盖；
+  `keys` 并集；`default` 恒为空（不同步）。
+  - 墓碑（`removedProviders`）随载荷走；合并结果里把墓碑对应的提供商删掉，它专用的 Key 也一并移除
+    （仍被其它提供商 / 官方配置引用的保留）。
+  - 远端载荷仍列出某提供商 = 对端认为它还在（或重新添加过），以远端为准丢掉该 id 的墓碑——
+    远端是 LWW 最新的一份，不需要再比墓碑时间戳。
+  - 墓碑只在**显式删除**（BFF `DELETE /models/providers/:id`）时写入，不从「本机文件里少了」
+    反推删除（dsh 目录被重置 / 换机时不能把空配置当成删光推给对端）；本机重新添加同 id 提供商后
+    墓碑自动作废；墓碑保留 180 天。
 - 回声抑制：维护设置 `agent_model_sync_digest` = 最近一次「已知内容」的 sha256（稳定序列化）。
   - 镜像前：读本机配置 → 若 digest 与存储值相同 → 不写偏好、不入队。
   - 应用远端后：把合并结果写回设置 `agent_model_config`（value = 合并后 JSON），把
@@ -117,7 +135,9 @@ interface SyncedAgentModelConfig {
 2. `GET /api/settings/video-config`（手机窄代理也会打到这里 → 中枢顺带镜像）；
 3. `GET /api/agent-console/models` 与三个保存接口（`PUT /api/agent-console/models/default|official|providers/:id`）
    成功后（BFF 已拿到明文 Key，保存即镜像）；
-4. 本机应用完远端配置后（由上面的 digest 抑制）。
+4. `DELETE /api/agent-console/models/providers/:id`：删除成功后先写墓碑（`removedProviders[id]`）再立即镜像，
+   删除才能跨端生效；
+5. 本机应用完远端配置后（由上面的 digest 抑制）。
 
 应用（偏好 → 本机）：
 - `sync/client.ts` 应用远端 op（`preference` 分支）后、`sync/hub.ts` 处理成员 push（`preference` 分支）
