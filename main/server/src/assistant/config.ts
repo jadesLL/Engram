@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { DATA_DIR } from '../config.js';
 import { getSetting, setSetting } from '../lib/db.js';
 import { credentialsFileHasRefs } from '../lib/credentialsFile.js';
-import { nativePathForPlainNode } from './agentNode.js';
+import { nativePathForPlainNode } from '../lib/asarPath.js';
 import { normalizeAgentPermissionMode, type AgentPermissionMode } from './permissionMode.js';
 
 /**

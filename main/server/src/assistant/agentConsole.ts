@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { agentPermissionMode, agentWorkspaceDir, bundledDshExecutable, bundledDshHome, bundledDshVersion, getAgentConfig } from './config.js';
 import { CONSOLE_PROFILE } from './agentSettings.js';
-import { ensureAgentNodeRuntime } from './agentNode.js';
+import { ensureAgentNodeReady } from './agentNode.js';
 import { cleanupLegacyMcpPatches } from './agentPatch.js';
 import { ensureLocalAgentCli } from '../lib/cliShim.js';
 import { repairProfilePatchPlaceholder } from '../lib/agentModelConfig.js';
@@ -202,8 +202,9 @@ function startConsole(origin: string): Promise<ConsoleStatus> {
   if (starting) return starting;
 
   starting = (async () => {
-    // dsh 必须用真实 Node 拉起（桌面端 Electron 36 的运行时不被 dsh 原生模块支持，见 agentNode.ts）
-    const node = ensureAgentNodeRuntime();
+    // dsh 必须用真实 Node 拉起（桌面端 Electron 36 的运行时不被 dsh 原生模块支持，见 agentNode.ts）；
+    // 旧机器缺 Node 24 时这里等一次自动下载，客户不需要自己装环境
+    const node = await ensureAgentNodeReady();
     if (!node.ok) {
       lastError = node.error;
       throw new Error(lastError);

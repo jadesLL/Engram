@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   AGENT_NODE_MISSING_ERROR,
   agentNodeCandidates,
+  ensureAgentNodeReady,
   ensureAgentNodeRuntime,
   isElectronRuntime,
   nativePathForPlainNode,
@@ -81,11 +82,13 @@ test('agentNodeCandidates：进程自身（Electron）即使出现在 PATH 里�
   // 但显式 ENGRAM_NODE_BIN 指回自己时必须被排除（防止把 Electron 再当 Node 拉起）。
   const isWin = process.platform === 'win32';
   const exe = isWin ? 'C:\\App\\Engram.exe' : '/app/Engram';
+  const managed = path.resolve('/no-such-managed/node.exe');
   const candidates = agentNodeCandidates({
     env: { ENGRAM_NODE_BIN: exe, PATH: '' } as NodeJS.ProcessEnv,
     execPath: exe,
     platform: isWin ? 'win32' : 'linux',
-    exists: () => true,
+    exists: (p) => path.resolve(p) !== managed,
+    managedNodePath: managed,
   });
   assert.deepEqual(candidates, []);
 });
@@ -103,10 +106,12 @@ test('agentNodeCandidates：process.execPath 被改指真实 Node 后，默认�
     enumerable: true,
   });
   try {
+    const managed = path.resolve('/no-such-managed/node.exe');
     const candidates = agentNodeCandidates({
       env: { ENGRAM_NODE_BIN: fakeNode, PATH: '' } as NodeJS.ProcessEnv,
       platform: isWin ? 'win32' : 'linux',
-      exists: () => true,
+      exists: (p) => path.resolve(p) !== managed,
+      managedNodePath: managed,
     });
     assert.deepEqual(candidates, [{ path: fakeNode, source: 'env' }]);
   } finally {
@@ -226,5 +231,85 @@ test('ensureAgentNodeRuntime：源码模式进程自身 Node 低于 24 时回退
   assert.equal(status.source, 'env');
   assert.equal(status.version, '24.23.0');
   assert.deepEqual(applied, [node24]);
+  resetAgentNodeRuntimeCache();
+});
+
+test('agentNodeCandidates：托管 Node 排在便携 Node 之前（旧便携 Node 22 不再被优先选中）', () => {
+  const managed = path.resolve('/data/runtime/node/24.23.0/node.exe');
+  const localAppData = '/home/x/AppData/Local';
+  const portable = path.resolve(localAppData, 'engram', 'node', 'node.exe');
+  const candidates = agentNodeCandidates({
+    env: { LOCALAPPDATA: localAppData, PATH: '' } as NodeJS.ProcessEnv,
+    platform: 'linux',
+    execPath: '/app/Engram.exe',
+    exists: (p) => path.resolve(p) === managed || path.resolve(p) === portable,
+    managedNodePath: managed,
+  });
+  const managedIndex = candidates.findIndex((c) => c.source === 'managed');
+  const portableIndex = candidates.findIndex((c) => c.source === 'portable');
+  assert.ok(managedIndex >= 0, '托管运行时必须在候选里');
+  assert.ok(portableIndex >= 0, '便携 Node 仍应保留兜底');
+  assert.ok(managedIndex < portableIndex, '托管 Node 必须排在旧便携 Node 之前');
+});
+
+test('ensureAgentNodeReady：缺 Node 时先下载托管运行时，再重新解析并覆盖 execPath', async () => {
+  resetAgentNodeRuntimeCache();
+  const managed = path.resolve('/data/runtime/node/24.23.0/node.exe');
+  let installed = false;
+  const applied: string[] = [];
+  const options = {
+    processVersions: versions({ node: '22.19.0', electron: '36.9.5' }),
+    env: { PATH: '' } as NodeJS.ProcessEnv,
+    platform: 'win32' as const,
+    arch: 'x64',
+    execPath: '/data/Engram.exe',
+    exists: (p: string) => installed && path.resolve(p) === managed,
+    probe: () => '24.23.0',
+    applyExecPath: (file: string) => applied.push(file),
+    managedNodePath: managed,
+  };
+  let provisioned = 0;
+  const status = await ensureAgentNodeReady(options, {
+    provision: async () => {
+      provisioned += 1;
+      installed = true;
+    },
+  });
+  assert.equal(provisioned, 1);
+  assert.equal(status.ok, true);
+  assert.equal(status.source, 'managed');
+  assert.equal(status.path, managed);
+  assert.equal(status.version, '24.23.0');
+  assert.deepEqual(applied, [managed]);
+  resetAgentNodeRuntimeCache();
+});
+
+test('ensureAgentNodeReady：自动下载失败时返回可读原因，不覆盖 execPath', async () => {
+  resetAgentNodeRuntimeCache();
+  let applied = 0;
+  const status = await ensureAgentNodeReady(
+    {
+      processVersions: versions({ node: '22.19.0', electron: '36.9.5' }),
+      env: { PATH: '' } as NodeJS.ProcessEnv,
+      platform: 'win32',
+      arch: 'x64',
+      execPath: '/data/Engram.exe',
+      exists: () => false,
+      probe: () => null,
+      applyExecPath: () => {
+        applied += 1;
+      },
+      managedNodePath: path.resolve('/data/runtime/node/24.23.0/node.exe'),
+    },
+    {
+      provision: async () => {
+        throw new Error('所有镜像都不可用');
+      },
+    },
+  );
+  assert.equal(status.ok, false);
+  assert.equal(applied, 0);
+  assert.match(status.error, /自动下载失败/);
+  assert.match(status.error, /所有镜像都不可用/);
   resetAgentNodeRuntimeCache();
 });
