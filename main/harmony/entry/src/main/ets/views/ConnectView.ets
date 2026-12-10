@@ -2,6 +2,7 @@ import { Nav } from '../app/Nav';
 import { AppButton, AppInput, Chip, UI } from '../components/Ui';
 import { AppIcon } from '../components/AppIcon';
 import { Session } from '../data/Session';
+import { SyncService } from '../data/SyncService';
 import { FS, R, S, T } from '../theme/Tokens';
 
 enum ConnectMode {
@@ -238,6 +239,7 @@ export struct ConnectView {
       await Session.instance.bindMember(this.hubUrl, this.token.trim());
       Nav.apply([{ route: 'home', param: '' }]);
       UI.toast('成员绑定成功，开始同步');
+      void SyncService.syncNow();
     } catch (error) {
       this.error = error instanceof Error ? error.message : '绑定失败';
     } finally {

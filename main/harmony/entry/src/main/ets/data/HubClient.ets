@@ -275,6 +275,15 @@ export class HubClient {
     return JSON.parse(text) as FilePreviewPayload;
   }
 
+  async uploadInbox(name: string, content: string): Promise<string> {
+    const encoder = new util.TextEncoder();
+    const data = encoder.encodeInto(content);
+    const fields = new Map<string, string>();
+    fields.set('dir', '');
+    const text = await this.rawMultipart('/api/inbox/upload', name, data.buffer as ArrayBuffer, fields);
+    return text;
+  }
+
   async assistantSessions(): Promise<ChatSession[]> {
     const text = await this.json(http.RequestMethod.GET, '/api/assistant/sessions');
     const parsed = JSON.parse(text) as SessionListPayload;

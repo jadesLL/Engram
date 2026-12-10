@@ -3,6 +3,7 @@ import { LoadingRow } from '../components/Ui';
 import { MarkdownView } from '../components/MarkdownView';
 import { Repo } from '../data/Repo';
 import { FilePreviewPayload } from '../data/HubClient';
+import { Session } from '../data/Session';
 import { FS, S, T } from '../theme/Tokens';
 
 @Component
@@ -12,6 +13,7 @@ export struct FileReaderView {
   @State preview: FilePreviewPayload | null = null;
   @State loading: boolean = true;
   @State error: string = '';
+  @State imageUri: string = '';
 
   aboutToAppear(): void {
     void this.load();
@@ -22,6 +24,9 @@ export struct FileReaderView {
     this.error = '';
     try {
       this.preview = await Repo.filePreview(this.path);
+      if (this.preview.kind === 'image' && Session.instance.isLocal()) {
+        this.imageUri = Repo.localImageUri(this.path);
+      }
     } catch (e) {
       this.error = e instanceof Error ? e.message : '文件加载失败';
     } finally {
@@ -66,7 +71,16 @@ export struct FileReaderView {
               .lineHeight(21)
               .width('100%')
           } else if (this.preview.kind === 'image') {
-            this.placeholder('图片预览', '图片文件已同步到本机，但鸿蒙端图片查看器尚未接入；可先在中枢或桌面版查看。')
+            if (this.imageUri !== '') {
+              Image(this.imageUri)
+                .width('100%')
+                .constraintSize({ maxHeight: 460 })
+                .objectFit(ImageFit.Contain)
+                .borderRadius(10)
+                .backgroundColor(T.track(this.dark))
+            } else {
+              this.placeholder('图片预览', '中枢模式的图片预览需要带登录态取图，当前先在中枢或桌面版查看。')
+            }
           } else if (this.preview.kind === 'pdf' || this.preview.kind === 'office') {
             this.placeholder('文档预览', 'PDF / Office 预览依赖中枢的提取与转换能力，鸿蒙端后续接入。')
           } else {

@@ -298,17 +298,13 @@ export struct HomeView {
   private async send(): Promise<void> {
     const text = this.capture.trim();
     if (text === '' || this.sending) return;
-    if (Session.instance.isHub()) {
-      UI.toast('中枢模式的快速记录暂未接入，先在「收集箱」上传');
-      return;
-    }
     this.sending = true;
     try {
       const stamp = new Date();
       const name = '想法-' + stamp.getFullYear().toString() +
         this.pad(stamp.getMonth() + 1) + this.pad(stamp.getDate()) + '-' +
         this.pad(stamp.getHours()) + this.pad(stamp.getMinutes());
-      await Repo.local.saveInboxText(name, text);
+      await Repo.saveInboxText(name, text);
       this.capture = '';
       UI.toast('已记到收集箱');
       void this.load();

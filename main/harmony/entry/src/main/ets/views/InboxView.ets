@@ -3,7 +3,6 @@ import { AppButton, Chip, EmptyState, LoadingRow, UI } from '../components/Ui';
 import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
 import { InboxItem } from '../data/Models';
-import { Session } from '../data/Session';
 import { FS, R, S, T } from '../theme/Tokens';
 
 interface FilterOption {
@@ -66,9 +65,7 @@ export struct InboxView {
           }
           .width('100%')
 
-          if (!Session.instance.isHub()) {
-            this.captureBar()
-          }
+          this.captureBar()
 
           Row({ space: 6 }) {
             ForEach(FILTERS, (opt: FilterOption) => {
@@ -204,7 +201,7 @@ export struct InboxView {
       const d = new Date();
       const name = '想法-' + d.getFullYear().toString() + this.pad(d.getMonth() + 1) +
         this.pad(d.getDate()) + '-' + this.pad(d.getHours()) + this.pad(d.getMinutes());
-      await Repo.local.saveInboxText(name, text);
+      await Repo.saveInboxText(name, text);
       this.capture = '';
       UI.toast('已记到收集箱');
       await this.load();

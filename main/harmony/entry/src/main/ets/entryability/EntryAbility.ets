@@ -4,6 +4,7 @@ import { window } from '@kit.ArkUI';
 import { LocalStore } from '../data/LocalStore';
 import { Session } from '../data/Session';
 import { Nav } from '../app/Nav';
+import { SyncService } from '../data/SyncService';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'Engram';
@@ -23,6 +24,10 @@ export default class EntryAbility extends UIAbility {
       await LocalStore.instance.init(this.context);
       await Session.instance.init(this.context);
       AppStorage.setOrCreate('bootReady', true);
+      if (Session.instance.isMember()) {
+        // 成员端启动即对账；失败只更新顶栏状态，不阻塞进入应用
+        void SyncService.syncNow();
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : '初始化失败';
       AppStorage.setOrCreate('bootError', message);
@@ -37,6 +42,12 @@ export default class EntryAbility extends UIAbility {
         hilog.error(DOMAIN, TAG, 'loadContent failed: %{public}s', JSON.stringify(err));
       }
     });
+  }
+
+  onForeground(): void {
+    if (Session.instance.isMember()) {
+      void SyncService.syncNow();
+    }
   }
 
   /** 系统返回：先退导航栈，根层交还系统（回桌面/上一个 Ability）。 */

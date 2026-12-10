@@ -29,6 +29,15 @@ interface HubInboxItem {
   error: string;
 }
 
+interface InboxUploadPayload {
+  saved: InboxSavedItem[];
+}
+
+interface InboxSavedItem {
+  path: string;
+  name: string;
+}
+
 interface StatsPayload {
   pages: PageMeta[];
   files: FileMeta[];
@@ -251,9 +260,17 @@ export class Repo {
 
   static async saveInboxText(name: string, content: string): Promise<string> {
     if (Repo.isHub()) {
-      throw new Error('中枢模式的快速记录暂未接入（需要 multipart 上传）；请先在本地保存');
+      const text = await Repo.hub().uploadInbox(name.endsWith('.md') ? name : name + '.md', content);
+      const payload = JSON.parse(text) as InboxUploadPayload;
+      return payload.saved.length > 0 ? payload.saved[0].path : '收集箱/' + name;
     }
-    return await Repo.local.saveInboxText(name, content);
+    const rel = await Repo.local.saveInboxText(name, content);
+    if (Repo.session.isMember()) await Repo.local.enqueue('file', rel);
+    return rel;
+  }
+
+  static localImageUri(path: string): string {
+    return 'file://' + Repo.local.filePath(path);
   }
 
   static kindOfExt(ext: string): string {
