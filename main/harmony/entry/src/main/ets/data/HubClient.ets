@@ -1,0 +1,428 @@
+import { http } from '@kit.NetworkKit';
+import { util } from '@kit.ArkTS';
+import { AuthStatus, Capabilities, ChatSession, PageDetail, PageMeta, SearchHit } from './Models';
+
+interface ResponseHeader {
+  'set-cookie'?: string | string[];
+  'content-type'?: string;
+}
+
+export class HubError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'HubError';
+    this.status = status;
+  }
+}
+
+export class HttpResult {
+  status: number = 0;
+  body: string = '';
+  cookie: string = '';
+}
+
+export interface SseHandlers {
+  onEvent: (event: string, data: string) => void;
+  onDone: () => void;
+  onError: (error: string) => void;
+}
+
+/** 中枢 REST 客户端（owner 登录态用 Cookie；成员同步接口用 Bearer token）。 */
+export class HubClient {
+  baseUrl: string = '';
+  cookie: string = '';
+  bearer: string = '';
+
+  setBase(url: string): void {
+    let clean = url.trim();
+    if (clean.endsWith('/')) clean = clean.substring(0, clean.length - 1);
+    if (clean !== '' && !clean.startsWith('http://') && !clean.startsWith('https://')) {
+      clean = 'http://' + clean;
+    }
+    this.baseUrl = clean;
+  }
+
+  private url(path: string): string {
+    return this.baseUrl + path;
+  }
+
+  private headers(extra: Record<string, string>): Record<string, string> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json'
+    };
+    if (this.cookie !== '') headers['Cookie'] = this.cookie;
+    if (this.bearer !== '') headers['Authorization'] = 'Bearer ' + this.bearer;
+    const keys = Object.keys(extra);
+    for (const key of keys) headers[key] = extra[key];
+    return headers;
+  }
+
+  async raw(method: http.RequestMethod, path: string, body: string = '',
+    extra: Record<string, string> = {}): Promise<HttpResult> {
+    if (this.baseUrl === '') throw new HubError(0, '未填写中枢地址');
+    const request = http.createHttp();
+    const options: http.HttpRequestOptions = {
+      method: method,
+      header: this.headers(extra),
+      connectTimeout: 15000,
+      readTimeout: 60000,
+      expectDataType: http.HttpDataType.STRING,
+      usingCache: false
+    };
+    if (body !== '') options.extraData = body;
+    try {
+      const response = await request.request(this.url(path), options);
+      const result = response.result;
+      const text = typeof result === 'string' ? result : JSON.stringify(result);
+      const header = response.header as ResponseHeader;
+      const result2 = new HttpResult();
+      result2.status = response.responseCode;
+      result2.body = text;
+      result2.cookie = this.parseCookie(header);
+      return result2;
+    } finally {
+      request.destroy();
+    }
+  }
+
+  private parseCookie(header: ResponseHeader): string {
+    // ArkTS 不允许按索引访问接口字段；响应头是动态键，用 JSON 文本取第一条 Cookie
+    const text = JSON.stringify(header);
+    const match = text.match(/"set-cookie":\s*"([^"]+)"/);
+    if (match === null) return '';
+    const first = match[1].split(';')[0];
+    return first.includes('=') ? first : '';
+  }
+
+  async binary(path: string): Promise<ArrayBuffer> {
+    if (this.baseUrl === '') throw new HubError(0, '未填写中枢地址');
+    const request = http.createHttp();
+    const options: http.HttpRequestOptions = {
+      method: http.RequestMethod.GET,
+      header: this.headers({ 'Accept': 'application/octet-stream' }),
+      connectTimeout: 15000,
+      readTimeout: 120000,
+      expectDataType: http.HttpDataType.ARRAY_BUFFER,
+      usingCache: false
+    };
+    try {
+      const response = await request.request(this.url(path), options);
+      if (response.responseCode < 200 || response.responseCode >= 300) {
+        throw new HubError(response.responseCode, '下载失败（HTTP ' + response.responseCode.toString() + '）');
+      }
+      if (response.result instanceof ArrayBuffer) return response.result;
+      throw new HubError(response.responseCode, '下载响应不是二进制');
+    } finally {
+      request.destroy();
+    }
+  }
+
+  async rawMultipart(path: string, fileName: string, data: ArrayBuffer,
+    fields: Map<string, string>): Promise<string> {
+    // 成员推送附件走 multipart；这里仅在同步文件时使用
+    if (this.baseUrl === '') throw new HubError(0, '未填写中枢地址');
+    const boundary = '----engram-harmony-' + Date.now().toString();
+    const encoder = new util.TextEncoder();
+    const headParts: string[] = [];
+    fields.forEach((value: string, key: string): void => {
+      headParts.push('--' + boundary);
+      headParts.push('Content-Disposition: form-data; name="' + key + '"');
+      headParts.push('');
+      headParts.push(value);
+    });
+    headParts.push('--' + boundary);
+    headParts.push('Content-Disposition: form-data; name="file"; filename="' + fileName + '"');
+    headParts.push('Content-Type: application/octet-stream');
+    headParts.push('');
+    const headBytes = encoder.encodeInto(headParts.join('\r\n') + '\r\n');
+    const tailBytes = encoder.encodeInto('\r\n--' + boundary + '--\r\n');
+    const total = new Uint8Array(headBytes.length + data.byteLength + tailBytes.length);
+    total.set(headBytes, 0);
+    total.set(new Uint8Array(data), headBytes.length);
+    total.set(tailBytes, headBytes.length + data.byteLength);
+    const request = http.createHttp();
+    const options: http.HttpRequestOptions = {
+      method: http.RequestMethod.POST,
+      header: this.headers({
+        'Content-Type': 'multipart/form-data; boundary=' + boundary
+      }),
+      extraData: total.buffer as ArrayBuffer,
+      connectTimeout: 15000,
+      readTimeout: 300000,
+      expectDataType: http.HttpDataType.STRING,
+      usingCache: false
+    };
+    try {
+      const response = await request.request(this.url(path), options);
+      const result = response.result;
+      const text = typeof result === 'string' ? result : JSON.stringify(result);
+      if (response.responseCode < 200 || response.responseCode >= 300) {
+        throw new HubError(response.responseCode, this.errorText(text, response.responseCode));
+      }
+      return text;
+    } finally {
+      request.destroy();
+    }
+  }
+
+  async json(method: http.RequestMethod, path: string, body: Object | null = null): Promise<string> {
+    const text = body === null ? '' : JSON.stringify(body);
+    const result = await this.raw(method, path, text);
+    if (result.status < 200 || result.status >= 300) {
+      throw new HubError(result.status, this.errorText(result.body, result.status));
+    }
+    if (result.cookie !== '') this.cookie = result.cookie;
+    return result.body;
+  }
+
+  errorText(raw: string, status: number): string {
+    const text = raw.trim();
+    if (text === '') return '请求失败（HTTP ' + status.toString() + '）';
+    try {
+      const parsed = JSON.parse(text) as ErrorPayload;
+      if (parsed.error !== undefined && parsed.error !== '') return parsed.error;
+      if (parsed.message !== undefined && parsed.message !== '') return parsed.message;
+    } catch (e) {
+      // 非 JSON，原样返回
+    }
+    return text.length > 300 ? text.substring(0, 300) : text;
+  }
+
+  async authStatus(): Promise<AuthStatus> {
+    const text = await this.json(http.RequestMethod.GET, '/api/auth/status');
+    return JSON.parse(text) as AuthStatus;
+  }
+
+  async login(url: string, password: string, setup: boolean): Promise<void> {
+    this.setBase(url);
+    const path = setup ? '/api/auth/setup' : '/api/auth/login';
+    const body: LoginBody = { password: password };
+    await this.json(http.RequestMethod.POST, path, body);
+    // 登录成功后再探一次受保护接口，确认 Cookie 可用
+    await this.json(http.RequestMethod.GET, '/api/pages/tags');
+  }
+
+  async logout(): Promise<void> {
+    try {
+      const body = new EmptyBody();
+      await this.json(http.RequestMethod.POST, '/api/auth/logout', body);
+    } catch (e) {
+      // 离线时也允许本地退出
+    }
+    this.cookie = '';
+  }
+
+  async capabilities(): Promise<Capabilities> {
+    const text = await this.json(http.RequestMethod.GET, '/api/runtime/capabilities');
+    return JSON.parse(text) as Capabilities;
+  }
+
+  async tree(): Promise<string> {
+    return await this.json(http.RequestMethod.GET, '/api/pages/tree');
+  }
+
+  async listPages(dir: string = ''): Promise<PageMeta[]> {
+    const query = dir === '' ? '' : '?dir=' + encodeURIComponent(dir);
+    const text = await this.json(http.RequestMethod.GET, '/api/pages/list' + query);
+    const parsed = JSON.parse(text) as PageListPayload;
+    return parsed.pages;
+  }
+
+  async page(id: string): Promise<PageDetail> {
+    const text = await this.json(http.RequestMethod.GET, '/api/pages/' + encodeURIComponent(id));
+    return JSON.parse(text) as PageDetail;
+  }
+
+  async createPage(dir: string, title: string, type: string): Promise<PageMeta> {
+    const body: PageCreateBody = { dir: dir, title: title, type: type };
+    const text = await this.json(http.RequestMethod.POST, '/api/pages', body);
+    const parsed = JSON.parse(text) as MetaPayload;
+    return parsed.meta;
+  }
+
+  async savePage(id: string, title: string, content: string): Promise<PageMeta> {
+    const body: PageSaveBody = { title: title, content: content };
+    const text = await this.json(http.RequestMethod.PUT, '/api/pages/' + encodeURIComponent(id), body);
+    const parsed = JSON.parse(text) as MetaPayload;
+    return parsed.meta;
+  }
+
+  async deletePage(id: string): Promise<void> {
+    await this.json(http.RequestMethod.DELETE, '/api/pages/' + encodeURIComponent(id));
+  }
+
+  async search(query: string): Promise<SearchHit[]> {
+    const text = await this.json(http.RequestMethod.GET,
+      '/api/search?q=' + encodeURIComponent(query));
+    const parsed = JSON.parse(text) as SearchPayload;
+    return parsed.hits;
+  }
+
+  async files(dir: string, section: string): Promise<FileListPayload> {
+    let query = '';
+    if (dir !== '') query = '?dir=' + encodeURIComponent(dir);
+    else if (section !== '') query = '?section=' + encodeURIComponent(section);
+    const text = await this.json(http.RequestMethod.GET, '/api/files/list' + query);
+    return JSON.parse(text) as FileListPayload;
+  }
+
+  async filePreview(path: string): Promise<FilePreviewPayload> {
+    const text = await this.json(http.RequestMethod.GET,
+      '/api/files/preview?path=' + encodeURIComponent(path));
+    return JSON.parse(text) as FilePreviewPayload;
+  }
+
+  async assistantSessions(): Promise<ChatSession[]> {
+    const text = await this.json(http.RequestMethod.GET, '/api/assistant/sessions');
+    const parsed = JSON.parse(text) as SessionListPayload;
+    return parsed.sessions;
+  }
+
+  async createSession(title: string): Promise<ChatSession> {
+    const body: SessionCreateBody = { title: title };
+    const text = await this.json(http.RequestMethod.POST, '/api/assistant/sessions', body);
+    return JSON.parse(text) as ChatSession;
+  }
+
+  async sessionMessages(id: string): Promise<string> {
+    return await this.json(http.RequestMethod.GET,
+      '/api/assistant/sessions/' + encodeURIComponent(id));
+  }
+
+  /** SSE POST：助手 run / 编辑器 AI 等所有流式接口都用这一条通道。 */
+  stream(path: string, body: Object, handlers: SseHandlers): http.HttpRequest | null {
+    return this.openStream(http.RequestMethod.POST, path, JSON.stringify(body), handlers);
+  }
+
+  /** SSE GET：助手运行事件先建立长连接、再补 snapshot。 */
+  streamGet(path: string, handlers: SseHandlers): http.HttpRequest | null {
+    return this.openStream(http.RequestMethod.GET, path, '', handlers);
+  }
+
+  private openStream(method: http.RequestMethod, path: string, body: string,
+    handlers: SseHandlers): http.HttpRequest | null {
+    if (this.baseUrl === '') {
+      handlers.onError('未填写中枢地址');
+      return null;
+    }
+    const request = http.createHttp();
+    const options: http.HttpRequestOptions = {
+      method: method,
+      header: this.headers({ 'Accept': 'text/event-stream' }),
+      connectTimeout: 15000,
+      readTimeout: 0,
+      expectDataType: http.HttpDataType.STRING,
+      usingCache: false
+    };
+    if (body !== '') options.extraData = body;
+    const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
+    let buffer = '';
+    request.on('dataReceive', (data: ArrayBuffer): void => {
+      buffer += decoder.decodeToString(new Uint8Array(data), { stream: true });
+      for (;;) {
+        const cut = buffer.indexOf('\n\n');
+        if (cut < 0) break;
+        const block = buffer.substring(0, cut);
+        buffer = buffer.substring(cut + 2);
+        this.dispatchSse(block, handlers);
+      }
+    });
+    request.on('dataEnd', (): void => {
+      handlers.onDone();
+      request.destroy();
+    });
+    request.on('dataReceiveProgress', (): void => {
+      // 进度事件不需要展示；保留监听避免部分实现报未处理事件
+    });
+    request.requestInStream(this.url(path), options, (err: Error, code: number): void => {
+      if (err !== undefined && err !== null) {
+        handlers.onError(err.message);
+        request.destroy();
+        return;
+      }
+      if (code < 200 || code >= 300) {
+        handlers.onError('请求失败（HTTP ' + code.toString() + '）');
+        request.destroy();
+      }
+    });
+    return request;
+  }
+
+  private dispatchSse(block: string, handlers: SseHandlers): void {
+    let event = 'message';
+    const dataLines: string[] = [];
+    const lines = block.split('\n');
+    for (const line of lines) {
+      if (line.startsWith('event:')) event = line.substring(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.substring(5).trimStart());
+    }
+    if (dataLines.length > 0) handlers.onEvent(event, dataLines.join('\n'));
+  }
+}
+
+class EmptyBody {
+}
+
+interface LoginBody {
+  password: string;
+}
+
+interface PageCreateBody {
+  dir: string;
+  title: string;
+  type: string;
+}
+
+interface PageSaveBody {
+  title: string;
+  content: string;
+}
+
+interface SessionCreateBody {
+  title: string;
+}
+
+interface ErrorPayload {
+  error?: string;
+  message?: string;
+}
+
+interface PageListPayload {
+  pages: PageMeta[];
+  guideVersion?: number;
+}
+
+interface MetaPayload {
+  meta: PageMeta;
+}
+
+interface SearchPayload {
+  hits: SearchHit[];
+}
+
+export interface FileListPayload {
+  files: FileMetaLite[];
+}
+
+export interface FileMetaLite {
+  id?: string;
+  path: string;
+  name: string;
+  ext: string;
+  size: number;
+  updated_at: string;
+}
+
+export interface FilePreviewPayload {
+  kind: string;
+  ext: string;
+  text?: string;
+  url?: string;
+}
+
+interface SessionListPayload {
+  sessions: ChatSession[];
+}

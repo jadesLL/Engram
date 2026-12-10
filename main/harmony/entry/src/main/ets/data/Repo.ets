@@ -1,0 +1,270 @@
+import { http } from '@kit.NetworkKit';
+import { HubClient, FileMetaLite, FilePreviewPayload } from './HubClient';
+import { LocalStore } from './LocalStore';
+import { Session } from './Session';
+import {
+  FileMeta, InboxItem, LocalStats, PageDetail, PageMeta, SearchHit, TreeNode
+} from './Models';
+
+interface TreePayload {
+  tree: TreeNode[];
+}
+
+interface HubInboxPayload {
+  items: HubInboxItem[];
+}
+
+interface HubInboxItem {
+  path: string;
+  name: string;
+  rel: string;
+  ext: string;
+  size: number;
+  mtime: number;
+  category: string;
+  status: string;
+  derivedPath: string | null;
+  adoptedPath: string | null;
+  hint: string;
+  error: string;
+}
+
+interface StatsPayload {
+  pages: PageMeta[];
+  files: FileMeta[];
+}
+
+/**
+ * 数据门面：local / member 读本机库，hub 直连中枢。
+ * 视图只认这里，不直接判断运行形态。
+ */
+export class Repo {
+  static readonly local: LocalStore = LocalStore.instance;
+  static readonly session: Session = Session.instance;
+
+  static hub(): HubClient {
+    return Repo.session.hub;
+  }
+
+  static isHub(): boolean {
+    return Repo.session.mode === 'hub';
+  }
+
+  static async tree(): Promise<TreeNode[]> {
+    if (Repo.isHub()) {
+      const pagesText = await Repo.hub().json(http.RequestMethod.GET, '/api/pages/list');
+      const pages = (JSON.parse(pagesText) as StatsPayload).pages;
+      const files = await Repo.hubFilesForTree();
+      return Repo.buildTree(pages, files);
+    }
+    return await Repo.local.tree();
+  }
+
+  static async hubFilesForTree(): Promise<FileMeta[]> {
+    const out: FileMeta[] = [];
+    for (const section of ['doc', 'chat', 'idea']) {
+      try {
+        const payload = await Repo.hub().files('', section);
+        for (const f of payload.files) {
+          out.push({
+            id: f.id === undefined ? f.path : f.id, path: f.path, name: f.name, ext: f.ext, size: f.size,
+            updated_at: f.updated_at
+          });
+        }
+      } catch (e) {
+        // 单个分类失败不影响其他分类
+      }
+    }
+    return out;
+  }
+
+  static buildTree(pages: PageMeta[], files: FileMeta[]): TreeNode[] {
+    const dirs = new Map<string, TreeNode>();
+    const roots: TreeNode[] = [];
+    const ensure = (path: string): TreeNode => {
+      const existing = dirs.get(path);
+      if (existing !== undefined) return existing;
+      const name = path.substring(path.lastIndexOf('/') + 1);
+      const node: TreeNode = {
+        name: name, path: path, kind: 'dir', count: 0, id: '', ext: '', children: []
+      };
+      dirs.set(path, node);
+      const parent = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
+      if (parent === '') roots.push(node);
+      else ensure(parent).children.push(node);
+      return node;
+    };
+    ensure('原始资料');
+    ensure('Wiki');
+    ensure('AIWorks');
+    for (const page of pages) {
+      const dirPath = page.path.includes('/') ? page.path.substring(0, page.path.lastIndexOf('/')) : '';
+      if (dirPath === '') continue;
+      const dir = ensure(dirPath);
+      dir.count += 1;
+      dir.children.push({
+        name: page.title, path: page.path, kind: 'page', count: 0, id: page.id, ext: 'md', children: []
+      });
+    }
+    for (const file of files) {
+      if (file.path.startsWith('收集箱/')) continue;
+      const dirPath = file.path.includes('/') ? file.path.substring(0, file.path.lastIndexOf('/')) : '';
+      if (dirPath === '') continue;
+      const dir = ensure(dirPath);
+      dir.count += 1;
+      dir.children.push({
+        name: file.name, path: file.path, kind: 'file', count: 0, id: file.id, ext: file.ext, children: []
+      });
+    }
+    return roots;
+  }
+
+  static async page(id: string): Promise<PageDetail> {
+    if (Repo.isHub()) return await Repo.hub().page(id);
+    const detail = await Repo.local.pageById(id);
+    if (detail === null) throw new Error('页面不存在');
+    return detail;
+  }
+
+  static async pageByPath(path: string): Promise<PageDetail | null> {
+    if (Repo.isHub()) {
+      // 中枢只有按 id 取页；文件名在页面列表里查
+      const pages = await Repo.listPages('');
+      const found = pages.find((p: PageMeta): boolean => p.path === path);
+      if (found === undefined) return null;
+      return await Repo.hub().page(found.id);
+    }
+    return await Repo.local.pageByPath(path);
+  }
+
+  static async listPages(dir: string = ''): Promise<PageMeta[]> {
+    if (Repo.isHub()) return await Repo.hub().listPages(dir);
+    return await Repo.local.listPages(dir);
+  }
+
+  static async createPage(dir: string, title: string, type: string): Promise<PageMeta> {
+    if (Repo.isHub()) return await Repo.hub().createPage(dir, title, type);
+    const meta = await Repo.local.createPage(dir, title, type);
+    if (Repo.session.isMember()) await Repo.local.enqueue('page', meta.path);
+    return meta;
+  }
+
+  static async savePage(id: string, title: string, content: string): Promise<PageMeta> {
+    if (Repo.isHub()) return await Repo.hub().savePage(id, title, content);
+    const before = await Repo.local.pageById(id);
+    const meta = await Repo.local.savePage(id, title, content);
+    if (Repo.session.isMember()) {
+      if (before !== null && before.meta.path !== meta.path) {
+        await Repo.local.enqueue('move', meta.path, before.meta.path);
+      }
+      await Repo.local.enqueue('page', meta.path);
+    }
+    return meta;
+  }
+
+  static async deletePage(id: string): Promise<void> {
+    if (Repo.isHub()) {
+      await Repo.hub().deletePage(id);
+      return;
+    }
+    const before = await Repo.local.pageById(id);
+    await Repo.local.deletePage(id);
+    if (Repo.session.isMember() && before !== null) {
+      await Repo.local.enqueue('delete', before.meta.path);
+    }
+  }
+
+  static async search(query: string): Promise<SearchHit[]> {
+    if (Repo.isHub()) return await Repo.hub().search(query);
+    return await Repo.local.search(query);
+  }
+
+  static async files(dir: string = '', section: string = ''): Promise<FileMeta[]> {
+    if (Repo.isHub()) {
+      const payload = await Repo.hub().files(dir, section);
+      const out: FileMeta[] = [];
+      for (const f of payload.files) {
+        out.push({
+          id: f.id === undefined ? f.path : f.id, path: f.path, name: f.name, ext: f.ext, size: f.size,
+          updated_at: f.updated_at
+        });
+      }
+      return out;
+    }
+    return await Repo.local.listFiles(dir, section);
+  }
+
+  static async filePreview(path: string): Promise<FilePreviewPayload> {
+    if (Repo.isHub()) return await Repo.hub().filePreview(path);
+    const text = Repo.local.readFileText(path);
+    const dot = path.lastIndexOf('.');
+    const ext = dot < 0 ? '' : path.substring(dot + 1).toLowerCase();
+    const kind = Repo.kindOfExt(ext);
+    if (kind === 'text' || kind === 'markdown') {
+      return { kind: kind, ext: ext, text: text };
+    }
+    return { kind: kind, ext: ext, text: '' };
+  }
+
+  static async inbox(): Promise<InboxItem[]> {    if (Repo.isHub()) {
+      const text = await Repo.hub().json(http.RequestMethod.GET, '/api/inbox/items');
+      const payload = JSON.parse(text) as HubInboxPayload;
+      const out: InboxItem[] = [];
+      for (const item of payload.items) {
+        out.push({
+          path: item.path,
+          name: item.name,
+          rel: item.rel,
+          size: item.size,
+          ext: item.ext,
+          updated_at: new Date(item.mtime).toISOString(),
+          kind: Repo.kindOfExt(item.ext),
+          mtime: item.mtime,
+          category: item.category,
+          status: item.status,
+          derivedPath: item.derivedPath === null ? '' : item.derivedPath,
+          adoptedPath: item.adoptedPath === null ? '' : item.adoptedPath,
+          hint: item.hint,
+          error: item.error
+        });
+      }
+      return out;
+    }
+    return await Repo.local.inboxItems();
+  }
+
+  static async stats(): Promise<LocalStats> {
+    if (Repo.isHub()) {
+      const pages = await Repo.hub().listPages('');
+      let inboxCount = 0;
+      try {
+        inboxCount = (await Repo.inbox()).length;
+      } catch (e) {
+        inboxCount = 0;
+      }
+      let words = 0;
+      for (const p of pages) words += p.word_count;
+      return { pages: pages.length, files: 0, inbox: inboxCount, words: words };
+    }
+    return await Repo.local.stats();
+  }
+
+  static async saveInboxText(name: string, content: string): Promise<string> {
+    if (Repo.isHub()) {
+      throw new Error('中枢模式的快速记录暂未接入（需要 multipart 上传）；请先在本地保存');
+    }
+    return await Repo.local.saveInboxText(name, content);
+  }
+
+  static kindOfExt(ext: string): string {
+    const e = ext.toLowerCase();
+    if (e === 'md' || e === 'markdown') return 'markdown';
+    if (e === 'txt' || e === 'json' || e === 'log' || e === 'yaml' || e === 'yml' || e === 'csv') return 'text';
+    if (e === 'png' || e === 'jpg' || e === 'jpeg' || e === 'gif' || e === 'webp' || e === 'svg' || e === 'bmp' || e === 'heic') return 'image';
+    if (e === 'pdf') return 'pdf';
+    if (e === 'doc' || e === 'docx' || e === 'xls' || e === 'xlsx' || e === 'ppt' || e === 'pptx') return 'office';
+    if (e === 'mp4' || e === 'mov' || e === 'webm' || e === 'mkv' || e === 'mp3' || e === 'm4a' || e === 'wav') return 'media';
+    if (e === 'zip' || e === 'rar' || e === '7z' || e === 'tar' || e === 'gz') return 'archive';
+    return 'other';
+  }
+}

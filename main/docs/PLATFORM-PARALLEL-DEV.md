@@ -5,6 +5,8 @@
 > **配套**：开发规则见根 [`AGENTS.md`](../../AGENTS.md)、[`main/AGENTS.md`](../AGENTS.md)；worktree 生命周期见 [`WORKTREES.md`](../WORKTREES.md)；构建发版见 [`BUILDING.md`](./BUILDING.md)、[`GITEA-CI.md`](./GITEA-CI.md)；Android 细节见 [`ANDROID.md`](./ANDROID.md)；手机滞后清单见 [`MOBILE-SYNC-LEDGER.md`](./MOBILE-SYNC-LEDGER.md)。
 > **状态**：2026-11-02 制定（对应 v1.5.6）。规则生效后，所有开发 Agent 与维护者都必须按本文件执行。
 
+> **鸿蒙原生端（开发中）**：`main/harmony/` 是第四个运行壳（HarmonyOS NEXT + ArkTS/ArkUI，不用 WebView）。它复用同一套设计令牌与数据模型，但 UI 与本地数据层是原生实现；能力边界、构建方式与当前路线图见 [`HARMONY.md`](./HARMONY.md)。在鸿蒙端正式并入发版前，本文档的 A–F 分类与 Android 滞后清单仍只约束 Android。
+
 ---
 
 ## 0. 一页纸

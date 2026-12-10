@@ -1,0 +1,26 @@
+# Engram HarmonyOS NEXT（ArkUI 原生）
+
+详见 [`../docs/HARMONY.md`](../docs/HARMONY.md)。这里只放最短上手说明。
+
+## 打开
+
+用 DevEco Studio 打开本目录（`main/harmony`），SDK 选 HarmonyOS `5.0.0(12)` 或更高，配置自动签名后运行 `entry`。
+
+## 本地编译验证（无 DevEco）
+
+```bash
+cd main/harmony
+OHOS_BASE_SDK_HOME=/path/to/sdk \
+JAVA_HOME=/path/to/jdk \
+HVIGOR_BIN=/path/to/@ohos/hvigor/bin/hvigor.js \
+bash scripts/build-openharmony.sh
+```
+
+Windows 下可用 Git Bash 执行；产物为 `entry/build/open-verify/outputs/default/entry-default-unsigned.hap`（未签名，仅供编译门禁）。
+
+## 结构
+
+- `entry/src/main/ets/theme/Tokens.ets`：设计令牌（来源 `web/src/styles/claude-code.css`）。
+- `entry/src/main/ets/data/`：本地库、中枢 API、成员同步、会话与数据门面。
+- `entry/src/main/ets/views/`：首页、知识库、阅读、编辑、搜索、收集箱、Agent、设置、图谱。
+- `entry/src/main/ets/components/`：图标、按钮、输入、Markdown、侧栏、新页面浮层。

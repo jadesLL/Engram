@@ -1,0 +1,893 @@
+import { relationalStore } from '@kit.ArkData';
+import { common } from '@kit.AbilityKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
+import { FileMeta, InboxItem, LocalStats, PageDetail, PageMeta, SearchHit, SyncOutboxItem, TreeNode } from './Models';
+
+interface ParsedPage {
+  fields: Map<string, string>;
+  body: string;
+}
+
+interface ParsedFrontmatter {
+  fields: Map<string, string>;
+  body: string;
+}
+
+const RAW_ROOT: string = '原始资料';
+const DEFAULT_RAW_DIR: string = '原始资料/文档';
+const PAGE_DIRS: string[] = ['Wiki', 'Wiki/概念', 'Wiki/实体', 'Wiki/查询', 'Wiki/归档', 'Wiki/关系'];
+const STANDARD_DIRS: string[] = [
+  '原始资料', '原始资料/文档', '原始资料/对话', '原始资料/灵感碎片',
+  'Wiki', 'Wiki/概念', 'Wiki/实体', 'Wiki/查询', 'Wiki/归档', 'Wiki/关系',
+  'AIWorks/index', 'AIWorks/log', 'AIWorks/scheme', 'assets', '收集箱', '收集箱/转换结果'
+];
+const TOP_ORDER: string[] = ['原始资料', 'Wiki', 'AIWorks', '收集箱', '同步冲突'];
+const SUB_ORDER: Map<string, string[]> = new Map<string, string[]>([
+  ['原始资料', ['文档', '对话', '灵感碎片']],
+  ['Wiki', ['概念', '实体', '查询', '归档', '关系']],
+  ['AIWorks', ['index', 'log', 'scheme']]
+]);
+
+/** 本地知识库：Markdown/附件为事实源，RDB 只做索引与设备状态（与 Android LocalDatabase 同口径）。 */
+export class LocalStore {
+  static readonly instance: LocalStore = new LocalStore();
+  private store: relationalStore.RdbStore | null = null;
+  private context: common.UIAbilityContext | null = null;
+  private ready: boolean = false;
+  root: string = '';
+  brain: string = '';
+
+  async init(context: common.UIAbilityContext): Promise<void> {
+    if (this.ready) return;
+    this.context = context;
+    this.root = context.filesDir + '/engram';
+    this.brain = this.root + '/brain';
+    this.seedDirectories();
+    const config: relationalStore.StoreConfig = {
+      name: 'engram.db',
+      securityLevel: relationalStore.SecurityLevel.S1
+    };
+    this.store = await relationalStore.getRdbStore(context, config);
+    await this.createSchema();
+    await this.scanAll();
+    this.ready = true;
+  }
+
+  isReady(): boolean {
+    return this.ready;
+  }
+
+  private seedDirectories(): void {
+    for (const dir of STANDARD_DIRS) {
+      const path = this.brain + '/' + dir;
+      if (!fs.accessSync(path)) {
+        fs.mkdirSync(path, true);
+      }
+    }
+    const trash = this.brain + '/.trash';
+    if (!fs.accessSync(trash)) fs.mkdirSync(trash, true);
+  }
+
+  private async createSchema(): Promise<void> {
+    const db = this.requireStore();
+    await db.executeSql('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)');
+    await db.executeSql(`CREATE TABLE IF NOT EXISTS pages(
+      id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,title TEXT NOT NULL,type TEXT NOT NULL,
+      tags TEXT NOT NULL DEFAULT '[]',summary TEXT NOT NULL DEFAULT '',content TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,updated_at TEXT NOT NULL,deleted INTEGER NOT NULL DEFAULT 0,
+      word_count INTEGER NOT NULL DEFAULT 0,sync_revision INTEGER NOT NULL DEFAULT 0)`);
+    await db.executeSql(`CREATE TABLE IF NOT EXISTS files(
+      id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,name TEXT NOT NULL,ext TEXT NOT NULL DEFAULT '',
+      size INTEGER NOT NULL DEFAULT 0,text TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL,
+      deleted INTEGER NOT NULL DEFAULT 0)`);
+    await db.executeSql(`CREATE TABLE IF NOT EXISTS search_tokens(
+      term TEXT NOT NULL,ref_type TEXT NOT NULL,ref_id TEXT NOT NULL,
+      PRIMARY KEY(term,ref_type,ref_id))`);
+    await db.executeSql('CREATE INDEX IF NOT EXISTS idx_search_ref ON search_tokens(ref_type,ref_id)');
+    await db.executeSql(`CREATE TABLE IF NOT EXISTS trash(
+      id TEXT PRIMARY KEY,kind TEXT NOT NULL,original_path TEXT NOT NULL,stored_path TEXT NOT NULL,
+      deleted_at TEXT NOT NULL,size INTEGER NOT NULL DEFAULT 0)`);
+    await db.executeSql(`CREATE TABLE IF NOT EXISTS sync_outbox(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,target TEXT NOT NULL,
+      old_path TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,UNIQUE(kind,target))`);
+    await db.executeSql(`CREATE TABLE IF NOT EXISTS page_revisions(
+      path TEXT NOT NULL,revision INTEGER NOT NULL,content TEXT NOT NULL,ts TEXT NOT NULL,
+      PRIMARY KEY(path,revision))`);
+    await db.executeSql(`CREATE TABLE IF NOT EXISTS file_extractions(
+      path TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at TEXT NOT NULL)`);
+    await db.executeSql(`CREATE TABLE IF NOT EXISTS sync_log(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,ts TEXT NOT NULL,level TEXT NOT NULL,event TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',data TEXT NOT NULL DEFAULT '')`);
+    await db.executeSql(`CREATE TABLE IF NOT EXISTS scan_state(
+      path TEXT PRIMARY KEY,mtime INTEGER NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL DEFAULT '')`);
+  }
+
+  private requireStore(): relationalStore.RdbStore {
+    if (this.store === null) throw new Error('本地库尚未初始化');
+    return this.store;
+  }
+
+  // ------------------------------------------------------------------
+  // 设置
+  // ------------------------------------------------------------------
+
+  async setting(key: string): Promise<string> {
+    const rs = await this.requireStore().querySql('SELECT value FROM settings WHERE key=?', [key]);
+    let value = '';
+    if (rs.goToFirstRow()) value = rs.getString(0);
+    rs.close();
+    return value;
+  }
+
+  async setSetting(key: string, value: string): Promise<void> {
+    await this.requireStore().executeSql(
+      'INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', [key, value]);
+  }
+
+  async settingJson(key: string): Promise<string> {
+    return await this.setting(key);
+  }
+
+  // ------------------------------------------------------------------
+  // 页面
+  // ------------------------------------------------------------------
+
+  async tree(): Promise<TreeNode[]> {
+    const pages = await this.allPages();
+    const files = await this.allFiles();
+    const dirs = new Map<string, TreeNode>();
+    const rootNodes: TreeNode[] = [];
+    const ensureDir = (path: string): TreeNode => {
+      const existing = dirs.get(path);
+      if (existing !== undefined) return existing;
+      const name = path.substring(path.lastIndexOf('/') + 1);
+      const node: TreeNode = {
+        name: name, path: path, kind: 'dir', count: 0, id: '', ext: '', children: []
+      };
+      dirs.set(path, node);
+      const parentPath = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
+      if (parentPath === '') {
+        rootNodes.push(node);
+      } else {
+        ensureDir(parentPath).children.push(node);
+      }
+      return node;
+    };
+    for (const top of TOP_ORDER) ensureDir(top);
+    for (const page of pages) {
+      const dirPath = page.path.includes('/') ? page.path.substring(0, page.path.lastIndexOf('/')) : '';
+      if (dirPath === '') continue;
+      const dir = ensureDir(dirPath);
+      dir.count += 1;
+      dir.children.push({
+        name: page.title, path: page.path, kind: 'page', count: 0, id: page.id, ext: 'md', children: []
+      });
+    }
+    for (const file of files) {
+      if (file.path.startsWith('收集箱/')) continue;
+      const dirPath = file.path.includes('/') ? file.path.substring(0, file.path.lastIndexOf('/')) : '';
+      if (dirPath === '') continue;
+      const dir = ensureDir(dirPath);
+      dir.count += 1;
+      dir.children.push({
+        name: file.name, path: file.path, kind: 'file', count: 0, id: file.id, ext: file.ext, children: []
+      });
+    }
+    this.sortTree(rootNodes);
+    return rootNodes;
+  }
+
+  private sortTree(nodes: TreeNode[]): void {
+    nodes.sort((a: TreeNode, b: TreeNode): number => {
+      if (a.kind === 'dir' && b.kind === 'dir') {
+        const ai = TOP_ORDER.indexOf(a.name);
+        const bi = TOP_ORDER.indexOf(b.name);
+        if (ai >= 0 || bi >= 0) return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
+        const order = SUB_ORDER.get(a.path.includes('/') ? a.path.substring(0, a.path.indexOf('/')) : a.path);
+        if (order !== undefined) {
+          const a2 = order.indexOf(a.name);
+          const b2 = order.indexOf(b.name);
+          if (a2 >= 0 || b2 >= 0) return (a2 < 0 ? 99 : a2) - (b2 < 0 ? 99 : b2);
+        }
+        return a.name.localeCompare(b.name, 'zh-Hans-CN');
+      }
+      if (a.kind === 'dir') return -1;
+      if (b.kind === 'dir') return 1;
+      if (a.kind === 'page' && b.kind !== 'page') return -1;
+      if (b.kind === 'page' && a.kind !== 'page') return 1;
+      return a.name.localeCompare(b.name, 'zh-Hans-CN');
+    });
+    for (const node of nodes) {
+      if (node.children.length > 0) this.sortTree(node.children);
+    }
+  }
+
+  async allPages(): Promise<PageMeta[]> {
+    const rs = await this.requireStore().querySql(
+      `SELECT id,path,title,type,tags,summary,created_at,updated_at,word_count,sync_revision
+       FROM pages WHERE deleted=0 ORDER BY updated_at DESC`);
+    const out: PageMeta[] = [];
+    while (rs.goToNextRow()) {
+      out.push(this.rowToPage(rs));
+    }
+    rs.close();
+    return out;
+  }
+
+  async listPages(dir?: string): Promise<PageMeta[]> {
+    const all = await this.allPages();
+    if (dir === undefined || dir === '') return all;
+    return all.filter((p: PageMeta): boolean => p.path.startsWith(dir + '/'));
+  }
+
+  async pageByPath(path: string): Promise<PageDetail | null> {
+    const rs = await this.requireStore().querySql(
+      `SELECT id,path,title,type,tags,summary,created_at,updated_at,word_count,sync_revision
+       FROM pages WHERE path=? AND deleted=0`, [path]);
+    let meta: PageMeta | null = null;
+    if (rs.goToFirstRow()) meta = this.rowToPage(rs);
+    rs.close();
+    if (meta === null) return null;
+    const raw = this.readText(this.brain + '/' + path);
+    const parsed = this.parseMarkdown(raw);
+    return { meta: meta, content: parsed.body };
+  }
+
+  async pageById(id: string): Promise<PageDetail | null> {
+    const rs = await this.requireStore().querySql(
+      `SELECT id,path,title,type,tags,summary,created_at,updated_at,word_count,sync_revision
+       FROM pages WHERE id=? AND deleted=0`, [id]);
+    let path = '';
+    if (rs.goToFirstRow()) {
+      path = rs.getString(rs.getColumnIndex('path'));
+    }
+    rs.close();
+    if (path === '') return null;
+    return await this.pageByPath(path);
+  }
+
+  async createPage(dir: string, title: string, type: string): Promise<PageMeta> {
+    const targetDir = PAGE_DIRS.includes(dir) ? dir : this.typeDirectory(type);
+    const clean = this.uniqueTitle(targetDir, this.sanitizeName(title.trim() === '' ? '未命名页面' : title.trim()));
+    const rel = targetDir + '/' + clean + '.md';
+    const id = util.generateRandomUUID(true);
+    const nowText = new Date().toISOString();
+    const fields = new Map<string, string>();
+    fields.set('id', id);
+    fields.set('标题', clean);
+    fields.set('创建日期', nowText);
+    fields.set('更新日期', nowText);
+    fields.set('类型', type);
+    fields.set('标签', '[]');
+    fields.set('摘要', '');
+    this.atomicWrite(this.brain + '/' + rel, this.renderMarkdown(fields, ''));
+    await this.indexPage(rel, id, clean, type, '[]', '', '', nowText, nowText, 0, 0);
+    const detail = await this.pageByPath(rel);
+    if (detail !== null) return detail.meta;
+    throw new Error('创建页面失败');
+  }
+
+  async savePage(id: string, title: string, content: string): Promise<PageMeta> {
+    const detail = await this.pageById(id);
+    if (detail === null) throw new Error('页面不存在');
+    const rel = detail.meta.path;
+    const raw = this.readText(this.brain + '/' + rel);
+    const parsed = this.parseMarkdown(raw);
+    const fields = parsed.fields;
+    const oldTitle = detail.meta.title;
+    let newTitle = title.trim() === '' ? oldTitle : title.trim();
+    let newPath = rel;
+    if (newTitle !== oldTitle) {
+      const dir = rel.includes('/') ? rel.substring(0, rel.lastIndexOf('/')) : 'Wiki';
+      newTitle = this.uniqueTitle(dir, this.sanitizeName(newTitle), rel);
+      newPath = dir + '/' + newTitle + '.md';
+      fields.set('标题', newTitle);
+      this.removeFile(this.brain + '/' + rel);
+    }
+    fields.set('更新日期', new Date().toISOString());
+    if (!fields.has('id')) fields.set('id', id);
+    const body = content.trim();
+    this.atomicWrite(this.brain + '/' + newPath, this.renderMarkdown(fields, body));
+    const wordCount = this.countWords(body);
+    const rev = detail.meta.sync_revision === undefined ? 0 : detail.meta.sync_revision;
+    await this.requireStore().executeSql('DELETE FROM pages WHERE path=?', [rel]);
+    await this.indexPage(newPath, id, newTitle, detail.meta.type,
+      detail.meta.tags.join(','), detail.meta.summary, '', detail.meta.created_at,
+      new Date().toISOString(), wordCount, rev);
+    const saved = await this.pageByPath(newPath);
+    if (saved !== null) return saved.meta;
+    throw new Error('保存页面失败');
+  }
+
+  async deletePage(id: string): Promise<void> {
+    const detail = await this.pageById(id);
+    if (detail === null) return;
+    const rel = detail.meta.path;
+    const src = this.brain + '/' + rel;
+    const name = rel.substring(rel.lastIndexOf('/') + 1);
+    const stored = '.trash/' + Date.now().toString() + '-' + name;
+    this.moveFile(src, this.brain + '/' + stored);
+    await this.requireStore().executeSql('DELETE FROM pages WHERE id=?', [id]);
+    await this.requireStore().executeSql('DELETE FROM search_tokens WHERE ref_type=? AND ref_id=?', ['page', id]);
+  }
+
+  async rawPage(path: string): Promise<string> {
+    return this.readText(this.brain + '/' + path);
+  }
+
+  async pageRevision(path: string): Promise<number> {
+    const rs = await this.requireStore().querySql('SELECT sync_revision FROM pages WHERE path=?', [path]);
+    let rev = 0;
+    if (rs.goToFirstRow()) rev = rs.getLong(0);
+    rs.close();
+    return rev;
+  }
+
+  async setPageRevision(path: string, revision: number): Promise<void> {
+    await this.requireStore().executeSql('UPDATE pages SET sync_revision=? WHERE path=?', [revision, path]);
+  }
+
+  async enqueue(kind: string, target: string, oldPath: string = ''): Promise<void> {
+    const values: relationalStore.ValuesBucket = {
+      'kind': kind, 'target': target, 'old_path': oldPath, 'created_at': new Date().toISOString()
+    };
+    await this.requireStore().insert('sync_outbox', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+  }
+
+  async pendingOutbox(): Promise<SyncOutboxItem[]> {
+    const rs = await this.requireStore().querySql(
+      'SELECT id,kind,target,old_path,created_at FROM sync_outbox ORDER BY id ASC LIMIT 200');
+    const out: SyncOutboxItem[] = [];
+    while (rs.goToNextRow()) {
+      out.push({
+        id: rs.getLong(rs.getColumnIndex('id')),
+        kind: rs.getString(rs.getColumnIndex('kind')),
+        target: rs.getString(rs.getColumnIndex('target')),
+        old_path: rs.getString(rs.getColumnIndex('old_path')),
+        created_at: rs.getString(rs.getColumnIndex('created_at'))
+      });
+    }
+    rs.close();
+    return out;
+  }
+
+  async ackOutbox(id: number): Promise<void> {
+    await this.requireStore().executeSql('DELETE FROM sync_outbox WHERE id=?', [id]);
+  }
+
+  async deleteSyncedPath(path: string): Promise<void> {
+    const file = this.brain + '/' + path;
+    if (fs.accessSync(file)) fs.unlinkSync(file);
+    await this.requireStore().executeSql('DELETE FROM pages WHERE path=?', [path]);
+    await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [path]);
+  }
+
+  fileExists(rel: string): boolean {
+    return fs.accessSync(this.brain + '/' + rel);
+  }
+
+  fileMtime(rel: string): number {
+    try {
+      return fs.statSync(this.brain + '/' + rel).mtime;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  readFileBytes(rel: string): ArrayBuffer {
+    const file = fs.openSync(this.brain + '/' + rel, fs.OpenMode.READ_ONLY);
+    const stat = fs.statSync(this.brain + '/' + rel);
+    const buffer = new ArrayBuffer(stat.size);
+    fs.readSync(file.fd, buffer);
+    fs.closeSync(file);
+    return buffer;
+  }
+
+  writeFileBytes(rel: string, data: ArrayBuffer): void {
+    const path = this.brain + '/' + rel;
+    const dir = this.dirName(path);
+    if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
+    const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+    fs.writeSync(file.fd, data);
+    fs.closeSync(file);
+    void this.indexFile(rel, '');
+  }
+
+  async writeSyncedPage(path: string, content: string, revision: number): Promise<void> {
+    const file = this.brain + '/' + path;
+    if (!fs.accessSync(this.dirName(file))) fs.mkdirSync(this.dirName(file), true);
+    this.atomicWrite(file, content);
+    const parsed = this.parseMarkdown(content);
+    const id = parsed.fields.get('id');
+    const title = parsed.fields.get('标题') ?? this.baseName(path);
+    const type = parsed.fields.get('类型') ?? 'note';
+    const created = parsed.fields.get('创建日期') ?? new Date().toISOString();
+    const updated = parsed.fields.get('更新日期') ?? new Date().toISOString();
+    await this.indexPage(path, id === undefined || id === '' ? util.generateRandomUUID(true) : id,
+      title, type, parsed.fields.get('标签') ?? '[]', parsed.fields.get('摘要') ?? '',
+      parsed.body, created, updated, this.countWords(parsed.body), revision);
+  }
+
+  // ------------------------------------------------------------------
+  // 文件
+  // ------------------------------------------------------------------
+
+  async allFiles(): Promise<FileMeta[]> {
+    const rs = await this.requireStore().querySql(
+      `SELECT id,path,name,ext,size,updated_at FROM files WHERE deleted=0 ORDER BY updated_at DESC`);
+    const out: FileMeta[] = [];
+    while (rs.goToNextRow()) {
+      out.push(this.rowToFile(rs));
+    }
+    rs.close();
+    return out;
+  }
+
+  async listFiles(dir?: string, section?: string): Promise<FileMeta[]> {
+    let target = dir;
+    if ((target === undefined || target === '') && section !== undefined && section !== '') {
+      if (section === 'doc') target = '原始资料/文档';
+      else if (section === 'chat') target = '原始资料/对话';
+      else if (section === 'idea') target = '原始资料/灵感碎片';
+    }
+    const all = await this.allFiles();
+    if (target === undefined || target === '') {
+      return all.filter((f: FileMeta): boolean => f.path.startsWith('原始资料/') &&
+        f.path.split('/').length === 3);
+    }
+    return all.filter((f: FileMeta): boolean => f.path.startsWith(target + '/'));
+  }
+
+  async inboxItems(): Promise<InboxItem[]> {
+    const root = this.brain + '/收集箱';
+    const out: InboxItem[] = [];
+    this.collectInbox(root, '收集箱', out, 0);
+    out.sort((a: InboxItem, b: InboxItem): number => b.updated_at.localeCompare(a.updated_at));
+    return out;
+  }
+
+  private collectInbox(absDir: string, relDir: string, out: InboxItem[], depth: number): void {
+    if (depth > 2) return;
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(absDir);
+    } catch (e) {
+      return;
+    }
+    for (const name of names) {
+      if (name.startsWith('.')) continue;
+      const abs = absDir + '/' + name;
+      const rel = relDir + '/' + name;
+      const stat = fs.statSync(abs);
+      if (stat.isDirectory()) {
+        this.collectInbox(abs, rel, out, depth + 1);
+      } else {
+        out.push({
+          path: rel,
+          name: name,
+          rel: rel.substring('收集箱/'.length),
+          size: stat.size,
+          ext: this.extName(name),
+          updated_at: new Date(stat.mtime * 1000).toISOString(),
+          kind: this.kindOfExt(this.extName(name))
+        });
+      }
+    }
+  }
+
+  async saveInboxText(name: string, content: string): Promise<string> {
+    const safe = this.sanitizeName(name.trim() === '' ? '随手记' : name.trim());
+    let rel = '收集箱/' + safe + (safe.endsWith('.md') ? '' : '.md');
+    let n = 1;
+    while (fs.accessSync(this.brain + '/' + rel)) {
+      rel = '收集箱/' + safe + ' (' + n.toString() + ')' + (safe.endsWith('.md') ? '' : '.md');
+      n += 1;
+    }
+    this.atomicWrite(this.brain + '/' + rel, content);
+    await this.indexFile(rel, '');
+    return rel;
+  }
+
+  async stats(): Promise<LocalStats> {
+    const pages = await this.allPages();
+    const files = await this.allFiles();
+    const inbox = await this.inboxItems();
+    let words = 0;
+    for (const p of pages) words += p.word_count;
+    return { pages: pages.length, files: files.length, inbox: inbox.length, words: words };
+  }
+
+  // ------------------------------------------------------------------
+  // 搜索
+  // ------------------------------------------------------------------
+
+  async search(q: string): Promise<SearchHit[]> {
+    const term = q.trim();
+    if (term === '') return [];
+    const like = '%' + term + '%';
+    const out: SearchHit[] = [];
+    const pageRs = await this.requireStore().querySql(
+      `SELECT id,path,title,content,updated_at FROM pages
+       WHERE deleted=0 AND (title LIKE ? OR content LIKE ?) ORDER BY updated_at DESC LIMIT 30`, [like, like]);
+    while (pageRs.goToNextRow()) {
+      const content = pageRs.getString(pageRs.getColumnIndex('content'));
+      out.push({
+        type: 'page',
+        id: pageRs.getString(pageRs.getColumnIndex('id')),
+        path: pageRs.getString(pageRs.getColumnIndex('path')),
+        title: pageRs.getString(pageRs.getColumnIndex('title')),
+        snippet: this.snippet(content, term),
+        updated_at: pageRs.getString(pageRs.getColumnIndex('updated_at'))
+      });
+    }
+    pageRs.close();
+    const fileRs = await this.requireStore().querySql(
+      `SELECT id,path,name,text,updated_at FROM files
+       WHERE deleted=0 AND (name LIKE ? OR text LIKE ?) ORDER BY updated_at DESC LIMIT 20`, [like, like]);
+    while (fileRs.goToNextRow()) {
+      out.push({
+        type: 'file',
+        id: fileRs.getString(fileRs.getColumnIndex('id')),
+        path: fileRs.getString(fileRs.getColumnIndex('path')),
+        title: fileRs.getString(fileRs.getColumnIndex('name')),
+        snippet: this.snippet(fileRs.getString(fileRs.getColumnIndex('text')), term),
+        updated_at: fileRs.getString(fileRs.getColumnIndex('updated_at'))
+      });
+    }
+    fileRs.close();
+    return out;
+  }
+
+  // ------------------------------------------------------------------
+  // 索引
+  // ------------------------------------------------------------------
+
+  private async indexPage(path: string, id: string, title: string, type: string, tags: string,
+    summary: string, body: string, created: string, updated: string, words: number,
+    revision: number): Promise<void> {
+    const values: relationalStore.ValuesBucket = {
+      'id': id, 'path': path, 'title': title, 'type': type, 'tags': tags, 'summary': summary,
+      'content': body, 'created_at': created, 'updated_at': updated, 'deleted': 0,
+      'word_count': words, 'sync_revision': revision
+    };
+    await this.requireStore().insert('pages', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+    await this.reindex('page', id, title + ' ' + tags + ' ' + body);
+  }
+
+  private async indexFile(rel: string, text: string): Promise<void> {
+    const abs = this.brain + '/' + rel;
+    if (!fs.accessSync(abs)) return;
+    const stat = fs.statSync(abs);
+    const existing = await this.requireStore().querySql('SELECT id FROM files WHERE path=?', [rel]);
+    let id = '';
+    if (existing.goToFirstRow()) id = existing.getString(0);
+    existing.close();
+    if (id === '') id = util.generateRandomUUID(true);
+    const name = this.baseName(rel);
+    const ext = this.extName(name);
+    const preview = text !== '' ? text : (['txt', 'csv', 'json', 'html', 'xml', 'log', 'md'].includes(ext.toLowerCase())
+      ? this.readTextPreview(abs, 200000) : '');
+    const values: relationalStore.ValuesBucket = {
+      'id': id, 'path': rel, 'name': name, 'ext': ext, 'size': stat.size,
+      'text': rel.startsWith('收集箱/') ? '' : preview,
+      'updated_at': new Date(stat.mtime * 1000).toISOString(), 'deleted': 0
+    };
+    await this.requireStore().insert('files', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+    await this.reindex('file', id, name + ' ' + (rel.startsWith('收集箱/') ? '' : preview));
+  }
+
+  private async reindex(type: string, id: string, text: string): Promise<void> {
+    await this.requireStore().executeSql('DELETE FROM search_tokens WHERE ref_type=? AND ref_id=?', [type, id]);
+    const tokens = this.tokens(text);
+    for (const term of tokens) {
+      await this.requireStore().executeSql(
+        'INSERT OR IGNORE INTO search_tokens(term,ref_type,ref_id) VALUES(?,?,?)', [term, type, id]);
+    }
+  }
+
+  private tokens(text: string): string[] {
+    const out = new Set<string>();
+    const cjk = text.match(/[\u3400-\u9fff]+/g);
+    if (cjk !== null) {
+      for (const run of cjk) {
+        for (let i = 0; i < run.length; i++) {
+          out.add(run.substring(i, i + 1));
+          if (i + 1 < run.length) out.add(run.substring(i, i + 2));
+        }
+      }
+    }
+    const latin = text.toLowerCase().match(/[a-z0-9_]{2,}/g);
+    if (latin !== null) {
+      for (const word of latin) out.add(word);
+    }
+    const arr: string[] = [];
+    out.forEach((v: string): void => {
+      arr.push(v);
+    });
+    return arr;
+  }
+
+  // ------------------------------------------------------------------
+  // 启动扫描
+  // ------------------------------------------------------------------
+
+  async scanAll(): Promise<void> {
+    const pages: string[] = [];
+    const files: string[] = [];
+    this.walk(this.brain, '', pages, files);
+    for (const rel of pages) {
+      if (rel.startsWith('收集箱/')) {
+        await this.indexFile(rel, '');
+        continue;
+      }
+      const abs = this.brain + '/' + rel;
+      if (!fs.accessSync(abs)) continue;
+      const stat = fs.statSync(abs);
+      const scan = await this.requireStore().querySql('SELECT mtime FROM scan_state WHERE path=?', [rel]);
+      let lastMtime = -1;
+      if (scan.goToFirstRow()) lastMtime = scan.getLong(0);
+      scan.close();
+      if (lastMtime === stat.mtime) continue;
+      await this.indexPageFile(rel);
+      const values: relationalStore.ValuesBucket = {
+        'path': rel, 'mtime': stat.mtime, 'size': stat.size, 'sha256': ''
+      };
+      await this.requireStore().insert('scan_state', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+    }
+    for (const rel of files) {
+      if (rel.startsWith('assets/') || rel.startsWith('.trash/')) continue;
+      await this.indexFile(rel, '');
+    }
+  }
+
+  private walk(absDir: string, relDir: string, pages: string[], files: string[]): void {
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(absDir);
+    } catch (e) {
+      return;
+    }
+    for (const name of names) {
+      if (name.startsWith('.')) continue;
+      const abs = absDir + '/' + name;
+      const rel = relDir === '' ? name : relDir + '/' + name;
+      const stat = fs.statSync(abs);
+      if (stat.isDirectory()) {
+        if (name === 'assets') continue;
+        this.walk(abs, rel, pages, files);
+      } else {
+        const ext = this.extName(name).toLowerCase();
+        if (ext === 'md' || ext === 'markdown') pages.push(rel);
+        else files.push(rel);
+      }
+    }
+  }
+
+  private async indexPageFile(rel: string): Promise<void> {
+    const abs = this.brain + '/' + rel;
+    const parsed = this.parseMarkdown(this.readText(abs));
+    const fields = parsed.fields;
+    let id = fields.get('id') ?? '';
+    const fileTitle = this.baseName(rel);
+    let title = fields.get('标题') ?? fields.get('title') ?? fileTitle;
+    if (title.trim() === '') title = fileTitle;
+    let type = fields.get('类型') ?? fields.get('type') ?? (rel.startsWith('Wiki/概念/') ? 'concept' : 'note');
+    const tags = this.normalizeTags(fields.get('标签') ?? fields.get('tags') ?? '[]');
+    let created = fields.get('创建日期') ?? fields.get('created') ?? new Date().toISOString();
+    const stat = fs.statSync(abs);
+    let updated = fields.get('更新日期') ?? fields.get('updated') ?? new Date(stat.mtime * 1000).toISOString();
+    let rewrite = false;
+    if (id === '') { id = util.generateRandomUUID(true); fields.set('id', id); rewrite = true; }
+    if (!fields.has('标题')) { fields.set('标题', title); fields.delete('title'); rewrite = true; }
+    if (!fields.has('创建日期')) { fields.set('创建日期', created); fields.delete('created'); rewrite = true; }
+    if (!fields.has('更新日期')) { fields.set('更新日期', updated); fields.delete('updated'); rewrite = true; }
+    if (!fields.has('类型')) { fields.set('类型', type); fields.delete('type'); rewrite = true; }
+    if (rewrite) {
+      this.atomicWrite(abs, this.renderMarkdown(fields, parsed.body));
+    }
+    const words = this.countWords(parsed.body);
+    const existing = await this.requireStore().querySql(
+      'SELECT sync_revision FROM pages WHERE path=?', [rel]);
+    let revision = 0;
+    if (existing.goToFirstRow()) revision = existing.getLong(0);
+    existing.close();
+    await this.indexPage(rel, id, title, type, tags, fields.get('摘要') ?? fields.get('summary') ?? '',
+      parsed.body, created, updated, words, revision);
+  }
+
+  // ------------------------------------------------------------------
+  // Markdown 文件格式
+  // ------------------------------------------------------------------
+
+  private parseMarkdown(text: string): ParsedPage {
+    const result: ParsedPage = { fields: new Map<string, string>(), body: text.trim() };
+    if (!text.startsWith('---')) return result;
+    const first = text.indexOf('\n');
+    if (first < 0) return result;
+    const close = text.indexOf('\n---', first);
+    if (close < 0) return result;
+    const header = text.substring(first + 1, close);
+    const bodyStart = text.indexOf('\n', close + 1);
+    result.body = (bodyStart < 0 ? '' : text.substring(bodyStart + 1)).trim();
+    const lines = header.split('\n');
+    for (const line of lines) {
+      const idx = line.indexOf(':');
+      if (idx <= 0) continue;
+      const key = line.substring(0, idx).trim();
+      let value = line.substring(idx + 1).trim();
+      if (value.startsWith('"') && value.endsWith('"')) value = value.substring(1, value.length - 1);
+      result.fields.set(key, value);
+    }
+    return result;
+  }
+
+  private renderMarkdown(fields: Map<string, string>, body: string): string {
+    const lines: string[] = ['---'];
+    fields.forEach((value: string, key: string): void => {
+      const needsQuote = !value.startsWith('[') && !/^-?\d+(\.\d+)?$/.test(value);
+      const rendered = needsQuote ? '"' + value.replace(/"/g, '\\"') + '"' : value;
+      lines.push(key + ': ' + rendered);
+    });
+    lines.push('---');
+    lines.push('');
+    lines.push(body.trim());
+    return lines.join('\n') + '\n';
+  }
+
+  // ------------------------------------------------------------------
+  // 工具
+  // ------------------------------------------------------------------
+
+  private rowToPage(rs: relationalStore.ResultSet): PageMeta {
+    const tagsText = rs.getString(rs.getColumnIndex('tags'));
+    let tags: string[] = [];
+    try {
+      const parsed = JSON.parse(tagsText) as string[];
+      if (Array.isArray(parsed)) tags = parsed;
+    } catch (e) {
+      tags = tagsText.split(',').map((v: string): string => v.trim()).filter((v: string): boolean => v !== '');
+    }
+    return {
+      id: rs.getString(rs.getColumnIndex('id')),
+      path: rs.getString(rs.getColumnIndex('path')),
+      title: rs.getString(rs.getColumnIndex('title')),
+      type: rs.getString(rs.getColumnIndex('type')),
+      tags: tags,
+      summary: rs.getString(rs.getColumnIndex('summary')),
+      created_at: rs.getString(rs.getColumnIndex('created_at')),
+      updated_at: rs.getString(rs.getColumnIndex('updated_at')),
+      word_count: rs.getLong(rs.getColumnIndex('word_count')),
+      sync_revision: rs.getLong(rs.getColumnIndex('sync_revision'))
+    };
+  }
+
+  private rowToFile(rs: relationalStore.ResultSet): FileMeta {
+    return {
+      id: rs.getString(rs.getColumnIndex('id')),
+      path: rs.getString(rs.getColumnIndex('path')),
+      name: rs.getString(rs.getColumnIndex('name')),
+      ext: rs.getString(rs.getColumnIndex('ext')),
+      size: rs.getLong(rs.getColumnIndex('size')),
+      updated_at: rs.getString(rs.getColumnIndex('updated_at'))
+    };
+  }
+
+  private countWords(text: string): number {
+    const cjk = text.match(/[\u3400-\u9fff]/g);
+    const cjkCount = cjk === null ? 0 : cjk.length;
+    const latinText = text.replace(/[\u3400-\u9fff]/g, ' ');
+    const latin = latinText.split(/\s+/).filter((v: string): boolean => v !== '');
+    return cjkCount + latin.length;
+  }
+
+  private normalizeTags(value: string): string {
+    const clean = value.trim().replace(/^\[/, '').replace(/\]$/, '');
+    const parts = clean.split(/[,，、]/).map((v: string): string => v.trim().replace(/^["']|["']$/g, ''))
+      .filter((v: string): boolean => v !== '');
+    return JSON.stringify(parts);
+  }
+
+  private snippet(text: string, term: string): string {
+    const idx = text.toLowerCase().indexOf(term.toLowerCase());
+    if (idx < 0) return text.substring(0, 120).replace(/\s+/g, ' ');
+    const start = Math.max(0, idx - 40);
+    return text.substring(start, Math.min(text.length, idx + term.length + 80)).replace(/\s+/g, ' ');
+  }
+
+  private typeDirectory(type: string): string {
+    if (type === 'person' || type === 'customer' || type === 'org' || type === 'project' || type === 'other') {
+      return 'Wiki/实体';
+    }
+    return 'Wiki/概念';
+  }
+
+  private uniqueTitle(dir: string, title: string, ignorePath: string = ''): string {
+    let candidate = title;
+    let n = 1;
+    while (true) {
+      const rel = dir + '/' + candidate + '.md';
+      if (rel === ignorePath || !fs.accessSync(this.brain + '/' + rel)) return candidate;
+      candidate = title + ' (' + n.toString() + ')';
+      n += 1;
+    }
+  }
+
+  private sanitizeName(value: string): string {
+    return value.replace(/[\\/:*?"<>|]/g, '-').trim();
+  }
+
+  private extName(name: string): string {
+    const idx = name.lastIndexOf('.');
+    return idx < 0 ? '' : name.substring(idx + 1).toLowerCase();
+  }
+
+  private baseName(path: string): string {
+    const name = path.substring(path.lastIndexOf('/') + 1);
+    const idx = name.lastIndexOf('.');
+    return idx < 0 ? name : name.substring(0, idx);
+  }
+
+  private dirName(path: string): string {
+    return path.substring(0, path.lastIndexOf('/'));
+  }
+
+  private kindOfExt(ext: string): string {
+    const e = ext.toLowerCase();
+    if (e === 'md' || e === 'markdown') return 'markdown';
+    if (e === 'txt' || e === 'json' || e === 'log' || e === 'yaml' || e === 'yml' || e === 'csv') return 'text';
+    if (e === 'png' || e === 'jpg' || e === 'jpeg' || e === 'gif' || e === 'webp' || e === 'svg') return 'image';
+    if (e === 'pdf') return 'pdf';
+    if (e === 'doc' || e === 'docx' || e === 'xls' || e === 'xlsx' || e === 'ppt' || e === 'pptx') return 'office';
+    if (e === 'mp4' || e === 'mov' || e === 'webm' || e === 'mkv' || e === 'mp3' || e === 'm4a' || e === 'wav') return 'media';
+    return 'other';
+  }
+
+  private readText(path: string): string {
+    try {
+      if (!fs.accessSync(path)) return '';
+      return fs.readTextSync(path);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  private readTextPreview(path: string, maxBytes: number): string {
+    const text = this.readText(path);
+    return text.length > maxBytes ? text.substring(0, maxBytes) : text;
+  }
+
+  private atomicWrite(path: string, content: string): void {
+    const dir = this.dirName(path);
+    if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
+    const temp = dir + '/.' + this.baseName(path) + '.' + util.generateRandomUUID(true) + '.tmp';
+    const file = fs.openSync(temp, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+    fs.writeSync(file.fd, content);
+    fs.closeSync(file);
+    if (fs.accessSync(path)) fs.unlinkSync(path);
+    fs.renameSync(temp, path);
+  }
+
+  private moveFile(src: string, dest: string): void {
+    if (!fs.accessSync(src)) return;
+    const dir = this.dirName(dest);
+    if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
+    fs.renameSync(src, dest);
+  }
+
+  private removeFile(path: string): void {
+    if (fs.accessSync(path)) fs.unlinkSync(path);
+  }
+
+  filePath(rel: string): string {
+    return this.brain + '/' + rel;
+  }
+
+  readFileText(rel: string): string {
+    return this.readText(this.brain + '/' + rel);
+  }
+
+  writeFileText(rel: string, content: string): void {
+    this.atomicWrite(this.brain + '/' + rel, content);
+  }
+}
