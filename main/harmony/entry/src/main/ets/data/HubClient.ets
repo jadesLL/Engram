@@ -91,7 +91,8 @@ export class HubClient {
   private parseCookie(header: ResponseHeader): string {
     // ArkTS 不允许按索引访问接口字段；响应头是动态键，用 JSON 文本取第一条 Cookie
     const text = JSON.stringify(header);
-    const match = text.match(/"set-cookie":\s*"([^"]+)"/);
+    // HarmonyOS 的响应头可能是 "set-cookie":"..."，也可能是 "set-cookie":["..."]，大小写不定
+    const match = text.match(/"set-cookie"\s*:\s*(?:\[\s*)?"([^"]+)"/i);
     if (match === null) return '';
     const first = match[1].split(';')[0];
     return first.includes('=') ? first : '';
@@ -293,7 +294,8 @@ export class HubClient {
   async createSession(title: string): Promise<ChatSession> {
     const body: SessionCreateBody = { title: title };
     const text = await this.json(http.RequestMethod.POST, '/api/assistant/sessions', body);
-    return JSON.parse(text) as ChatSession;
+    const parsed = JSON.parse(text) as SessionCreatePayload;
+    return parsed.session;
   }
 
   async sessionMessages(id: string): Promise<string> {
@@ -392,6 +394,10 @@ interface PageSaveBody {
 
 interface SessionCreateBody {
   title: string;
+}
+
+interface SessionCreatePayload {
+  session: ChatSession;
 }
 
 interface ErrorPayload {

@@ -11,10 +11,13 @@ export struct HomeView {
   @Prop @Watch('onRefreshKey') refreshKey: string = '';
   @StorageProp('dark') dark: boolean = false;
   @StorageProp('syncState') @Watch('onSyncState') syncState: string = 'idle';
+  @StorageProp('dataVersion') @Watch('onDataVersion') dataVersion: number = 0;
   @StorageProp('syncDetail') syncDetail: string = '';
   @State loading: boolean = true;
   @State pages: PageMeta[] = [];
-  @State stats: LocalStats = { pages: 0, files: 0, inbox: 0, words: 0 };
+  @StorageProp('statPages') statPages: number = 0;
+  @StorageProp('statInbox') statInbox: number = 0;
+  @StorageProp('statWords') statWords: number = 0;
   @State capture: string = '';
   @State sending: boolean = false;
   @State error: string = '';
@@ -31,12 +34,19 @@ export struct HomeView {
     void this.load();
   }
 
+  onDataVersion(): void {
+    void this.load();
+  }
+
   async load(): Promise<void> {
     this.error = '';
     try {
       const pages = await Repo.listPages('');
       this.pages = pages.slice(0, 8);
-      this.stats = await Repo.stats();
+      const stats = await Repo.stats();
+      AppStorage.setOrCreate('statPages', stats.pages);
+      AppStorage.setOrCreate('statInbox', stats.inbox);
+      AppStorage.setOrCreate('statWords', stats.words);
     } catch (e) {
       this.error = e instanceof Error ? e.message : '加载失败';
     } finally {
@@ -61,7 +71,7 @@ export struct HomeView {
               .padding(S.sm)
               .width('100%')
           }
-          this.statsRow()
+          this.statsRow(this.statPages, this.statInbox, this.statWords)
           this.captureBar()
           this.recentPages()
           this.quickLinks()
@@ -99,11 +109,11 @@ export struct HomeView {
   }
 
   @Builder
-  statsRow(): void {
+  statsRow(pages: number, inbox: number, words: number): void {
     Row({ space: 8 }) {
-      this.statCard('页面', this.stats.pages.toString(), 'book')
-      this.statCard('收集箱', this.stats.inbox.toString(), 'inbox')
-      this.statCard('字数', this.formatCount(this.stats.words), 'note')
+      this.statCard('页面', pages.toString(), 'book')
+      this.statCard('收集箱', inbox.toString(), 'inbox')
+      this.statCard('字数', this.formatCount(words), 'note')
     }
     .width('100%')
   }

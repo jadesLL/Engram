@@ -29,29 +29,40 @@ export struct SettingsView {
   @StorageProp('syncDetail') syncDetail: string = '';
   @StorageProp('syncLastAt') syncLastAt: string = '';
   @StorageProp('syncPending') syncPending: number = 0;
-  @State stats: LocalStats = { pages: 0, files: 0, inbox: 0, words: 0 };
-  @State version: string = '';
+  @StorageProp('statPages') statPages: number = 0;
+  @StorageProp('statFiles') statFiles: number = 0;
+  @StorageProp('statInbox') statInbox: number = 0;
+  @StorageProp('statWords') statWords: number = 0;
+  @StorageProp('appVersion') version: string = '';
   @State syncing: boolean = false;
 
   aboutToAppear(): void {
     void this.loadStats();
-    void this.loadVersion();
+    this.loadVersion();
   }
 
-  async loadVersion(): Promise<void> {
+  loadVersion(): void {
     try {
-      const info = await bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-      this.version = info.versionName;
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      const name = info.versionName;
+      AppStorage.setOrCreate('appVersion', (name !== undefined && name !== null && name !== '') ? name : '1.5.24');
     } catch (e) {
-      this.version = '';
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('[engram] settings version failed: ' + message);
+      AppStorage.setOrCreate('appVersion', '1.5.24');
     }
   }
 
   async loadStats(): Promise<void> {
     try {
-      this.stats = await Repo.stats();
+      const value = await Repo.stats();
+      AppStorage.setOrCreate('statPages', value.pages);
+      AppStorage.setOrCreate('statFiles', value.files);
+      AppStorage.setOrCreate('statInbox', value.inbox);
+      AppStorage.setOrCreate('statWords', value.words);
     } catch (e) {
-      // 设置页统计失败不阻塞其他设置
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('[engram] settings stats failed: ' + message);
     }
   }
 
@@ -75,8 +86,8 @@ export struct SettingsView {
           this.syncCard()
         }
         this.appearanceCard()
-        this.dataCard()
-        this.aboutCard()
+        this.dataCard(this.statPages, this.statFiles, this.statInbox, this.statWords)
+        this.aboutCard(this.version)
         Column().height(24)
       }
       .width('100%')
@@ -233,15 +244,15 @@ export struct SettingsView {
   }
 
   @Builder
-  dataCard(): void {
+  dataCard(pages: number, files: number, inbox: number, words: number): void {
     Column({ space: 8 }) {
       SectionLabel({ text: '数据' })
       EngramPanel({ pad: 14 }) {
         Column({ space: 8 }) {
-          this.dataRow('页面', this.stats.pages.toString())
-          this.dataRow('原始资料', this.stats.files.toString())
-          this.dataRow('收集箱', this.stats.inbox.toString())
-          this.dataRow('总字数', this.stats.words.toString())
+          this.dataRow('页面', pages.toString())
+          this.dataRow('原始资料', files.toString())
+          this.dataRow('收集箱', inbox.toString())
+          this.dataRow('总字数', words.toString())
           Divider().color(T.rule(this.dark)).strokeWidth(1)
           Text('本机数据位于应用沙箱 engram/brain，Markdown 与附件是事实源；卸载应用会删除本机数据。')
             .fontSize(FS.caption)
@@ -265,12 +276,12 @@ export struct SettingsView {
   }
 
   @Builder
-  aboutCard(): void {
+  aboutCard(version: string): void {
     Column({ space: 8 }) {
       SectionLabel({ text: '关于' })
       EngramPanel({ pad: 14 }) {
         Column({ space: 8 }) {
-          this.dataRow('版本', this.version === '' ? '开发版' : this.version)
+          this.dataRow('版本', version === '' ? '开发版' : version)
           this.dataRow('运行形态', 'HarmonyOS NEXT · ArkUI 原生')
           this.dataRow('数据模型', 'Markdown 事实源 + SQLite 索引')
           Text('Engram · 本地优先的个人知识库')

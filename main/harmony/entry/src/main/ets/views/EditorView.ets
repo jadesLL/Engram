@@ -44,14 +44,17 @@ export struct EditorView {
           .fontSize(FS.body).fontColor(T.danger(this.dark)).padding(30)
       } else {
         Row({ space: 8 }) {
-          AppInput({
-            placeholder: '页面标题',
-            value: this.title,
-            onChange: (value: string): void => {
-              this.title = value;
-              this.dirty = true;
-            }
-          })
+          Column() {
+            AppInput({
+              placeholder: '页面标题',
+              value: this.title,
+              onChange: (value: string): void => {
+                this.title = value;
+                this.dirty = this.detail !== null && value !== this.detail.meta.title;
+              }
+            })
+          }
+          .layoutWeight(1)
           AppButton({
             label: this.saving ? '保存中…' : '保存',
             kind: 'primary',
@@ -90,7 +93,8 @@ export struct EditorView {
           .width('100%')
           .onChange((value: string): void => {
             this.content = value;
-            this.dirty = true;
+            const original = this.detail === null ? '' : this.detail.content;
+            this.dirty = value !== original || this.title !== (this.detail === null ? '' : this.detail.meta.title);
           })
       }
     }

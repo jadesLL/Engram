@@ -50,11 +50,19 @@ export struct ShellView {
   }
 
   private route(): string {
-    return Nav.current().route;
+    // 必须读 @StorageLink 的 navStackJson，body() 的 if 分支才会随路由重建；
+    // 直接 AppStorage.get 不会被 ArkUI 当作依赖跟踪（实测顶栏标题变了、正文不换页）。
+    const stack = Nav.parse(this.navStackJson);
+    return stack[stack.length - 1].route;
   }
 
   private param(): string {
-    return Nav.current().param;
+    const stack = Nav.parse(this.navStackJson);
+    return stack[stack.length - 1].param;
+  }
+
+  private depth(): number {
+    return Nav.parse(this.navStackJson).length;
   }
 
   build() {
@@ -125,13 +133,13 @@ export struct ShellView {
   private sidebarVisible(): boolean {
     const route = this.route();
     return route === 'home' || route === 'library' || route === 'reader' ||
-      route === 'reader-file' || route === 'editor' || route === 'search';
+      route === 'reader-file' || route === 'editor' || route === 'search' || route === 'inbox';
   }
 
   @Builder
   topBar(): void {
     Row({ space: 6 }) {
-      if (Nav.depth() > 1) {
+      if (this.depth() > 1) {
         Row() {
           AppIcon({ name: 'arrow-left', iconSize: 19, color: T.ink(this.dark) })
         }

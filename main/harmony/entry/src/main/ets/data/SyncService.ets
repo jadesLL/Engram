@@ -101,6 +101,7 @@ export class SyncService {
       await Prefs.put('syncLastAt', new Date().toISOString());
       AppStorage.setOrCreate('syncCursor', snapshot.cursor);
       AppStorage.setOrCreate('syncLastAt', new Date().toISOString());
+      AppStorage.setOrCreate('dataVersion', Date.now());
       SyncService.setState('ok', '已对齐 ' + snapshot.entries.length.toString() + ' 项');
       if (report !== undefined) report('同步完成：' + snapshot.entries.length.toString() + ' 项');
     } catch (error) {

@@ -157,6 +157,7 @@ export struct InboxView {
       }
       .layoutWeight(1)
       .width('100%')
+      .align(Alignment.Top)
       .scrollBar(BarState.Off)
     }
     .width('100%')
@@ -249,7 +250,9 @@ export struct InboxView {
   }
 
   private open(item: InboxItem): void {
-    if (item.ext === 'md' || item.ext === 'markdown' || item.ext === 'txt') {
+    if (item.ext === 'md' || item.ext === 'markdown' || item.ext === 'txt' ||
+      item.ext === 'png' || item.ext === 'jpg' || item.ext === 'jpeg' || item.ext === 'gif' ||
+      item.ext === 'webp' || item.ext === 'svg' || item.ext === 'pdf') {
       Nav.go('reader-file', item.path);
     } else {
       UI.toast(item.name + ' · ' + this.statusLabel(item) + (item.hint === undefined ? '' : ' · ' + item.hint));

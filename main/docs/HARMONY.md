@@ -2,7 +2,7 @@
 
 Engram 的第四个运行壳：**HarmonyOS NEXT + ArkTS / ArkUI 原生实现**，不使用 WebView，不复制 Web 页面；视觉令牌、信息架构与数据模型仍以 `main/web` + `main/server` 为唯一事实源。
 
-> 状态（2026-12-11）：工程骨架、设计令牌、自适应壳层、本地库、中枢客户端、成员同步首版与核心页面已落地，**ArkTS 全量编译通过并产出未签名 HAP**；运行验收（真机 / DevEco 模拟器）待工具链就绪。
+> 状态（2026-12-11）：工程骨架、设计令牌、自适应壳层、本地库、中枢客户端、成员同步首版与核心页面已落地，**ArkTS 全量编译通过并产出 HAP**；已在 **OpenHarmony 7.0 x86_64 QEMU 镜像**上完成真实运行验收（本地模式、中枢 owner 登录、成员绑定与双向同步），HarmonyOS NEXT 真机 / DevEco 模拟器验收仍待官方工具链。
 
 ## 1. 目录
 
@@ -79,7 +79,19 @@ bash scripts/build-openharmony.sh
 - `module.json5` 的 `deviceTypes` 暂为 `default`（同时被 HarmonyOS / OpenHarmony SDK 接受）；用 DevEco 时可改回 `phone/tablet/2in1`。
 - 资源与页面清单：`entry/src/main/resources/base/profile/main_pages.json`。
 
-## 5. 当前能力与路线图
+## 5. 运行验收记录（2026-12-11）
+
+验收环境：OpenHarmony 7.0（x86_64）phone QEMU 镜像 + OpenHarmony 5.0 API 12 SDK 编译的 HAP，用 OpenHarmony 调试证书签名后 `hdc install`。屏幕 400×800 / 700×800 / 800×500 三档，均通过 `uitest screenCap` 截图核对。
+
+已走通的真实路径：
+
+- **本地模式**：连接页 → 仅本机 → 首页统计 → 新建页面（概念）→ 阅读 → 编辑正文并保存 → 搜索命中 → 收集箱「记个想法」落盘 → 本机图片预览 → 三档布局切换 / 浅深色切换 / 系统返回。
+- **中枢 owner**：设置 → 绑定中枢 → 输入 `http://10.0.2.2:18090` + 密码 → `/api/auth/setup` 与 `/api/pages/tags` 成功 → 首页读出中枢页面/字数 → 阅读中枢 Markdown 页面 → 中枢收集箱 multipart 上传 → Agent 会话创建与 run 提交（未配置模型时服务端 400，客户端正常提示）。
+- **成员端**：中枢签发 `lsync_…` 令牌 → 应用「成员绑定」→ `/api/sync/announce` 校验 → `/api/sync/snapshot` 全量对账 → 页面/收件箱文件下行落盘 → 本地编辑后经 `/api/sync/push` 回推中枢（中枢 Markdown 正文已核对）。
+
+运行时修复（由真实运行暴露）：路由必须读 `@StorageLink navStackJson` 才能驱动正文重建；`@Builder` 不能直接依赖组件内异步 `@State`（统计改 AppStorage + 参数化 builder）；编辑页标题输入需 `layoutWeight` 否则挤掉保存按钮；响应 Cookie 需兼容 `set-cookie` 数组/大小写；`POST /api/assistant/sessions` 返回 `{ session }`；收件箱图片要按可预览类型进文件页；短内容 Scroll 需 Top 对齐；窗口需关闭系统装饰标题栏；锁图标路径用三次贝塞尔替代圆弧。
+
+## 6. 当前能力与路线图
 
 已落地（首版）：
 
@@ -99,7 +111,7 @@ bash scripts/build-openharmony.sh
 5. **系统集成**：分享入口、文件选择器、通知、后台同步、安全区/键盘、轻振、OTA（HAP 更新）。
 6. **Agent 控制台 / 客户调研 / 任务看板**：中枢 owner 能力按成员权限分层接入。
 
-## 6. 平台契约注意事项
+## 7. 平台契约注意事项
 
 - 不引入第二套视觉：颜色/字号/圆角先改 Web 令牌，再同步 `Tokens.ets`。
 - 不按 UA / 平台字符串猜能力；差异只落在运行形态、能力声明、断点、原生能力与同步协议。

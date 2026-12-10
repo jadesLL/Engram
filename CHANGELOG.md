@@ -14,7 +14,7 @@
 
 ### 内部
 
-- [平台影响: none] 新增鸿蒙原生端（HarmonyOS NEXT，ArkTS/ArkUI）工程 `main/harmony/`：完成设计令牌、自适应壳层、本地 Markdown/SQLite 知识库、中枢登录与成员同步首版，以及首页/知识库/阅读/编辑/搜索/收集箱/Agent/设置/图谱页面；ArkTS 全量编译通过并产出未签名 HAP。运行验收（DevEco 模拟器/鸿蒙 NEXT 真机）与其余系统能力仍在推进，详见 `main/docs/HARMONY.md`。
+- [平台影响: none] 新增鸿蒙原生端（HarmonyOS NEXT，ArkTS/ArkUI）工程 `main/harmony/`：完成设计令牌、自适应壳层、本地 Markdown/SQLite 知识库、中枢登录与成员同步首版，以及首页/知识库/阅读/编辑/搜索/收集箱/Agent/设置/图谱页面；ArkTS 全量编译通过并产出未签名 HAP。运行验收已在 OpenHarmony 7.0 x86_64 QEMU 镜像上完成（本地库、中枢 owner 登录、成员绑定与双向同步）；HarmonyOS NEXT 真机/DevEco 模拟器与其余系统能力仍在推进，详见 `main/docs/HARMONY.md`。
 
 ### 更新
 

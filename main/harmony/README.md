@@ -2,6 +2,8 @@
 
 详见 [`../docs/HARMONY.md`](../docs/HARMONY.md)。这里只放最短上手说明。
 
+> 已在 OpenHarmony 7.0 x86_64 QEMU 镜像上完成真实运行验收（本地 / 中枢 / 成员同步）；HarmonyOS NEXT 真机与 DevEco 模拟器验收待官方工具链。
+
 ## 打开
 
 用 DevEco Studio 打开本目录（`main/harmony`），SDK 选 HarmonyOS `5.0.0(12)` 或更高，配置自动签名后运行 `entry`。
