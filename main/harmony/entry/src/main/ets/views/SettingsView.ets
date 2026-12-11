@@ -1,10 +1,15 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { AppIcon } from '../components/AppIcon';
 import { AppButton, EngramPanel, SectionLabel, UI } from '../components/Ui';
+import { SheetOverlay } from '../components/SheetOverlay';
+import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
 import { Session } from '../data/Session';
 import { SyncService } from '../data/SyncService';
-import { LocalStats } from '../data/Models';
+import {
+  AgentStatus, ConsoleModels, ConsoleStatus, FeatureFlags, SpeechAsrPayload, SpeechProtocol, SpeechStatus,
+  UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload
+} from '../data/Models';
 import { FS, R, S, T } from '../theme/Tokens';
 
 interface ThemeOption {
@@ -17,6 +22,12 @@ const THEMES: ThemeOption[] = [
   { key: 'light', label: '浅色' },
   { key: 'dark', label: '深色' }
 ];
+
+const DEFAULT_FEATURES: FeatureFlags = {
+  agent: false, agentAdmin: false, agentConsole: false, videoConfig: false, agentAccess: false,
+  jobs: false, onlyOffice: false, serverUpdate: false, apkUpdate: false, ddns: false, backup: false,
+  fileExtraction: false
+};
 
 @Component
 export struct SettingsView {
@@ -35,10 +46,31 @@ export struct SettingsView {
   @StorageProp('statWords') statWords: number = 0;
   @StorageProp('appVersion') version: string = '';
   @State syncing: boolean = false;
+  @State features: FeatureFlags = DEFAULT_FEATURES;
+  @State agentStatus: AgentStatus | null = null;
+  @State consoleStatus: ConsoleStatus | null = null;
+  @State consoleModels: ConsoleModels | null = null;
+  @State speech: SpeechStatus | null = null;
+  @State speechPayload: SpeechAsrPayload | null = null;
+  @State video: VideoConfigPayload | null = null;
+  @State updateState: UpdateStatePayload | null = null;
+  @State updateCheck: UpdateCheckPayload | null = null;
+  @State remoteLoading: boolean = false;
+  @State remoteError: string = '';
+  @State checkingUpdate: boolean = false;
+  @State videoSaving: boolean = false;
+  @State showAsr: boolean = false;
+  @State asrSaving: boolean = false;
+  @State asrProtocol: string = '';
+  @State asrBaseUrl: string = '';
+  @State asrModel: string = '';
+  @State asrName: string = '';
+  @State asrKey: string = '';
 
   aboutToAppear(): void {
     void this.loadStats();
     this.loadVersion();
+    void this.loadRemote();
   }
 
   loadVersion(): void {
@@ -66,36 +98,99 @@ export struct SettingsView {
     }
   }
 
-  build() {
-    Scroll() {
-      Column({ space: 16 }) {
-        Column({ space: 4 }) {
-          Text('设置')
-            .fontSize(25)
-            .fontWeight(650)
-            .fontColor(T.ink(this.dark))
-          Text('连接、同步与外观')
-            .fontSize(FS.small)
-            .fontColor(T.ink2(this.dark))
-        }
-        .alignItems(HorizontalAlign.Start)
-        .width('100%')
+  async loadRemote(): Promise<void> {
+    if (this.mode === 'local') return;
+    this.remoteLoading = true;
+    this.remoteError = '';
+    try {
+      const caps = await Repo.hub().capabilities();
+      this.features = caps.features;
+    } catch (e) {
+      this.remoteError = e instanceof Error ? e.message : '能力位读取失败';
+    }
+    try {
+      this.agentStatus = await Repo.hub().assistantStatus();
+    } catch (e) {
+      // Agent 状态不可用不影响其他设置
+    }
+    try {
+      this.consoleStatus = await Repo.hub().consoleStatus();
+    } catch (e) {
+      // 控制台可能未启用
+    }
+    try {
+      this.consoleModels = await Repo.hub().consoleModels();
+    } catch (e) {
+      // 模型未配置
+    }
+    try {
+      this.speech = await Repo.hub().speechStatus();
+      this.speechPayload = await Repo.hub().speechAsrConfig();
+    } catch (e) {
+      // 语音服务不可用
+    }
+    try {
+      this.video = await Repo.hub().videoConfig();
+    } catch (e) {
+      // 视频理解未启用
+    }
+    try {
+      this.updateState = await Repo.hub().updateState();
+    } catch (e) {
+      // 更新服务不可用
+    }
+    this.remoteLoading = false;
+  }
 
-        this.accountCard()
-        if (this.mode === 'member') {
-          this.syncCard()
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Scroll() {
+        Column({ space: 16 }) {
+          Column({ space: 4 }) {
+            Text('设置')
+              .fontSize(25)
+              .fontWeight(650)
+              .fontColor(T.ink(this.dark))
+            Text('连接、Agent、外设与更新')
+              .fontSize(FS.small)
+              .fontColor(T.ink2(this.dark))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .width('100%')
+
+          this.accountCard()
+          if (this.mode === 'member') {
+            this.syncCard()
+          }
+          if (this.mode !== 'local') {
+            this.agentCard()
+            this.peripheralCard()
+            this.updateCard()
+            if (this.remoteError !== '') {
+              Text(this.remoteError)
+                .fontSize(FS.caption)
+                .fontColor(T.danger(this.dark))
+                .width('100%')
+            }
+          }
+          this.appearanceCard()
+          this.dataCard(this.statPages, this.statFiles, this.statInbox, this.statWords)
+          this.aboutCard(this.version)
+          Column().height(24)
         }
-        this.appearanceCard()
-        this.dataCard(this.statPages, this.statFiles, this.statInbox, this.statWords)
-        this.aboutCard(this.version)
-        Column().height(24)
+        .width('100%')
+        .padding({ left: S.lg, right: S.lg, top: S.lg })
       }
       .width('100%')
-      .padding({ left: S.lg, right: S.lg, top: S.lg })
+      .height('100%')
+      .scrollBar(BarState.Off)
+
+      if (this.showAsr) {
+        this.asrSheet()
+      }
     }
     .width('100%')
     .height('100%')
-    .scrollBar(BarState.Off)
   }
 
   @Builder
@@ -212,6 +307,225 @@ export struct SettingsView {
   }
 
   @Builder
+  agentCard(): void {
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        SectionLabel({ text: 'Agent 与自动化' })
+        if (this.remoteLoading) {
+          LoadingProgress().width(14).height(14).color(T.clay(this.dark))
+        }
+      }
+      .width('100%')
+      EngramPanel({ pad: 14 }) {
+        Column({ space: 9 }) {
+          if (this.agentStatus !== null) {
+            this.statusRow('agent', '内置 Agent',
+              this.agentStatus.modelConfigured ? '已配置模型' : '尚未配置模型',
+              this.agentStatus.modelConfigured ? T.pine(this.dark) : T.warn(this.dark))
+            this.statusRow('sparkles', 'DSH 运行时',
+              this.agentStatus.dshVersion === '' ? '未检测到' : this.agentStatus.dshVersion,
+              T.ink2(this.dark))
+            this.statusRow('server', 'Agent 权限',
+              this.agentStatus.permission.mode, T.ink2(this.dark))
+          } else {
+            this.statusRow('agent', '内置 Agent', '状态不可用', T.ink3(this.dark))
+          }
+          if (this.consoleStatus !== null) {
+            this.statusRow('server', '控制台',
+              this.consoleStatus.running ? '运行中' : (this.consoleStatus.error === undefined ? '未运行' : '启动失败'),
+              this.consoleStatus.running ? T.pine(this.dark) : T.ink3(this.dark))
+          }
+          if (this.consoleModels !== null) {
+            this.statusRow('sparkles', '默认模型', this.defaultModelText(), T.ink2(this.dark))
+            if (this.consoleModels.official !== null) {
+              this.statusRow('lock', this.consoleModels.official.title,
+                this.consoleModels.official.apiKey.configured ? 'API Key 已配置' : 'API Key 未配置',
+                this.consoleModels.official.apiKey.configured ? T.pine(this.dark) : T.warn(this.dark))
+            }
+          }
+          Divider().color(T.rule(this.dark)).strokeWidth(1)
+          Row({ space: 8 }) {
+            AppButton({
+              label: '打开 Agent',
+              icon: 'agent',
+              kind: 'secondary',
+              onTap: (): void => Nav.tab('agent')
+            })
+            AppButton({
+              label: '任务看板',
+              icon: 'list',
+              kind: 'secondary',
+              onTap: (): void => Nav.go('tasks')
+            })
+          }
+          .width('100%')
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @Builder
+  peripheralCard(): void {
+    Column({ space: 8 }) {
+      SectionLabel({ text: '外设接入' })
+      EngramPanel({ pad: 14 }) {
+        Column({ space: 10 }) {
+          Row({ space: 10 }) {
+            Row() {
+              AppIcon({ name: 'agent', iconSize: 18, color: T.ink2(this.dark), weight: 1.7 })
+            }
+            .width(32).height(32)
+            .borderRadius(7)
+            .backgroundColor(T.track(this.dark))
+            .justifyContent(FlexAlign.Center)
+            Column({ space: 2 }) {
+              Text('语音输入')
+                .fontSize(FS.body)
+                .fontWeight(600)
+                .fontColor(T.ink(this.dark))
+              Text(this.speechText())
+                .fontSize(FS.caption)
+                .fontColor(T.ink3(this.dark))
+                .maxLines(2)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            if (this.speech !== null) {
+              Text('配置')
+                .fontSize(FS.caption)
+                .fontWeight(650)
+                .fontColor(T.clayDeep(this.dark))
+                .onClick((): void => this.openAsr())
+            }
+          }
+          .width('100%')
+
+          Divider().color(T.rule(this.dark)).strokeWidth(1)
+
+          Row({ space: 10 }) {
+            Row() {
+              AppIcon({ name: 'eye', iconSize: 18, color: T.ink2(this.dark), weight: 1.7 })
+            }
+            .width(32).height(32)
+            .borderRadius(7)
+            .backgroundColor(T.track(this.dark))
+            .justifyContent(FlexAlign.Center)
+            Column({ space: 2 }) {
+              Text('视频理解')
+                .fontSize(FS.body)
+                .fontWeight(600)
+                .fontColor(T.ink(this.dark))
+              Text(this.videoText())
+                .fontSize(FS.caption)
+                .fontColor(T.ink3(this.dark))
+                .maxLines(2)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            if (this.video !== null) {
+              Toggle({ type: ToggleType.Switch, isOn: this.video.status.enabled })
+                .selectedColor(T.pine(this.dark))
+                .onChange((isOn: boolean): void => { void this.setVideo(isOn); })
+            }
+          }
+          .width('100%')
+
+          if (this.video !== null && this.video.status.missing.length > 0) {
+            Text('缺少：' + this.video.status.missing.join('、'))
+              .fontSize(FS.caption)
+              .fontColor(T.warn(this.dark))
+          }
+          if (this.speech !== null && this.speech.hint !== '') {
+            Text(this.speech.hint)
+              .fontSize(FS.caption)
+              .fontColor(T.ink3(this.dark))
+              .lineHeight(17)
+          }
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @Builder
+  updateCard(): void {
+    Column({ space: 8 }) {
+      SectionLabel({ text: '版本与更新' })
+      EngramPanel({ pad: 14 }) {
+        Column({ space: 8 }) {
+          this.dataRow('本机版本', this.version === '' ? '开发版' : this.version)
+          if (this.updateState !== null) {
+            this.dataRow('中枢版本', this.updateState.currentVersion === '' ? '未知' : this.updateState.currentVersion)
+            this.dataRow('镜像通道', this.updateState.imageTag === '' ? '默认' : this.updateState.imageTag)
+          }
+          Row({ space: 8 }) {
+            AppButton({
+              label: this.checkingUpdate ? '检查中…' : '检查更新',
+              icon: 'refresh',
+              kind: 'secondary',
+              disabled: this.checkingUpdate,
+              onTap: (): void => { void this.checkUpdate(); }
+            })
+            Text('手机端只做检查；镜像更新在桌面/Docker 端执行')
+              .fontSize(FS.caption)
+              .fontColor(T.ink3(this.dark))
+              .lineHeight(17)
+              .layoutWeight(1)
+          }
+          .width('100%')
+          if (this.updateCheck !== null) {
+            if (this.updateCheck.error !== undefined && this.updateCheck.error !== '') {
+              Text(this.updateCheck.error)
+                .fontSize(FS.caption)
+                .fontColor(T.danger(this.dark))
+                .width('100%')
+            } else if (this.updateCheck.hasUpdate) {
+              Column({ space: 3 }) {
+                Text('发现新版本 ' + (this.updateCheck.latestVersion === undefined || this.updateCheck.latestVersion === null ? (this.updateCheck.releaseTag === undefined || this.updateCheck.releaseTag === null ? '' : this.updateCheck.releaseTag) : this.updateCheck.latestVersion))
+                  .fontSize(FS.small)
+                  .fontWeight(650)
+                  .fontColor(T.clayDeep(this.dark))
+                if (this.updateCheck.releaseNotes !== undefined && this.updateCheck.releaseNotes !== '') {
+                  Text(this.updateCheck.releaseNotes)
+                    .fontSize(FS.caption)
+                    .fontColor(T.ink2(this.dark))
+                    .lineHeight(17)
+                    .maxLines(5)
+                }
+              }
+              .alignItems(HorizontalAlign.Start)
+              .width('100%')
+            } else if (this.updateCheck.latestVersion !== undefined &&
+              this.updateCheck.latestVersion !== null && this.updateCheck.latestVersion !== '') {
+              Text('已是最新版本 ' + this.updateCheck.latestVersion)
+                .fontSize(FS.caption)
+                .fontColor(T.pine(this.dark))
+            } else {
+              Text('远端未返回可用版本号；当前通道暂时无法判断是否有新版本')
+                .fontSize(FS.caption)
+                .fontColor(T.ink3(this.dark))
+            }
+            if (this.updateCheck.warning !== undefined && this.updateCheck.warning !== '') {
+              Text(this.updateCheck.warning)
+                .fontSize(FS.caption)
+                .fontColor(T.warn(this.dark))
+                .width('100%')
+            }
+          }
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @Builder
   appearanceCard(): void {
     Column({ space: 8 }) {
       SectionLabel({ text: '外观' })
@@ -271,6 +585,22 @@ export struct SettingsView {
     Row() {
       Text(label).fontSize(FS.small).fontColor(T.ink2(this.dark)).layoutWeight(1)
       Text(value).fontSize(FS.small).fontColor(T.ink(this.dark)).fontFamily('monospace')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  statusRow(icon: string, label: string, value: string, color: string): void {
+    Row({ space: 7 }) {
+      AppIcon({ name: icon, iconSize: 13, color: T.ink3(this.dark), weight: 1.6 })
+      Text(label).fontSize(FS.small).fontColor(T.ink2(this.dark)).layoutWeight(1)
+      Text(value)
+        .fontSize(FS.caption)
+        .fontColor(color)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .width('100%')
   }
@@ -294,6 +624,245 @@ export struct SettingsView {
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
+  }
+
+  @Builder
+  asrSheet(): void {
+    SheetOverlay({
+      title: '语音输入',
+      onClose: (): void => {
+        if (!this.asrSaving) this.showAsr = false;
+      }
+    }) {
+      Column({ space: 10 }) {
+        Text('专用语音识别接口')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink3(this.dark))
+        Column() {
+          ForEach(this.protocols(), (protocol: SpeechProtocol, index: number) => {
+            Column() {
+              Row({ space: 8 }) {
+                Row() {
+                  if (this.asrProtocol === protocol.id) {
+                    AppIcon({ name: 'check', iconSize: 13, color: T.onAction(this.dark), weight: 2.2 })
+                  }
+                }
+                .width(20).height(20)
+                .borderRadius(10)
+                .justifyContent(FlexAlign.Center)
+                .border({ width: 1.5, color: this.asrProtocol === protocol.id ? T.action(this.dark) : T.rule2(this.dark) })
+                .backgroundColor(this.asrProtocol === protocol.id ? T.action(this.dark) : 'rgba(0,0,0,0)')
+                Column({ space: 2 }) {
+                  Text(protocol.label)
+                    .fontSize(FS.small)
+                    .fontWeight(600)
+                    .fontColor(T.ink(this.dark))
+                  Text(protocol.hint)
+                    .fontSize(FS.caption)
+                    .fontColor(T.ink3(this.dark))
+                    .lineHeight(16)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+              }
+              .alignItems(VerticalAlign.Top)
+              .width('100%')
+              .padding({ left: 9, right: 9, top: 8, bottom: 8 })
+              .onClick((): void => { this.asrProtocol = protocol.id; })
+              if (index < this.protocols().length - 1) {
+                Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 36 })
+              }
+            }
+          }, (protocol: SpeechProtocol): string => protocol.id)
+        }
+        .width('100%')
+        .backgroundColor(T.composer(this.dark))
+        .borderRadius(R.card)
+        .border({ width: 1, color: T.rule(this.dark) })
+
+        Text('接口地址')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink3(this.dark))
+        TextInput({ placeholder: this.protocolPlaceholder(), text: this.asrBaseUrl })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(40)
+          .padding({ left: 10, right: 10 })
+          .onChange((value: string): void => { this.asrBaseUrl = value; })
+
+        Text('模型名')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink3(this.dark))
+        TextInput({ placeholder: this.modelPlaceholder(), text: this.asrModel })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(40)
+          .padding({ left: 10, right: 10 })
+          .onChange((value: string): void => { this.asrModel = value; })
+
+        Text('显示名（可空）')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink3(this.dark))
+        TextInput({ placeholder: '例如：公司语音识别', text: this.asrName })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(40)
+          .padding({ left: 10, right: 10 })
+          .onChange((value: string): void => { this.asrName = value; })
+
+        Text('API Key' + (this.currentAsrHasKey() ? '（已保存，留空保持不变）' : ''))
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink3(this.dark))
+        TextInput({ placeholder: 'sk-…', text: this.asrKey })
+          .type(InputType.Password)
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(40)
+          .padding({ left: 10, right: 10 })
+          .onChange((value: string): void => { this.asrKey = value; })
+
+        Text('保存后，桌面端与手机端会按「设置」分类同步这条配置；本机 SenseVoice 仍作为离线兜底。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(17)
+        AppButton({
+          label: this.asrSaving ? '保存中…' : '保存语音配置',
+          kind: 'primary',
+          wide: true,
+          disabled: this.asrSaving,
+          onTap: (): void => { void this.saveAsr(); }
+        })
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private protocols(): SpeechProtocol[] {
+    return this.speechPayload === null ? [] : this.speechPayload.protocols;
+  }
+
+  private openAsr(): void {
+    if (this.speechPayload === null) return;
+    const config = this.speechPayload.config;
+    this.asrProtocol = config.protocol;
+    this.asrBaseUrl = config.baseUrl;
+    this.asrModel = config.model;
+    this.asrName = config.name;
+    this.asrKey = '';
+    this.showAsr = true;
+  }
+
+  private currentAsrHasKey(): boolean {
+    return this.speechPayload !== null && this.speechPayload.config.hasKey;
+  }
+
+  private selectedProtocol(): SpeechProtocol | null {
+    const list = this.protocols();
+    return list.find((item: SpeechProtocol): boolean => item.id === this.asrProtocol) || null;
+  }
+
+  private protocolPlaceholder(): string {
+    const protocol = this.selectedProtocol();
+    return protocol === null ? 'https://api.example.com/v1' : protocol.baseUrlPlaceholder;
+  }
+
+  private modelPlaceholder(): string {
+    const protocol = this.selectedProtocol();
+    return protocol === null ? '模型名' : protocol.modelPlaceholder;
+  }
+
+  private async saveAsr(): Promise<void> {
+    if (this.asrSaving) return;
+    this.asrSaving = true;
+    try {
+      const payload = await Repo.hub().saveSpeechAsrConfig(
+        this.asrProtocol, this.asrBaseUrl.trim(), this.asrModel.trim(), this.asrName.trim(), this.asrKey.trim());
+      this.speechPayload = payload;
+      this.speech = await Repo.hub().speechStatus();
+      this.showAsr = false;
+      UI.toast('语音配置已保存');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      this.asrSaving = false;
+    }
+  }
+
+  private speechText(): string {
+    if (this.speech === null) return this.remoteLoading ? '正在读取…' : '中枢未提供语音服务';
+    const parts: string[] = [];
+    if (this.speech.defaultEngineReason !== '') parts.push(this.speech.defaultEngineReason);
+    if (this.speechPayload !== null && this.speechPayload.config.configured) {
+      parts.push('专用接口：' + this.speechPayload.config.label);
+    } else if (this.speech.localAvailable) {
+      parts.push('本机离线模型可用');
+    } else {
+      parts.push(this.speech.localDetail === '' ? '未配置专用接口' : this.speech.localDetail);
+    }
+    return parts.join(' · ');
+  }
+
+  private videoText(): string {
+    if (this.video === null) return this.remoteLoading ? '正在读取…' : '中枢未提供视频理解配置';
+    if (!this.video.status.enabled) return '已关闭，视频只按原文件保存';
+    if (!this.video.status.configured) {
+      return this.video.status.missing.length > 0
+        ? '缺少配置：' + this.video.status.missing.join('、') : '模型未配置';
+    }
+    return this.video.status.providerName + ' · ' + this.video.status.model;
+  }
+
+  private defaultModelText(): string {
+    if (this.consoleModels === null || this.consoleModels.default === null) return '未配置';
+    return this.consoleModels.default.provider + ' / ' + this.consoleModels.default.model;
+  }
+
+  private async setVideo(enabled: boolean): Promise<void> {
+    if (this.videoSaving) return;
+    this.videoSaving = true;
+    try {
+      await Repo.hub().saveVideoConfig(enabled);
+      this.video = await Repo.hub().videoConfig();
+      UI.toast(enabled ? '视频理解已开启' : '视频理解已关闭');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      this.videoSaving = false;
+    }
+  }
+
+  private async checkUpdate(): Promise<void> {
+    if (this.checkingUpdate) return;
+    this.checkingUpdate = true;
+    try {
+      this.updateCheck = await Repo.hub().updateCheck();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '检查更新失败');
+    } finally {
+      this.checkingUpdate = false;
+    }
   }
 
   private modeLabel(): string {

@@ -2,7 +2,7 @@
 
 详见 [`../docs/HARMONY.md`](../docs/HARMONY.md)。这里只放最短上手说明。
 
-> 已在 OpenHarmony 7.0 x86_64 QEMU 镜像上完成真实运行验收（本地 / 中枢 / 成员同步）；HarmonyOS NEXT 真机与 DevEco 模拟器验收待官方工具链。
+> 已在 OpenHarmony 7.0 x86_64 QEMU 镜像上完成真实运行验收（本地 / 中枢 / 成员同步），并完成 v1.5.24 核心能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱转换与上传、Canvas 图谱、设置）；HarmonyOS NEXT 真机与 DevEco 模拟器验收待官方工具链。
 
 ## 打开
 
@@ -24,5 +24,5 @@ Windows 下可用 Git Bash 执行；产物为 `entry/build/open-verify/outputs/d
 
 - `entry/src/main/ets/theme/Tokens.ets`：设计令牌（来源 `web/src/styles/claude-code.css`）。
 - `entry/src/main/ets/data/`：本地库、中枢 API、成员同步、会话与数据门面。
-- `entry/src/main/ets/views/`：首页、知识库、阅读、编辑、搜索、收集箱、Agent、设置、图谱。
+- `entry/src/main/ets/views/`：AI 首页、知识库、阅读、编辑、搜索、收集箱、Agent、任务看板、客户调研、关系图谱、设置。
 - `entry/src/main/ets/components/`：图标、按钮、输入、Markdown、侧栏、新页面浮层。

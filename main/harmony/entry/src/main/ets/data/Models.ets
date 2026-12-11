@@ -77,6 +77,12 @@ export interface Capabilities {
   features: FeatureFlags;
 }
 
+export interface InboxVideo {
+  platform: string;
+  title: string;
+  link: string;
+}
+
 export interface InboxItem {
   path: string;
   name: string;
@@ -88,10 +94,64 @@ export interface InboxItem {
   mtime?: number;
   category?: string;
   status?: string;
-  derivedPath?: string;
-  adoptedPath?: string;
+  capability?: string | null;
+  derivedPath?: string | null;
+  adoptedPath?: string | null;
   hint?: string;
   error?: string;
+  jobId?: string | null;
+  assistantSessionId?: string | null;
+  video?: InboxVideo | null;
+}
+
+export interface InboxCounts {
+  all: number;
+  pending: number;
+  converted: number;
+  adopted: number;
+  converting: number;
+  failed: number;
+}
+
+export interface InboxListPayload {
+  items: InboxItem[];
+  counts: InboxCounts;
+}
+
+export interface InboxConvertQueued {
+  path: string;
+  jobId: string;
+  sessionId: string;
+}
+
+export interface InboxConvertSkipped {
+  path: string;
+  reason: string;
+}
+
+export interface InboxConvertResult {
+  queued: InboxConvertQueued[];
+  skipped: InboxConvertSkipped[];
+}
+
+export interface InboxAdoptResult {
+  pageId: string;
+  pagePath: string;
+  pageTitle: string;
+  source: string;
+}
+
+export interface InboxAgentTaskResult {
+  sessionId: string;
+  runId: string;
+  queued: boolean;
+}
+
+export interface InboxDerived {
+  path: string;
+  derivedPath: string;
+  markdown: string;
+  chars: number;
 }
 
 export interface LocalStats {
@@ -127,15 +187,64 @@ export interface SyncStatus {
   detail: string;
 }
 
+export interface AgentModelRoute {
+  provider: string;
+  model: string;
+}
+
 export interface ChatSession {
   id: string;
   title: string;
   titleSource?: string;
   running?: boolean;
   archived?: boolean;
+  pinned?: boolean;
+  groupId?: string;
+  systemKey?: string | null;
   createdAt: string;
   updatedAt: string;
-  model?: string;
+  model?: AgentModelRoute | null;
+}
+
+export interface ChatModelOption {
+  provider: string;
+  providerLabel: string;
+  model: string;
+  label: string;
+}
+
+export interface ChatModelsPayload {
+  default: AgentModelRoute | null;
+  options: ChatModelOption[];
+}
+
+export interface SessionGroup {
+  id: string;
+  name: string;
+  order: number;
+}
+
+export interface SessionPolicy {
+  autoArchiveDays: number;
+}
+
+export interface ChatQuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface ChatQuestion {
+  id: string;
+  sessionId: string;
+  runId: string;
+  header: string;
+  question: string;
+  options: ChatQuestionOption[];
+  multiSelect: boolean;
+  status: string;
+  selected: string[];
+  custom: string;
+  createdAt: string;
 }
 
 export interface ChatMessage {
@@ -162,4 +271,315 @@ export interface SyncOutboxItem {
   target: string;
   old_path: string;
   created_at: string;
+}
+
+export interface PageLinkRow {
+  id: string;
+  title: string;
+  path: string;
+  content: string;
+}
+
+export interface TaskCard {
+  text: string;
+  owner: string;
+  when: string;
+  source: string;
+  date: string;
+  kind: string;
+  repeat: string;
+  customer: string;
+  team: string;
+  section: string;
+}
+
+export interface TaskGroup {
+  title: string;
+  cards: TaskCard[];
+}
+
+export interface TaskBoardAnswer {
+  version: number;
+  summary: string;
+  groups: TaskGroup[];
+  gaps: string[];
+}
+
+export interface TaskBoardState {
+  completedTaskKeys: string[];
+  sessionId: string;
+  status: string;
+  answer: string;
+  generatedAt: string;
+  updatedAt: string;
+  local: boolean;
+  sourceNodeId: string;
+  sourceNodeLabel: string;
+  stale: boolean;
+  autoDays: number;
+  dueAt: string;
+  runId: string;
+  runStatus: string;
+  runStartedAt: string;
+  error: string;
+  windowStart: string;
+  windowEnd: string;
+}
+
+export interface ResearchVerdict {
+  mode: string;
+  status: string;
+  method: string;
+  fullName?: string;
+  webSources: number;
+  kbSources: number;
+  reason: string;
+  attempts: string[];
+}
+
+export interface ResearchTask {
+  id: string;
+  customer: string;
+  scope: string;
+  client: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  sessionId: string | null;
+  runId: string | null;
+  status: string;
+  error: string;
+  markdown: string;
+  path: string;
+  verdict?: ResearchVerdict | null;
+}
+
+export interface ResearchSection {
+  id: string;
+  title: string;
+}
+
+export interface ResearchRules {
+  contract: number;
+  version: number;
+  workflow: string;
+  sections: ResearchSection[];
+}
+
+export interface ExistingReport {
+  path: string;
+  title: string;
+  customerName: string;
+  reportDate: string;
+  kind: string;
+  updatedAt: string;
+}
+
+export interface GraphNode {
+  id: string;
+  label: string;
+  group: string;
+  raw: boolean;
+  words: number;
+  tags: string[];
+  updatedAt: string;
+}
+
+export interface GraphEdge {
+  from: string;
+  to: string;
+  label?: string;
+}
+
+export interface GraphMeta {
+  totalPages: number;
+  returnedPages: number;
+  truncated: boolean;
+}
+
+export interface GraphPayload {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  meta: GraphMeta;
+}
+
+export interface SessionGroupsPayload {
+  groups: SessionGroup[];
+  sessionPolicy?: SessionPolicy;
+}
+
+export interface AgentRunInfo {
+  id: string;
+  status: string;
+  sessionId?: string;
+}
+
+export interface ActiveRunsPayload {
+  runs: AgentRunInfo[];
+}
+
+export interface SessionArrangeResult {
+  ok: boolean;
+  changed: number;
+  sessions: ChatSession[];
+  sessionGroups: SessionGroup[];
+}
+
+export interface SessionsOverview {
+  sessions: ChatSession[];
+  sessionPolicy?: SessionPolicy;
+  sessionGroups: SessionGroup[];
+}
+
+export interface AgentConsoleInfo {
+  running: boolean;
+  startedAt?: string;
+  error?: string;
+  dshVersion?: string;
+}
+
+export interface AgentPermission {
+  mode: string;
+}
+
+export interface AgentStatus {
+  bundled: boolean;
+  dshPath?: string;
+  dshVersion: string;
+  modelConfigured: boolean;
+  permission: AgentPermission;
+  console: AgentConsoleInfo;
+}
+
+export interface ConsoleStatus {
+  running: boolean;
+  startedAt?: string;
+  dshVersion?: string;
+  error?: string;
+  origin?: string;
+  upstreamReady?: boolean;
+}
+
+export interface ConsoleDefaultModel {
+  provider: string;
+  model: string;
+  reasoningEffort?: string;
+}
+
+export interface ConsoleApiKey {
+  configured: boolean;
+  ref: string;
+  writable: boolean;
+  hint: string;
+}
+
+export interface ConsoleBaseUrl {
+  value: string;
+  placeholder: string;
+}
+
+export interface ConsoleOfficial {
+  providerId: string;
+  title: string;
+  apiKey: ConsoleApiKey;
+  baseURL: ConsoleBaseUrl;
+  models: string[];
+  maxTokens: number;
+  revision: number;
+}
+
+export interface ConsoleModels {
+  writable: boolean;
+  default: ConsoleDefaultModel | null;
+  official: ConsoleOfficial | null;
+}
+
+export interface SpeechProtocol {
+  id: string;
+  label: string;
+  hint: string;
+  baseUrlPlaceholder: string;
+  modelPlaceholder: string;
+  keyExpected: boolean;
+}
+
+export interface SpeechAsr {
+  configured: boolean;
+  protocol: string;
+  protocolLabel: string;
+  baseUrl: string;
+  endpoint: string;
+  model: string;
+  name: string;
+  label: string;
+  hasKey: boolean;
+}
+
+export interface SpeechStatus {
+  configured: boolean;
+  defaultEngine: string;
+  defaultEngineReason: string;
+  asr: SpeechAsr;
+  localAvailable: boolean;
+  localDetail: string;
+  localEngine: string;
+  localLabel: string;
+  localModel: string;
+  hint: string;
+  maxDurationSec: number;
+  maxBytes: number;
+}
+
+export interface SpeechAsrPayload {
+  config: SpeechAsr;
+  protocols: SpeechProtocol[];
+}
+
+export interface VideoConfigSettings {
+  video_config: VideoSettings;
+}
+
+export interface VideoSettings {
+  enabled: boolean;
+}
+
+export interface VideoStatus {
+  configured: boolean;
+  enabled: boolean;
+  provider: string;
+  providerName: string;
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+  keySource: string;
+  missing: string[];
+}
+
+export interface VideoConfigPayload {
+  settings: VideoConfigSettings;
+  status: VideoStatus;
+}
+
+export interface UpdateStatePayload {
+  supported: boolean;
+  reason: string;
+  desktop: boolean;
+  currentVersion: string;
+  commit: string;
+  imageTag: string;
+  busy: boolean;
+  containerName: string;
+}
+
+export interface UpdateCheckPayload {
+  currentVersion: string;
+  latestVersion?: string | null;
+  releaseTag?: string | null;
+  releaseNotes?: string | null;
+  hasUpdate: boolean;
+  digestMatch: boolean | null;
+  registryChecked?: boolean;
+  imageTag?: string | null;
+  error?: string | null;
+  warning?: string | null;
 }

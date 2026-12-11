@@ -3,30 +3,12 @@ import { HubClient, FileMetaLite, FilePreviewPayload } from './HubClient';
 import { LocalStore } from './LocalStore';
 import { Session } from './Session';
 import {
-  FileMeta, InboxItem, LocalStats, PageDetail, PageMeta, SearchHit, TreeNode
+  FileMeta, InboxAdoptResult, InboxAgentTaskResult, InboxConvertResult, InboxCounts, InboxDerived,
+  InboxItem, InboxListPayload, LocalStats, PageDetail, PageMeta, SearchHit, TreeNode
 } from './Models';
 
 interface TreePayload {
   tree: TreeNode[];
-}
-
-interface HubInboxPayload {
-  items: HubInboxItem[];
-}
-
-interface HubInboxItem {
-  path: string;
-  name: string;
-  rel: string;
-  ext: string;
-  size: number;
-  mtime: number;
-  category: string;
-  status: string;
-  derivedPath: string | null;
-  adoptedPath: string | null;
-  hint: string;
-  error: string;
 }
 
 interface InboxUploadPayload {
@@ -215,31 +197,106 @@ export class Repo {
     return { kind: kind, ext: ext, text: '' };
   }
 
-  static async inbox(): Promise<InboxItem[]> {    if (Repo.isHub()) {
-      const text = await Repo.hub().json(http.RequestMethod.GET, '/api/inbox/items');
-      const payload = JSON.parse(text) as HubInboxPayload;
-      const out: InboxItem[] = [];
-      for (const item of payload.items) {
-        out.push({
-          path: item.path,
-          name: item.name,
-          rel: item.rel,
-          size: item.size,
-          ext: item.ext,
-          updated_at: new Date(item.mtime).toISOString(),
-          kind: Repo.kindOfExt(item.ext),
-          mtime: item.mtime,
-          category: item.category,
-          status: item.status,
-          derivedPath: item.derivedPath === null ? '' : item.derivedPath,
-          adoptedPath: item.adoptedPath === null ? '' : item.adoptedPath,
-          hint: item.hint,
-          error: item.error
-        });
+  /** 成员/中枢模式优先用中枢列表（转换状态、计数只在中枢维护）；离线回退本机缓存。 */
+  static async inboxList(): Promise<InboxListPayload> {
+    if (Repo.session.mode === 'hub' || Repo.session.mode === 'member') {
+      try {
+        const payload = await Repo.hub().inboxItems();
+        const items = Repo.mapHubInbox(payload.items);
+        const counts = payload.counts === undefined ? Repo.countInbox(items) : payload.counts;
+        return { items: items, counts: counts };
+      } catch (e) {
+        if (Repo.isHub()) throw new Error(e instanceof Error ? e.message : '收集箱加载失败');
       }
-      return out;
     }
-    return await Repo.local.inboxItems();
+    const items = await Repo.local.inboxItems();
+    return { items: items, counts: Repo.countInbox(items) };
+  }
+
+  static async inbox(): Promise<InboxItem[]> {
+    return (await Repo.inboxList()).items;
+  }
+
+  static mapHubInbox(rows: InboxItem[]): InboxItem[] {
+    const out: InboxItem[] = [];
+    for (const item of rows) {
+      const mapped: InboxItem = {
+        path: item.path,
+        name: item.name,
+        rel: item.rel,
+        size: item.size,
+        ext: item.ext,
+        updated_at: item.updated_at === undefined || item.updated_at === ''
+          ? new Date(item.mtime === undefined ? Date.now() : item.mtime).toISOString()
+          : item.updated_at,
+        kind: item.kind === undefined || item.kind === '' ? Repo.kindOfExt(item.ext) : item.kind,
+        mtime: item.mtime === undefined ? 0 : item.mtime,
+        category: item.category === undefined ? '' : item.category,
+        status: item.status === undefined ? 'pending' : item.status,
+        derivedPath: item.derivedPath === undefined || item.derivedPath === null ? '' : item.derivedPath,
+        adoptedPath: item.adoptedPath === undefined || item.adoptedPath === null ? '' : item.adoptedPath,
+        hint: item.hint === undefined ? '' : item.hint,
+        error: item.error === undefined ? '' : item.error
+      };
+      if (item.capability !== undefined && item.capability !== null) mapped.capability = item.capability;
+      if (item.jobId !== undefined && item.jobId !== null) mapped.jobId = item.jobId;
+      if (item.assistantSessionId !== undefined && item.assistantSessionId !== null) {
+        mapped.assistantSessionId = item.assistantSessionId;
+      }
+      if (item.video !== undefined && item.video !== null) {
+        mapped.video = { platform: item.video.platform, title: item.video.title, link: item.video.link };
+      }
+      out.push(mapped);
+    }
+    return out;
+  }
+
+  static countInbox(items: InboxItem[]): InboxCounts {
+    let pending = 0;
+    let converted = 0;
+    let adopted = 0;
+    let converting = 0;
+    let failed = 0;
+    for (const item of items) {
+      const status = item.status === undefined || item.status === '' ? 'pending' : item.status;
+      if (status === 'pending') pending += 1;
+      else if (status === 'converted') converted += 1;
+      else if (status === 'adopted') adopted += 1;
+      else if (status === 'converting') converting += 1;
+      else if (status === 'failed') failed += 1;
+    }
+    return {
+      all: items.length, pending: pending, converted: converted,
+      adopted: adopted, converting: converting, failed: failed
+    };
+  }
+
+  static async importInboxFile(name: string, data: ArrayBuffer): Promise<string> {
+    if (Repo.session.mode === 'hub' || Repo.session.mode === 'member') {
+      await Repo.hub().uploadInboxBinary(name, data);
+      return name;
+    }
+    return await Repo.local.importInboxFile(name, data);
+  }
+
+  static async inboxConvert(path: string): Promise<InboxConvertResult> {
+    return await Repo.hub().inboxConvert([path], false);
+  }
+
+  static async inboxAdopt(path: string): Promise<InboxAdoptResult> {
+    return await Repo.hub().inboxAdopt(path);
+  }
+
+  static async inboxAgentTask(path: string): Promise<InboxAgentTaskResult> {
+    return await Repo.hub().inboxAgentTask(path);
+  }
+
+  static async inboxDerived(path: string): Promise<InboxDerived> {
+    return await Repo.hub().inboxDerived(path);
+  }
+
+  static async inboxDelete(path: string): Promise<void> {
+    await Repo.hub().inboxDelete(path);
   }
 
   static async stats(): Promise<LocalStats> {

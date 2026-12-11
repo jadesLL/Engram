@@ -14,7 +14,7 @@
 
 ### 内部
 
-- [平台影响: none] 新增鸿蒙原生端（HarmonyOS NEXT，ArkTS/ArkUI）工程 `main/harmony/`：完成设计令牌、自适应壳层、本地 Markdown/SQLite 知识库、中枢登录与成员同步首版，以及首页/知识库/阅读/编辑/搜索/收集箱/Agent/设置/图谱页面；ArkTS 全量编译通过并产出未签名 HAP。运行验收已在 OpenHarmony 7.0 x86_64 QEMU 镜像上完成（本地库、中枢 owner 登录、成员绑定与双向同步）；HarmonyOS NEXT 真机/DevEco 模拟器与其余系统能力仍在推进，详见 `main/docs/HARMONY.md`。
+- [平台影响: none] 新增鸿蒙原生端（HarmonyOS NEXT，ArkTS/ArkUI）工程 `main/harmony/`，并把核心能力对齐到当前 v1.5.24：AI 优先首页（提问框 / 推荐问题 / 常用工具 / 上次会话 / 概览切换）、Agent 会话整理（置顶 / 归档 / 分组 / 重命名 / 删除 / 自动归档策略 / 单会话模型切换 / Agent 提问答复 / 工具与子代理轨迹）、任务看板（解析看板 JSON、逾期标记、手动完成、刷新轮询）、客户调研（列表 / 详情 / 发起 / 已有报告选择 / 入库 / 停止 / 清除）、收集箱动作（计数、系统文件选择器上传、转换与重新转换、Agent 处理、产物预览、入库、删除）、成员权限内的设置页（Agent 状态、控制台状态与默认模型、语音输入配置、视频理解开关、版本检查）以及 Canvas 力导向关系图谱。ArkTS 全量编译通过并产出 HAP；运行验收在 OpenHarmony 7.0 x86_64 QEMU 镜像上完成（本地库、中枢 owner 登录、成员绑定与双向同步、AI 首页到 Agent、会话模型切换、提问答复、任务完成、调研详情与已有报告、收集箱转换、设置状态与开关、三档布局）；真实模型流式回复仍需在中枢配置可用模型 Key 后复验，HarmonyOS NEXT 真机 / DevEco 模拟器验收仍待官方工具链，详见 `main/docs/HARMONY.md`。
 
 ### 更新
 

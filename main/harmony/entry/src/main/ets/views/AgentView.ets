@@ -1,31 +1,74 @@
 import { http } from '@kit.NetworkKit';
 import { AppIcon } from '../components/AppIcon';
 import { AppButton, EmptyState, LoadingRow, UI } from '../components/Ui';
+import { SheetOverlay } from '../components/SheetOverlay';
 import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
-import { ChatSession } from '../data/Models';
-import { Session } from '../data/Session';
+import { SessionPatchBody } from '../data/HubClient';
+import {
+  AgentModelRoute, AgentRunInfo, ChatModelOption, ChatQuestion, ChatQuestionOption, ChatSession, SessionGroup, SessionPolicy
+} from '../data/Models';
 import { FS, R, S, T } from '../theme/Tokens';
+
+interface MessageMeta {
+  kind?: string;
+}
 
 interface SnapshotMessage {
   id: string;
   role: string;
   content: string;
   createdAt: string;
+  metadata?: MessageMeta;
 }
 
 interface SnapshotPayload {
   session: ChatSession;
   messages: SnapshotMessage[];
+  toolCalls?: ChatToolCall[];
+  subagents?: ChatSubagent[];
+  questions?: ChatQuestion[];
 }
 
-interface RunInfo {
+interface ChatToolCall {
   id: string;
+  runId: string;
+  name: string;
+  args: string;
   status: string;
+  ok: boolean;
+  text: string;
+  createdAt: string;
+}
+
+interface ChatSubagentActivity {
+  name: string;
+  summary: string;
+  status: string;
+  text?: string;
+  at: string;
+}
+
+interface ChatSubagent {
+  id: string;
+  runId?: string;
+  parentCallId?: string;
+  parentSessionId: string;
+  childSessionId: string;
+  label: string;
+  mode: string;
+  provider: string;
+  prompt: string;
+  status: string;
+  stopReason: string;
+  result: string;
+  activity: ChatSubagentActivity[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 interface RunResponse {
-  run: RunInfo;
+  run: AgentRunInfo;
   queued?: boolean;
 }
 
@@ -43,49 +86,152 @@ interface RunBody {
   message: string;
 }
 
+interface SessionSection {
+  key: string;
+  title: string;
+  sessions: ChatSession[];
+}
+
+interface PolicyOption {
+  days: number;
+  label: string;
+  detail: string;
+}
+
+const POLICY_OPTIONS: PolicyOption[] = [
+  { days: 0, label: '关闭自动归档', detail: '会话一直保留在主列表' },
+  { days: 7, label: '7 天无消息后归档', detail: '最近一周没动的会话收进归档' },
+  { days: 30, label: '30 天无消息后归档', detail: '适合日常使用' },
+  { days: 90, label: '90 天无消息后归档', detail: '保留更久的历史' }
+];
+
 @Component
 export struct AgentView {
+  @Prop initialSessionId: string = '';
   @StorageProp('dark') dark: boolean = false;
   @StorageProp('authMode') mode: string = 'local';
+  @StorageLink('agentOpenSession') @Watch('onOpenSessionSignal') openSignal: string = '';
   @State sessions: ChatSession[] = [];
+  @State groups: SessionGroup[] = [];
+  @State policyDays: number = 0;
   @State messages: SnapshotMessage[] = [];
+  @State toolCalls: ChatToolCall[] = [];
+  @State subagents: ChatSubagent[] = [];
+  @State questions: ChatQuestion[] = [];
   @State active: ChatSession | null = null;
+  @State selectedSession: ChatSession | null = null;
   @State loading: boolean = true;
   @State sending: boolean = false;
   @State busyText: string = '';
   @State input: string = '';
   @State error: string = '';
+  @State showArchived: boolean = false;
+  @State showSessionSheet: boolean = false;
+  @State showRenameSheet: boolean = false;
+  @State showModelSheet: boolean = false;
+  @State showPolicySheet: boolean = false;
+  @State showGroupSheet: boolean = false;
+  @State groupName: string = '';
+  @State groupSaving: boolean = false;
+  @State showQuestionSheet: boolean = false;
+  @State showTools: boolean = false;
+  @State renameText: string = '';
+  @State modelOptions: ChatModelOption[] = [];
+  @State defaultModel: AgentModelRoute | null = null;
+  @State modelsLoading: boolean = false;
+  @State actionBusy: boolean = false;
+  @State deleteArmed: boolean = false;
+  @State activeQuestion: ChatQuestion | null = null;
+  @State questionSelected: string[] = [];
+  @State questionCustom: string = '';
   private stream: http.HttpRequest | null = null;
+  private pollTimer: number = -1;
+  private consumedInitial: boolean = false;
 
   aboutToAppear(): void {
-    void this.loadSessions();
+    if (this.mode === 'local') {
+      this.loading = false;
+      return;
+    }
+    const draft = AppStorage.get<string>('agentDraft');
+    if (draft !== undefined && draft !== '') {
+      this.input = draft;
+      AppStorage.setOrCreate('agentDraft', '');
+    }
+    let openId = this.initialSessionId;
+    if (openId === '') {
+      const signal = AppStorage.get<string>('agentOpenSession');
+      if (signal !== undefined) openId = signal;
+    }
+    if (openId !== '') {
+      AppStorage.setOrCreate('agentOpenSession', '');
+      this.consumedInitial = true;
+    }
+    void this.loadSessions(openId);
   }
 
   aboutToDisappear(): void {
     this.closeStream();
+    this.stopPoll();
+  }
+
+  onOpenSessionSignal(): void {
+    if (this.mode === 'local' || this.openSignal === '') return;
+    if (this.active !== null && this.active.id === this.openSignal) return;
+    const id = this.openSignal;
+    AppStorage.setOrCreate('agentOpenSession', '');
+    const draft = AppStorage.get<string>('agentDraft');
+    if (draft !== undefined && draft !== '') {
+      this.input = draft;
+      AppStorage.setOrCreate('agentDraft', '');
+    }
+    void this.openById(id);
   }
 
   build() {
-    Column() {
-      if (this.mode === 'local') {
-        EmptyState({
-          icon: 'agent',
-          title: 'Agent 由中枢执行',
-          detail: '本机模式没有内置 Agent。绑定中枢后，可以在这里使用与桌面端一致的会话、工具与自动化。'
-        })
-        Row() {
-          AppButton({
-            label: '前往设置绑定中枢',
-            kind: 'secondary',
-            onTap: (): void => Nav.tab('settings')
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column() {
+        if (this.mode === 'local') {
+          EmptyState({
+            icon: 'agent',
+            title: 'Agent 由中枢执行',
+            detail: '本机模式没有内置 Agent。绑定中枢后，可以在这里使用与桌面端一致的会话、工具与自动化。'
           })
+          Row() {
+            AppButton({
+              label: '前往设置绑定中枢',
+              kind: 'secondary',
+              onTap: (): void => Nav.tab('settings')
+            })
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+        } else if (this.active !== null) {
+          this.chatView()
+        } else {
+          this.sessionList()
         }
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-      } else if (this.active !== null) {
-        this.chatView()
-      } else {
-        this.sessionList()
+      }
+      .width('100%')
+      .height('100%')
+
+      if (this.showSessionSheet && this.selectedSession !== null) {
+        this.sessionSheet(this.selectedSession)
+      }
+      if (this.showRenameSheet) {
+        this.renameSheet()
+      }
+      if (this.showModelSheet) {
+        this.modelSheet()
+      }
+      if (this.showPolicySheet) {
+        this.policySheet()
+      }
+      if (this.showGroupSheet && this.selectedSession !== null) {
+        this.groupSheet(this.selectedSession)
+      }
+      if (this.showQuestionSheet) {
+        this.questionSheet()
       }
     }
     .width('100%')
@@ -95,15 +241,17 @@ export struct AgentView {
   @Builder
   sessionList(): void {
     Column() {
-      Row() {
+      Row({ space: 8 }) {
         Column({ space: 4 }) {
           Text('Agent')
             .fontSize(25)
             .fontWeight(650)
             .fontColor(T.ink(this.dark))
-          Text('与中枢内置 Agent 对话')
+          Text(this.policyLabel())
             .fontSize(FS.small)
             .fontColor(T.ink2(this.dark))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
@@ -117,55 +265,141 @@ export struct AgentView {
       .width('100%')
       .padding({ left: S.lg, right: S.lg, top: S.lg, bottom: S.sm })
 
+      Row({ space: 6 }) {
+        Text('自动归档')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .backgroundColor(T.track(this.dark))
+          .borderRadius(R.pill)
+          .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+          .onClick((): void => {
+            this.showPolicySheet = true;
+          })
+        if (this.archivedCount() > 0) {
+          Text(this.showArchived ? '隐藏归档' : '已归档 ' + this.archivedCount().toString())
+            .fontSize(FS.caption)
+            .fontColor(this.showArchived ? T.clayDeep(this.dark) : T.ink3(this.dark))
+            .backgroundColor(this.showArchived ? T.claySoft(this.dark) : T.track(this.dark))
+            .borderRadius(R.pill)
+            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+            .onClick((): void => { this.showArchived = !this.showArchived; })
+        }
+        Blank()
+        Text('长按会话可整理')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+      }
+      .width('100%')
+      .padding({ left: S.lg, right: S.lg, bottom: S.sm })
+
       if (this.loading) {
         LoadingRow({ text: '正在读取会话…' })
       } else if (this.error !== '') {
         Text(this.error).fontSize(FS.small).fontColor(T.danger(this.dark)).padding(S.lg)
-      } else if (this.sessions.length === 0) {
+      } else if (this.sections().length === 0) {
         EmptyState({ icon: 'agent', title: '还没有对话', detail: '点「新对话」开始。' })
       } else {
         Scroll() {
-          Column() {
-            ForEach(this.sessions, (session: ChatSession, index: number) => {
-              Column() {
-                Row({ space: 10 }) {
-                  AppIcon({ name: 'agent', iconSize: 18, color: T.clay(this.dark), weight: 1.6 })
-                  Column({ space: 3 }) {
-                    Text(session.title)
-                      .fontSize(FS.body)
-                      .fontWeight(550)
-                      .fontColor(T.ink(this.dark))
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .width('100%')
-                    Text(this.relative(session.updatedAt))
+          Column({ space: 10 }) {
+            ForEach(this.sections(), (section: SessionSection) => {
+              Column({ space: 6 }) {
+                if (section.title !== '') {
+                  Row({ space: 6 }) {
+                    Text(section.title)
+                      .fontSize(FS.caption)
+                      .fontWeight(650)
+                      .letterSpacing(0.6)
+                      .fontColor(T.ink3(this.dark))
+                    Text(section.sessions.length.toString())
                       .fontSize(FS.caption)
                       .fontColor(T.ink3(this.dark))
+                      .fontFamily('monospace')
                   }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-                  if (session.running === true) {
-                    LoadingProgress().width(16).height(16).color(T.clay(this.dark))
-                  }
+                  .width('100%')
+                  .padding({ left: 2 })
                 }
+                Column() {
+                  ForEach(section.sessions, (session: ChatSession, index: number) => {
+                    Column() {
+                      Row({ space: 10 }) {
+                        AppIcon({
+                          name: session.pinned === true ? 'pin' : 'agent',
+                          iconSize: 18,
+                          color: session.pinned === true ? T.clayDeep(this.dark) : T.clay(this.dark),
+                          weight: 1.6
+                        })
+                        Column({ space: 3 }) {
+                          Row({ space: 5 }) {
+                            Text(session.title)
+                              .fontSize(FS.body)
+                              .fontWeight(550)
+                              .fontColor(T.ink(this.dark))
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .layoutWeight(1)
+                            if (session.systemKey !== undefined && session.systemKey !== null && session.systemKey !== '') {
+                              Text('系统')
+                                .fontSize(10)
+                                .fontColor(T.ink3(this.dark))
+                                .backgroundColor(T.track(this.dark))
+                                .borderRadius(R.pill)
+                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                            }
+                          }
+                          .width('100%')
+                          Text(this.sessionLine(session))
+                            .fontSize(FS.caption)
+                            .fontColor(T.ink3(this.dark))
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .width('100%')
+                        }
+                        .layoutWeight(1)
+                        .alignItems(HorizontalAlign.Start)
+                        if (session.running === true) {
+                          LoadingProgress().width(16).height(16).color(T.clay(this.dark))
+                        }
+                        Row() {
+                          AppIcon({ name: 'more', iconSize: 17, color: T.ink3(this.dark) })
+                        }
+                        .width(30).height(30)
+                        .justifyContent(FlexAlign.Center)
+                        .borderRadius(6)
+                        .onClick((): void => {
+                          this.deleteArmed = false;
+                          this.modelOptions = [];
+                          this.showSessionSheet = true;
+                          this.selectedSession = session;
+                        })
+                      }
+                      .width('100%')
+                      .padding({ left: 12, right: 8, top: 11, bottom: 11 })
+                      .onClick((): void => { void this.openSession(session); })
+                      if (index < section.sessions.length - 1) {
+                        Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 40 })
+                      }
+                    }
+                  }, (session: ChatSession): string =>
+                  session.id + ':' + session.updatedAt + ':' + (session.pinned === true ? '1' : '0'))
+                }
+                .backgroundColor(T.pane(this.dark))
+                .borderRadius(R.card)
+                .border({ width: 1, color: T.rule(this.dark) })
                 .width('100%')
-                .padding({ left: 12, right: 12, top: 11, bottom: 11 })
-                .onClick((): void => { void this.openSession(session); })
-                if (index < this.sessions.length - 1) {
-                  Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 40 })
-                }
               }
-            }, (session: ChatSession): string => session.id)
+              .width('100%')
+            }, (section: SessionSection): string => section.key + ':' + section.sessions.length.toString())
+            Column().height(16)
           }
-          .backgroundColor(T.pane(this.dark))
-          .borderRadius(R.card)
-          .border({ width: 1, color: T.rule(this.dark) })
-          .margin({ left: S.lg, right: S.lg, bottom: S.lg })
+          .width('100%')
+          .padding({ left: S.lg, right: S.lg })
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
         .width('100%')
+        .align(Alignment.Top)
       }
+
     }
     .width('100%')
     .height('100%')
@@ -182,19 +416,42 @@ export struct AgentView {
         .justifyContent(FlexAlign.Center)
         .borderRadius(7)
         .onClick((): void => { this.closeSession(); })
-        Text(this.active === null ? '对话' : this.active.title)
-          .fontSize(FS.body)
-          .fontWeight(650)
-          .fontColor(T.ink(this.dark))
-          .layoutWeight(1)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Column({ space: 2 }) {
+          Text(this.active === null ? '对话' : this.active.title)
+            .fontSize(FS.body)
+            .fontWeight(650)
+            .fontColor(T.ink(this.dark))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.activeModelLabel())
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        .onClick((): void => { void this.openModelSheet(); })
         if (this.sending) {
           Text('回复中').fontSize(FS.caption).fontColor(T.clayDeep(this.dark))
         }
+        Row() {
+          AppIcon({ name: 'more', iconSize: 17, color: T.ink3(this.dark) })
+        }
+        .width(32).height(32)
+        .justifyContent(FlexAlign.Center)
+        .borderRadius(6)
+        .onClick((): void => {
+          if (this.active !== null) {
+            this.deleteArmed = false;
+            this.modelOptions = [];
+            this.showSessionSheet = true;
+            this.selectedSession = this.active;
+          }
+        })
       }
       .width('100%')
-      .height(50)
+      .height(54)
       .padding({ left: S.sm, right: S.md })
       .border({ width: { bottom: 1 }, color: T.rule(this.dark) })
 
@@ -204,34 +461,63 @@ export struct AgentView {
             EmptyState({ icon: 'agent', title: '开始对话', detail: '消息会交给中枢的内置 Agent 处理。' })
           }
           ForEach(this.messages, (message: SnapshotMessage) => {
-            Row() {
-              if (message.role === 'user') {
-                Blank()
+            if (message.metadata !== undefined && message.metadata.kind === 'reasoning') {
+              Row({ space: 6 }) {
+                Text('思考').fontSize(10).fontColor(T.ink3(this.dark))
+                  .backgroundColor(T.track(this.dark)).borderRadius(R.pill)
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                 Text(message.content)
-                  .fontSize(FS.body)
-                  .fontColor(T.onAction(this.dark))
-                  .backgroundColor(T.action(this.dark))
-                  .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 12, bottomRight: 4 })
-                  .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-                  .constraintSize({ maxWidth: '82%' })
-              } else {
-                Text(message.content)
-                  .fontSize(FS.body)
-                  .fontColor(T.ink(this.dark))
-                  .backgroundColor(T.pane(this.dark))
-                  .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 4, bottomRight: 12 })
-                  .border({ width: 1, color: T.rule(this.dark) })
-                  .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-                  .constraintSize({ maxWidth: '82%' })
-                Blank()
+                  .fontSize(FS.caption)
+                  .fontColor(T.ink3(this.dark))
+                  .lineHeight(18)
+                  .layoutWeight(1)
+                  .maxLines(6)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
+              .alignItems(VerticalAlign.Top)
+              .width('100%')
+              .padding({ left: 4, right: 4 })
+            } else {
+              Row() {
+                if (message.role === 'user') {
+                  Blank()
+                  Text(message.content)
+                    .fontSize(FS.body)
+                    .fontColor(T.onAction(this.dark))
+                    .backgroundColor(T.action(this.dark))
+                    .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 12, bottomRight: 4 })
+                    .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+                    .constraintSize({ maxWidth: '82%' })
+                } else {
+                  Text(message.content)
+                    .fontSize(FS.body)
+                    .fontColor(T.ink(this.dark))
+                    .backgroundColor(T.pane(this.dark))
+                    .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 4, bottomRight: 12 })
+                    .border({ width: 1, color: T.rule(this.dark) })
+                    .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+                    .constraintSize({ maxWidth: '82%' })
+                  Blank()
+                }
+              }
+              .width('100%')
             }
-            .width('100%')
           }, (message: SnapshotMessage): string => message.id)
+
+          if (this.toolCalls.length > 0 || this.subagents.length > 0) {
+            this.activityCard()
+          }
+
+          if (this.questions.length > 0) {
+            ForEach(this.questions, (question: ChatQuestion) => {
+              this.questionCard(question)
+            }, (question: ChatQuestion): string => question.id)
+          }
+
           if (this.busyText !== '') {
             Row({ space: 8 }) {
               LoadingProgress().width(16).height(16).color(T.clay(this.dark))
-              Text(this.busyText).fontSize(FS.caption).fontColor(T.ink3(this.dark))
+              Text(this.busyText).fontSize(FS.caption).fontColor(T.ink3(this.dark)).layoutWeight(1)
             }
             .width('100%')
           }
@@ -272,16 +558,491 @@ export struct AgentView {
       .borderRadius(R.card)
       .border({ width: 1, color: T.rule(this.dark) })
       .margin({ left: S.md, right: S.md, bottom: S.md })
+
     }
     .width('100%')
     .height('100%')
   }
 
-  private async loadSessions(): Promise<void> {
+  @Builder
+  activityCard(): void {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        AppIcon({ name: 'sparkles', iconSize: 15, color: T.ink3(this.dark), weight: 1.7 })
+        Text(this.activitySummary())
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink3(this.dark))
+          .layoutWeight(1)
+        Text(this.showTools ? '收起' : '展开')
+          .fontSize(FS.caption)
+          .fontColor(T.clayDeep(this.dark))
+          .onClick((): void => { this.showTools = !this.showTools; })
+      }
+      .width('100%')
+      if (this.showTools) {
+        ForEach(this.recentTools(), (call: ChatToolCall) => {
+          Row({ space: 7 }) {
+            AppIcon({
+              name: call.status === 'running' ? 'clock' : (call.ok ? 'check' : 'warning'),
+              iconSize: 13,
+              color: call.status === 'running' ? T.clayDeep(this.dark) : (call.ok ? T.pine(this.dark) : T.danger(this.dark)),
+              weight: 1.7
+            })
+            Text(call.name)
+              .fontSize(FS.caption)
+              .fontColor(T.ink2(this.dark))
+              .fontFamily('monospace')
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(call.status)
+              .fontSize(10)
+              .fontColor(T.ink3(this.dark))
+          }
+          .width('100%')
+        }, (call: ChatToolCall): string => call.id + call.status)
+        ForEach(this.recentSubagents(), (sub: ChatSubagent) => {
+          Row({ space: 7 }) {
+            AppIcon({ name: 'agent', iconSize: 13, color: T.slate(this.dark), weight: 1.7 })
+            Text(sub.label)
+              .fontSize(FS.caption)
+              .fontColor(T.ink2(this.dark))
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.subagentStatus(sub))
+              .fontSize(10)
+              .fontColor(T.ink3(this.dark))
+          }
+          .width('100%')
+        }, (sub: ChatSubagent): string => sub.id + sub.status)
+      }
+    }
+    .width('100%')
+    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+    .backgroundColor(T.track(this.dark))
+    .borderRadius(R.control)
+  }
+
+  @Builder
+  questionCard(question: ChatQuestion): void {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        AppIcon({ name: 'flag', iconSize: 15, color: T.clayDeep(this.dark), weight: 1.7 })
+        Text(question.header === '' ? 'Agent 提问' : question.header)
+          .fontSize(FS.caption)
+          .fontWeight(650)
+          .fontColor(T.clayDeep(this.dark))
+          .layoutWeight(1)
+        Text('回答')
+          .fontSize(FS.caption)
+          .fontWeight(650)
+          .fontColor(T.clayDeep(this.dark))
+          .onClick((): void => { this.beginAnswer(question); })
+      }
+      .width('100%')
+      Text(question.question)
+        .fontSize(FS.body)
+        .fontColor(T.ink(this.dark))
+        .lineHeight(20)
+        .width('100%')
+      if (question.options.length > 0) {
+        Text(question.options.length.toString() + ' 个选项 · ' +
+          (question.multiSelect ? '可多选' : '单选'))
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+    .padding(11)
+    .backgroundColor(T.claySoft(this.dark))
+    .borderRadius(R.card)
+    .border({ width: 1, color: T.clay(this.dark) })
+  }
+
+  @Builder
+  sessionSheet(session: ChatSession): void {
+    SheetOverlay({
+      title: session.title,
+      onClose: (): void => { this.showSessionSheet = false; }
+    }) {
+      Column({ space: 2 }) {
+        if (session.systemKey === undefined || session.systemKey === null || session.systemKey === '') {
+          this.actionRow('pin', session.pinned === true ? '取消置顶' : '置顶会话',
+            session.pinned === true ? '回到按时间排序的主列表' : '固定在最前面', false,
+            (): void => { void this.patchSession({ pinned: session.pinned !== true }); });
+          this.actionRow('bookmark', session.archived === true ? '移出归档' : '归档会话',
+            session.archived === true ? '恢复到主列表' : '收进已归档分组', false,
+            (): void => { void this.patchSession({ archived: session.archived !== true }); });
+        }
+        this.actionRow('edit', '重命名', '给这段对话换个标题', false, (): void => {
+          this.renameText = session.title;
+          this.showSessionSheet = false;
+          this.showRenameSheet = true;
+        });
+        this.actionRow('agent', '本对话模型', this.modelLabelOf(session), false, (): void => {
+          this.showSessionSheet = false;
+          void this.openModelSheet();
+        });
+        if (session.systemKey === undefined || session.systemKey === null || session.systemKey === '') {
+          this.actionRow('folder', '移动到分组', this.groupNameOf(session), false, (): void => {
+            this.showSessionSheet = false;
+            this.groupName = '';
+            this.showGroupSheet = true;
+          });
+        }
+        this.actionRow('clock', '自动归档规则', this.policyLabel(), false, (): void => {
+          this.showSessionSheet = false;
+          this.showPolicySheet = true;
+        });
+        if (session.systemKey === undefined || session.systemKey === null || session.systemKey === '') {
+          this.actionRow('trash', this.deleteArmed ? '再点一次确认删除' : '删除会话',
+            '删除后无法恢复，正在回复的轮次会停止', true,
+            (): void => {
+              if (this.deleteArmed) {
+                void this.deleteSession(session);
+              } else {
+                this.deleteArmed = true;
+              }
+            });
+        }
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  actionRow(icon: string, label: string, detail: string, danger: boolean, action: () => void): void {
+    Row({ space: 10 }) {
+      Row() {
+        AppIcon({
+          name: icon, iconSize: 18,
+          color: danger ? T.danger(this.dark) : T.ink2(this.dark), weight: 1.7
+        })
+      }
+      .width(32).height(32)
+      .justifyContent(FlexAlign.Center)
+      Column({ space: 2 }) {
+        Text(label)
+          .fontSize(FS.body)
+          .fontWeight(600)
+          .fontColor(danger ? T.danger(this.dark) : T.ink(this.dark))
+        if (detail !== '') {
+          Text(detail)
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .maxLines(2)
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 4, right: 4, top: 9, bottom: 9 })
+    .borderRadius(R.control)
+    .onClick((): void => action())
+  }
+
+  @Builder
+  renameSheet(): void {
+    SheetOverlay({
+      title: '重命名会话',
+      onClose: (): void => { this.showRenameSheet = false; }
+    }) {
+      Column({ space: 12 }) {
+        TextInput({ placeholder: '会话标题', text: this.renameText })
+          .fontSize(FS.body)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .caretColor(T.clay(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(42)
+          .padding({ left: 11, right: 11 })
+          .onChange((value: string): void => { this.renameText = value; })
+        AppButton({
+          label: '保存',
+          kind: 'primary',
+          wide: true,
+          disabled: this.actionBusy || this.renameText.trim() === '',
+          onTap: (): void => { void this.renameSession(); }
+        })
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  modelSheet(): void {
+    SheetOverlay({
+      title: '本对话模型',
+      onClose: (): void => { this.showModelSheet = false; }
+    }) {
+      Column({ space: 2 }) {
+        if (this.modelsLoading) {
+          LoadingRow({ text: '正在读取可用模型…' })
+        } else {
+          this.modelRow('', '', '跟随默认模型', this.defaultModelLabel(), this.sessionUsesDefault());
+          ForEach(this.modelOptions, (option: ChatModelOption) => {
+            this.modelRow(option.provider, option.model, option.label,
+              option.providerLabel, this.sessionUsesModel(option));
+          }, (option: ChatModelOption): string => option.provider + ':' + option.model)
+          if (this.modelOptions.length === 0) {
+            Text('中枢还没有配置可切换的模型')
+              .fontSize(FS.small)
+              .fontColor(T.ink3(this.dark))
+              .padding(S.sm)
+          }
+        }
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  modelRow(provider: string, model: string, label: string, detail: string, selected: boolean): void {
+    Row({ space: 10 }) {
+      Row() {
+        if (selected) {
+          AppIcon({ name: 'check', iconSize: 14, color: T.onAction(this.dark), weight: 2.1 })
+        }
+      }
+      .width(22).height(22)
+      .borderRadius(11)
+      .justifyContent(FlexAlign.Center)
+      .border({ width: 1.5, color: selected ? T.action(this.dark) : T.rule2(this.dark) })
+      .backgroundColor(selected ? T.action(this.dark) : 'rgba(0,0,0,0)')
+      Column({ space: 2 }) {
+        Text(label)
+          .fontSize(FS.body)
+          .fontWeight(selected ? 650 : 550)
+          .fontColor(T.ink(this.dark))
+        if (detail !== '') {
+          Text(detail)
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 8, right: 8, top: 10, bottom: 10 })
+    .borderRadius(R.control)
+    .onClick((): void => { void this.pickModel(provider, model); })
+  }
+
+  @Builder
+  groupSheet(session: ChatSession): void {
+    SheetOverlay({
+      title: '移动到分组',
+      onClose: (): void => {
+        if (!this.groupSaving) this.showGroupSheet = false;
+      }
+    }) {
+      Column({ space: 2 }) {
+        this.groupRow('', '未分组', session.groupId === undefined || session.groupId === '' || session.groupId === null);
+        ForEach(this.groups, (group: SessionGroup) => {
+          this.groupRow(group.id, group.name, session.groupId === group.id);
+        }, (group: SessionGroup): string => group.id)
+        Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ top: 6, bottom: 6 })
+        Row({ space: 8 }) {
+          TextInput({ placeholder: '新建分组名称', text: this.groupName })
+            .fontSize(FS.small)
+            .fontColor(T.ink(this.dark))
+            .placeholderColor(T.ink3(this.dark))
+            .backgroundColor(T.composer(this.dark))
+            .borderRadius(R.control)
+            .border({ width: 1, color: T.rule(this.dark) })
+            .height(38)
+            .padding({ left: 10, right: 10 })
+            .layoutWeight(1)
+            .onChange((value: string): void => { this.groupName = value; })
+          AppButton({
+            label: this.groupSaving ? '处理中…' : '新建并移入',
+            kind: 'secondary',
+            disabled: this.groupSaving || this.groupName.trim() === '',
+            onTap: (): void => { void this.createGroup(); }
+          })
+        }
+        .width('100%')
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  groupRow(id: string, label: string, selected: boolean): void {
+    Row({ space: 10 }) {
+      Row() {
+        if (selected) {
+          AppIcon({ name: 'check', iconSize: 14, color: T.onAction(this.dark), weight: 2.1 })
+        }
+      }
+      .width(22).height(22)
+      .borderRadius(11)
+      .justifyContent(FlexAlign.Center)
+      .border({ width: 1.5, color: selected ? T.action(this.dark) : T.rule2(this.dark) })
+      .backgroundColor(selected ? T.action(this.dark) : 'rgba(0,0,0,0)')
+      Text(label)
+        .fontSize(FS.body)
+        .fontWeight(selected ? 650 : 550)
+        .fontColor(T.ink(this.dark))
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 8, right: 8, top: 11, bottom: 11 })
+    .borderRadius(R.control)
+    .onClick((): void => { void this.moveToGroup(id); })
+  }
+
+  @Builder
+  policySheet(): void {
+    SheetOverlay({
+      title: '自动归档',
+      onClose: (): void => { this.showPolicySheet = false; }
+    }) {
+      Column({ space: 2 }) {
+        ForEach(POLICY_OPTIONS, (option: PolicyOption) => {
+          Row({ space: 10 }) {
+            Row() {
+              if (this.policyDays === option.days) {
+                AppIcon({ name: 'check', iconSize: 14, color: T.onAction(this.dark), weight: 2.1 })
+              }
+            }
+            .width(22).height(22)
+            .borderRadius(11)
+            .justifyContent(FlexAlign.Center)
+            .border({ width: 1.5, color: this.policyDays === option.days ? T.action(this.dark) : T.rule2(this.dark) })
+            .backgroundColor(this.policyDays === option.days ? T.action(this.dark) : 'rgba(0,0,0,0)')
+            Column({ space: 2 }) {
+              Text(option.label)
+                .fontSize(FS.body)
+                .fontWeight(this.policyDays === option.days ? 650 : 550)
+                .fontColor(T.ink(this.dark))
+              Text(option.detail)
+                .fontSize(FS.caption)
+                .fontColor(T.ink3(this.dark))
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+          }
+          .width('100%')
+          .padding({ left: 8, right: 8, top: 10, bottom: 10 })
+          .borderRadius(R.control)
+          .onClick((): void => { void this.pickPolicy(option.days); })
+        }, (option: PolicyOption): string => option.days.toString())
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  questionSheet(): void {
+    SheetOverlay({
+      title: this.activeQuestion === null
+        ? '回答 Agent' : (this.activeQuestion.header === '' ? 'Agent 提问' : this.activeQuestion.header),
+      onClose: (): void => { this.showQuestionSheet = false; }
+    }) {
+      Column({ space: 10 }) {
+        if (this.activeQuestion !== null) {
+          Text(this.activeQuestion.question)
+            .fontSize(FS.body)
+            .fontColor(T.ink(this.dark))
+            .lineHeight(21)
+            .width('100%')
+          ForEach(this.activeQuestion.options, (option: ChatQuestionOption) => {
+            Row({ space: 9 }) {
+              Row() {
+                if (this.questionSelected.indexOf(option.label) >= 0) {
+                  AppIcon({ name: 'check', iconSize: 13, color: T.onAction(this.dark), weight: 2.2 })
+                }
+              }
+              .width(21).height(21)
+              .borderRadius(this.activeQuestion !== null && this.activeQuestion.multiSelect ? 5 : 11)
+              .justifyContent(FlexAlign.Center)
+              .border({
+                width: 1.5,
+                color: this.questionSelected.indexOf(option.label) >= 0 ? T.action(this.dark) : T.rule2(this.dark)
+              })
+              .backgroundColor(this.questionSelected.indexOf(option.label) >= 0 ? T.action(this.dark) : 'rgba(0,0,0,0)')
+              Column({ space: 2 }) {
+                Text(option.label)
+                  .fontSize(FS.body)
+                  .fontWeight(550)
+                  .fontColor(T.ink(this.dark))
+                if (option.description !== undefined && option.description !== '') {
+                  Text(option.description)
+                    .fontSize(FS.caption)
+                    .fontColor(T.ink3(this.dark))
+                    .lineHeight(17)
+                }
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+            }
+            .alignItems(VerticalAlign.Top)
+            .width('100%')
+            .padding({ left: 8, right: 8, top: 9, bottom: 9 })
+            .backgroundColor(this.questionSelected.indexOf(option.label) >= 0
+              ? T.track(this.dark) : 'rgba(0,0,0,0)')
+            .borderRadius(R.control)
+            .onClick((): void => { this.toggleOption(option.label); })
+          }, (option: ChatQuestionOption): string => option.label)
+          TextInput({ placeholder: '补充说明（可选）', text: this.questionCustom })
+            .fontSize(FS.body)
+            .fontColor(T.ink(this.dark))
+            .placeholderColor(T.ink3(this.dark))
+            .caretColor(T.clay(this.dark))
+            .backgroundColor(T.composer(this.dark))
+            .borderRadius(R.control)
+            .border({ width: 1, color: T.rule(this.dark) })
+            .height(42)
+            .padding({ left: 11, right: 11 })
+            .onChange((value: string): void => { this.questionCustom = value; })
+          AppButton({
+            label: '提交答复',
+            kind: 'primary',
+            wide: true,
+            disabled: this.actionBusy ||
+              (this.questionSelected.length === 0 && this.questionCustom.trim() === ''),
+            onTap: (): void => { void this.answerQuestion(); }
+          })
+        }
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private async loadSessions(openId: string): Promise<void> {
     this.loading = true;
     this.error = '';
     try {
-      this.sessions = await Repo.session.hub.assistantSessions();
+      const overview = await Repo.session.hub.sessionsOverview();
+      this.sessions = overview.sessions;
+      this.groups = Array.isArray(overview.sessionGroups) ? overview.sessionGroups : [];
+      if (overview.sessionPolicy !== undefined && overview.sessionPolicy !== null) {
+        this.policyDays = overview.sessionPolicy.autoArchiveDays;
+      }
+      if (openId !== '') {
+        const found = this.sessions.find((session: ChatSession): boolean => session.id === openId);
+        if (found === undefined) {
+          await this.openById(openId);
+        } else {
+          await this.openSession(found);
+        }
+      }
     } catch (e) {
       this.error = e instanceof Error ? e.message : '会话加载失败';
     } finally {
@@ -289,37 +1050,138 @@ export struct AgentView {
     }
   }
 
+  private sections(): SessionSection[] {
+    const sections: SessionSection[] = [];
+    const active = this.sessions.filter((session: ChatSession): boolean => session.archived !== true);
+    const pinned = active.filter((session: ChatSession): boolean => session.pinned === true);
+    if (pinned.length > 0) {
+      sections.push({ key: 'pinned', title: '置顶', sessions: pinned });
+    }
+    const rest = active.filter((session: ChatSession): boolean => session.pinned !== true);
+    const grouped = new Set<string>();
+    for (const group of this.groups) {
+      const members = rest.filter((session: ChatSession): boolean => session.groupId === group.id);
+      if (members.length > 0) {
+        sections.push({ key: 'group:' + group.id, title: group.name, sessions: members });
+        grouped.add(group.id);
+      }
+    }
+    const ungrouped = rest.filter((session: ChatSession): boolean => {
+      if (session.groupId === undefined || session.groupId === '') return true;
+      return !grouped.has(session.groupId);
+    });
+    if (ungrouped.length > 0) {
+      sections.push({
+        key: 'ungrouped',
+        title: this.groups.length > 0 ? '未分组' : '',
+        sessions: ungrouped
+      });
+    }
+    if (this.showArchived) {
+      const archived = this.sessions.filter((session: ChatSession): boolean => session.archived === true);
+      if (archived.length > 0) {
+        sections.push({ key: 'archived', title: '已归档', sessions: archived });
+      }
+    }
+    return sections;
+  }
+
+  private archivedCount(): number {
+    return this.sessions.filter((session: ChatSession): boolean => session.archived === true).length;
+  }
+
+  private sessionLine(session: ChatSession): string {
+    const parts: string[] = [];
+    if (session.running === true) parts.push('正在回复');
+    parts.push(this.modelLabelOf(session));
+    parts.push(this.relative(session.updatedAt));
+    return parts.join(' · ');
+  }
+
+  private policyLabel(): string {
+    if (this.policyDays <= 0) return '自动归档已关闭';
+    return this.policyDays.toString() + ' 天无消息自动归档';
+  }
+
   private async createSession(): Promise<void> {
     try {
       const session = await Repo.session.hub.createSession('新对话');
-      this.sessions.unshift(session);
+      this.sessions = [session].concat(this.sessions);
       await this.openSession(session);
     } catch (e) {
       UI.toast(e instanceof Error ? e.message : '创建会话失败');
     }
   }
 
+  private async openById(id: string): Promise<void> {
+    this.busyText = '';
+    this.messages = [];
+    this.toolCalls = [];
+    this.subagents = [];
+    this.questions = [];
+    try {
+      const text = await Repo.session.hub.sessionMessages(id);
+      const snapshot = JSON.parse(text) as SnapshotPayload;
+      this.applySnapshot(snapshot);
+      void this.attachActiveRun();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '会话加载失败');
+      this.active = null;
+    }
+  }
+
   private async openSession(session: ChatSession): Promise<void> {
     this.active = session;
     this.messages = [];
+    this.toolCalls = [];
+    this.subagents = [];
+    this.questions = [];
     this.busyText = '';
     try {
       const text = await Repo.session.hub.sessionMessages(session.id);
       const snapshot = JSON.parse(text) as SnapshotPayload;
-      this.messages = snapshot.messages;
-      if (snapshot.session.title !== '') this.active = snapshot.session;
+      this.applySnapshot(snapshot);
+      void this.attachActiveRun();
     } catch (e) {
       UI.toast(e instanceof Error ? e.message : '会话加载失败');
     }
   }
 
+  private applySnapshot(snapshot: SnapshotPayload): void {
+    if (snapshot.session.title !== '') this.active = snapshot.session;
+    this.messages = snapshot.messages;
+    this.toolCalls = snapshot.toolCalls === undefined ? [] : snapshot.toolCalls;
+    this.subagents = snapshot.subagents === undefined ? [] : snapshot.subagents;
+    this.questions = snapshot.questions === undefined ? [] : snapshot.questions;
+    if (this.active !== null) this.mergeSession(this.active);
+  }
+
+  private mergeSession(session: ChatSession): void {
+    let changed = false;
+    const next: ChatSession[] = [];
+    for (const item of this.sessions) {
+      if (item.id === session.id) {
+        next.push(session);
+        changed = true;
+      } else {
+        next.push(item);
+      }
+    }
+    if (!changed) next.unshift(session);
+    this.sessions = next;
+  }
+
   private closeSession(): void {
     this.closeStream();
+    this.stopPoll();
     this.active = null;
     this.messages = [];
+    this.toolCalls = [];
+    this.subagents = [];
+    this.questions = [];
     this.sending = false;
     this.busyText = '';
-    void this.loadSessions();
+    void this.loadSessions('');
   }
 
   private async send(): Promise<void> {
@@ -341,8 +1203,9 @@ export struct AgentView {
       const textResponse = await Repo.session.hub.json(http.RequestMethod.POST,
         '/api/assistant/sessions/' + encodeURIComponent(session.id) + '/runs', body);
       const parsed = JSON.parse(textResponse) as RunResponse;
-      this.busyText = 'Agent 正在回复…';
+      this.busyText = parsed.queued === true ? '已排队，等上一轮结束…' : 'Agent 正在回复…';
       this.listen(parsed.run.id);
+      this.startPoll();
     } catch (e) {
       this.sending = false;
       this.busyText = '';
@@ -359,8 +1222,7 @@ export struct AgentView {
           if (event === 'snapshot') {
             try {
               const snapshot = JSON.parse(data) as SnapshotPayload;
-              this.messages = snapshot.messages;
-              if (snapshot.session.title !== '') this.active = snapshot.session;
+              this.applySnapshot(snapshot);
             } catch (e) {
               // 快照解析失败时保留现有消息
             }
@@ -378,25 +1240,35 @@ export struct AgentView {
             } catch (e) {
               // 忽略
             }
+          } else if (event === 'question') {
+            try {
+              const question = JSON.parse(data) as ChatQuestion;
+              this.upsertQuestion(question);
+            } catch (e) {
+              // 下一次快照会补齐
+            }
           } else if (event === 'completed' || event === 'error') {
             this.sending = false;
             this.busyText = '';
             void this.refreshSnapshot();
+            this.stopPoll();
           }
         },
         onDone: (): void => {
           this.sending = false;
           this.busyText = '';
+          this.stopPoll();
+          void this.refreshSnapshot();
         },
         onError: (message: string): void => {
-          this.sending = false;
-          this.busyText = '';
-          UI.toast('事件流中断：' + message);
+          this.busyText = '事件流中断，正在用快照兜底';
+          this.startPoll();
         }
       });
   }
 
   private appendDelta(delta: DeltaPayload): void {
+    this.busyText = '';
     let found = false;
     const next: SnapshotMessage[] = [];
     for (const message of this.messages) {
@@ -406,21 +1278,51 @@ export struct AgentView {
           id: message.id,
           role: message.role,
           content: message.content + delta.text,
-          createdAt: message.createdAt
+          createdAt: message.createdAt,
+          metadata: message.metadata
         });
       } else {
         next.push(message);
       }
     }
     if (!found) {
+      const meta: MessageMeta = { kind: delta.kind === undefined ? '' : delta.kind };
       next.push({
         id: delta.messageId,
         role: 'assistant',
         content: delta.text,
-        createdAt: new Date().toISOString()
+        createdAt: new Date().toISOString(),
+        metadata: meta
       });
     }
     this.messages = next;
+  }
+
+  private upsertQuestion(question: ChatQuestion): void {
+    const next: ChatQuestion[] = [];
+    for (const item of this.questions) {
+      if (item.id !== question.id) next.push(item);
+    }
+    if (question.status === 'pending') next.push(question);
+    this.questions = next;
+  }
+
+  private async attachActiveRun(): Promise<void> {
+    if (this.active === null) return;
+    const sessionId = this.active.id;
+    try {
+      const runs = await Repo.session.hub.activeRuns();
+      const found = runs.find((run: AgentRunInfo): boolean => run.sessionId === sessionId &&
+        (run.status === 'running' || run.status === 'queued'));
+      if (found !== undefined) {
+        this.sending = true;
+        this.busyText = found.status === 'queued' ? '已排队，等上一轮结束…' : '正在接上运行中的回复…';
+        this.listen(found.id);
+        this.startPoll();
+      }
+    } catch (e) {
+      // 接不上事件流时仍可手动刷新
+    }
   }
 
   private async refreshSnapshot(): Promise<void> {
@@ -428,11 +1330,308 @@ export struct AgentView {
     try {
       const text = await Repo.session.hub.sessionMessages(this.active.id);
       const snapshot = JSON.parse(text) as SnapshotPayload;
-      this.messages = snapshot.messages;
-      this.active = snapshot.session;
+      this.applySnapshot(snapshot);
     } catch (e) {
       // 刷新失败保留当前内容
     }
+  }
+
+  private startPoll(): void {
+    if (this.pollTimer >= 0) return;
+    this.pollTimer = setInterval((): void => {
+      void this.pollSnapshot();
+    }, 3000);
+  }
+
+  private stopPoll(): void {
+    if (this.pollTimer >= 0) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = -1;
+    }
+  }
+
+  private async pollSnapshot(): Promise<void> {
+    if (this.active === null) {
+      this.stopPoll();
+      return;
+    }
+    try {
+      const text = await Repo.session.hub.sessionMessages(this.active.id);
+      const snapshot = JSON.parse(text) as SnapshotPayload;
+      this.applySnapshot(snapshot);
+      if (this.active !== null && this.active.running !== true) {
+        this.stopPoll();
+        if (this.busyText !== '' && this.questions.length === 0) {
+          this.sending = false;
+          this.busyText = '';
+        }
+      }
+    } catch (e) {
+      // 下一次再试
+    }
+  }
+
+  private async patchSession(body: SessionPatchBody): Promise<void> {
+    const session = this.selectedSession;
+    if (session === null || this.actionBusy) return;
+    this.actionBusy = true;
+    try {
+      const updated = await Repo.session.hub.patchSession(session.id, body);
+      this.mergeSession(updated);
+      if (this.active !== null && this.active.id === updated.id) this.active = updated;
+      this.selectedSession = updated;
+      this.deleteArmed = false;
+      this.showSessionSheet = false;
+      if (body.archived !== undefined) this.showArchived = body.archived !== true;
+      UI.toast(body.archived === true ? '已归档' : (body.pinned !== undefined ? '已更新' : '已保存'));
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '操作失败');
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private async renameSession(): Promise<void> {
+    const session = this.selectedSession;
+    const title = this.renameText.trim();
+    if (session === null || title === '' || this.actionBusy) return;
+    this.actionBusy = true;
+    try {
+      const updated = await Repo.session.hub.patchSession(session.id, { title: title });
+      this.mergeSession(updated);
+      if (this.active !== null && this.active.id === updated.id) this.active = updated;
+      this.selectedSession = updated;
+      this.showRenameSheet = false;
+      UI.toast('已重命名');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '重命名失败');
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private async deleteSession(session: ChatSession): Promise<void> {
+    if (this.actionBusy) return;
+    this.actionBusy = true;
+    try {
+      await Repo.session.hub.deleteSession(session.id);
+      this.sessions = this.sessions.filter((item: ChatSession): boolean => item.id !== session.id);
+      if (this.active !== null && this.active.id === session.id) {
+        this.closeSession();
+      }
+      this.showSessionSheet = false;
+      this.deleteArmed = false;
+      UI.toast('会话已删除');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '删除失败');
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private async openModelSheet(): Promise<void> {
+    this.showModelSheet = true;
+    if (this.modelOptions.length > 0) return;
+    this.modelsLoading = true;
+    try {
+      const payload = await Repo.session.hub.assistantModels();
+      this.defaultModel = payload.default;
+      this.modelOptions = payload.options;
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '模型列表加载失败');
+    } finally {
+      this.modelsLoading = false;
+    }
+  }
+
+  private async pickModel(provider: string, model: string): Promise<void> {
+    const session = this.active !== null ? this.active : this.selectedSession;
+    if (session === null || this.actionBusy) return;
+    this.actionBusy = true;
+    try {
+      let route: AgentModelRoute | null = null;
+      if (provider !== '' && model !== '') {
+        route = { provider: provider, model: model };
+      }
+      const updated = await Repo.session.hub.patchSession(session.id, { model: route });
+      if (this.active !== null && this.active.id === updated.id) this.active = updated;
+      this.selectedSession = updated;
+      this.mergeSession(updated);
+      this.showModelSheet = false;
+      UI.toast(provider === '' ? '已跟随默认模型' : '已切换本对话模型');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '切换模型失败');
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private groupNameOf(session: ChatSession): string {
+    if (session.groupId === undefined || session.groupId === null || session.groupId === '') return '未分组';
+    for (const group of this.groups) {
+      if (group.id === session.groupId) return group.name;
+    }
+    return '未分组';
+  }
+
+  private async moveToGroup(groupId: string, force: boolean = false): Promise<void> {
+    const session = this.selectedSession;
+    if (session === null || (this.groupSaving && !force)) return;
+    this.groupSaving = true;
+    try {
+      const result = await Repo.session.hub.arrangeSession(session.id, groupId);
+      this.sessions = result.sessions;
+      this.groups = result.sessionGroups;
+      const updated = result.sessions.find((item: ChatSession): boolean => item.id === session.id);
+      if (updated !== undefined) {
+        this.selectedSession = updated;
+        if (this.active !== null && this.active.id === updated.id) this.active = updated;
+      }
+      this.showGroupSheet = false;
+      UI.toast(groupId === '' ? '已移出分组' : '已移动到分组');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '移动失败');
+    } finally {
+      this.groupSaving = false;
+    }
+  }
+
+  private async createGroup(): Promise<void> {
+    const session = this.selectedSession;
+    const name = this.groupName.trim();
+    if (session === null || name === '' || this.groupSaving) return;
+    this.groupSaving = true;
+    try {
+      const draft: SessionGroup = { id: '', name: name, order: this.groups.length };
+      const saved = await Repo.session.hub.saveSessionGroups(this.groups.concat([draft]));
+      this.groups = saved;
+      const created = saved.find((group: SessionGroup): boolean => group.name === name);
+      if (created === undefined) throw new Error('分组创建失败');
+      await this.moveToGroup(created.id, true);
+      UI.toast('已新建分组并移入');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '新建分组失败');
+    } finally {
+      this.groupSaving = false;
+    }
+  }
+
+  private async pickPolicy(days: number): Promise<void> {
+    if (this.actionBusy) return;
+    this.actionBusy = true;
+    try {
+      const policy: SessionPolicy = await Repo.session.hub.saveSessionPolicy(days);
+      this.policyDays = policy.autoArchiveDays;
+      this.showPolicySheet = false;
+      UI.toast(policy.autoArchiveDays === 0 ? '已关闭自动归档' : '已设置自动归档');
+      await this.loadSessions('');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private beginAnswer(question: ChatQuestion): void {
+    this.activeQuestion = question;
+    this.questionSelected = question.selected.slice(0);
+    this.questionCustom = question.custom;
+    this.showQuestionSheet = true;
+  }
+
+  private toggleOption(label: string): void {
+    if (this.activeQuestion === null) return;
+    const index = this.questionSelected.indexOf(label);
+    if (this.activeQuestion.multiSelect) {
+      if (index >= 0) {
+        this.questionSelected = this.questionSelected.filter((item: string): boolean => item !== label);
+      } else {
+        this.questionSelected = this.questionSelected.concat([label]);
+      }
+    } else {
+      this.questionSelected = [label];
+    }
+  }
+
+  private async answerQuestion(): Promise<void> {
+    const question = this.activeQuestion;
+    if (question === null || this.actionBusy) return;
+    if (this.questionSelected.length === 0 && this.questionCustom.trim() === '') return;
+    this.actionBusy = true;
+    try {
+      await Repo.session.hub.answerQuestion(question.id, this.questionSelected, this.questionCustom.trim());
+      this.questions = this.questions.filter((item: ChatQuestion): boolean => item.id !== question.id);
+      this.showQuestionSheet = false;
+      this.activeQuestion = null;
+      UI.toast('答复已提交');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '提交失败');
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private sessionUsesDefault(): boolean {
+    const session = this.active !== null ? this.active : this.selectedSession;
+    if (session === null) return true;
+    return session.model === undefined || session.model === null;
+  }
+
+  private sessionUsesModel(option: ChatModelOption): boolean {
+    const session = this.active !== null ? this.active : this.selectedSession;
+    if (session === null || session.model === undefined || session.model === null) return false;
+    return session.model.provider === option.provider && session.model.model === option.model;
+  }
+
+  private activeModelLabel(): string {
+    return this.modelLabelOf(this.active);
+  }
+
+  private modelLabelOf(session: ChatSession | null): string {
+    if (session === null) return '默认模型';
+    if (session.model === undefined || session.model === null) {
+      return this.defaultModel === null ? '默认模型' : '默认 · ' + this.defaultModelLabel();
+    }
+    for (const option of this.modelOptions) {
+      if (option.provider === session.model.provider && option.model === session.model.model) {
+        return option.label;
+      }
+    }
+    return session.model.provider + ' / ' + session.model.model;
+  }
+
+  private defaultModelLabel(): string {
+    if (this.defaultModel === null) return '';
+    for (const option of this.modelOptions) {
+      if (option.provider === this.defaultModel.provider && option.model === this.defaultModel.model) {
+        return option.label;
+      }
+    }
+    return this.defaultModel.provider + ' / ' + this.defaultModel.model;
+  }
+
+  private activitySummary(): string {
+    const parts: string[] = [];
+    if (this.toolCalls.length > 0) parts.push('工具 ' + this.toolCalls.length.toString());
+    if (this.subagents.length > 0) parts.push('子代理 ' + this.subagents.length.toString());
+    return resultJoin(parts);
+  }
+
+  private recentTools(): ChatToolCall[] {
+    if (this.toolCalls.length <= 8) return this.toolCalls;
+    return this.toolCalls.slice(this.toolCalls.length - 8);
+  }
+
+  private recentSubagents(): ChatSubagent[] {
+    if (this.subagents.length <= 4) return this.subagents;
+    return this.subagents.slice(this.subagents.length - 4);
+  }
+
+  private subagentStatus(sub: ChatSubagent): string {
+    if (sub.status === 'completed') return '完成';
+    if (sub.status === 'failed') return '失败';
+    if (sub.status === 'background') return '后台';
+    return '运行中';
   }
 
   private closeStream(): void {
@@ -451,4 +1650,13 @@ export struct AgentView {
     if (diff < 86400000) return Math.floor(diff / 3600000).toString() + ' 小时前';
     return iso.substring(0, 10);
   }
+}
+
+function resultJoin(parts: string[]): string {
+  let out = '';
+  for (let i = 0; i < parts.length; i++) {
+    if (i > 0) out += ' · ';
+    out += parts[i];
+  }
+  return out;
 }

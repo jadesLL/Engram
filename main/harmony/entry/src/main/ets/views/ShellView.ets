@@ -16,6 +16,8 @@ import { InboxView } from './InboxView';
 import { SettingsView } from './SettingsView';
 import { AgentView } from './AgentView';
 import { GraphView } from './GraphView';
+import { TasksView } from './TasksView';
+import { CustomerResearchView } from './CustomerResearchView';
 
 interface TabItem {
   route: string;
@@ -139,7 +141,7 @@ export struct ShellView {
   @Builder
   topBar(): void {
     Row({ space: 6 }) {
-      if (this.depth() > 1) {
+      if (this.depth() > 1 && this.route() !== 'agent' && this.route() !== 'customer-research') {
         Row() {
           AppIcon({ name: 'arrow-left', iconSize: 19, color: T.ink(this.dark) })
         }
@@ -211,6 +213,8 @@ export struct ShellView {
       this.railDivider()
       this.railButton({ route: 'search', label: '搜索', icon: 'search' })
       this.railButton({ route: 'graph', label: '图谱', icon: 'graph' })
+      this.railButton({ route: 'tasks', label: '任务', icon: 'list' })
+      this.railButton({ route: 'customer-research', label: '调研', icon: 'user' })
 
       Blank()
 
@@ -309,9 +313,13 @@ export struct ShellView {
     } else if (this.route() === 'settings') {
       SettingsView()
     } else if (this.route() === 'agent') {
-      AgentView()
+      AgentView({ initialSessionId: this.param() })
     } else if (this.route() === 'graph') {
       GraphView()
+    } else if (this.route() === 'tasks') {
+      TasksView()
+    } else if (this.route() === 'customer-research') {
+      CustomerResearchView()
     } else {
       HomeView({ refreshKey: this.navStackJson })
     }
@@ -328,6 +336,8 @@ export struct ShellView {
     if (route === 'settings') return '设置';
     if (route === 'agent') return 'Agent';
     if (route === 'graph') return '关系图谱';
+    if (route === 'tasks') return '任务看板';
+    if (route === 'customer-research') return '客户调研';
     return 'Engram';
   }
 }

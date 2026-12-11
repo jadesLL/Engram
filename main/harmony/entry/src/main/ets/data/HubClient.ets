@@ -1,6 +1,8 @@
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
-import { AuthStatus, Capabilities, ChatSession, PageDetail, PageMeta, SearchHit } from './Models';
+import { AgentModelRoute, AgentRunInfo, AgentStatus, AuthStatus, Capabilities, ConsoleModels, ConsoleStatus, ChatModelsPayload, ChatQuestion, ChatSession, ExistingReport, GraphPayload, ActiveRunsPayload, InboxAdoptResult, InboxAgentTaskResult, InboxConvertResult, InboxDerived, InboxListPayload, PageDetail, PageMeta, ResearchRules, ResearchTask, SearchHit, SessionGroup, SessionPolicy, SessionArrangeResult, SessionsOverview, SpeechAsrPayload, SpeechStatus, TaskBoardState, VideoSettings, UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload } from './Models';
+
+const PATCH_METHOD: http.RequestMethod = 'PATCH' as http.RequestMethod;
 
 interface ResponseHeader {
   'set-cookie'?: string | string[];
@@ -221,6 +223,62 @@ export class HubClient {
     return JSON.parse(text) as Capabilities;
   }
 
+  async assistantStatus(): Promise<AgentStatus> {
+    const text = await this.json(http.RequestMethod.GET, '/api/assistant/status');
+    return JSON.parse(text) as AgentStatus;
+  }
+
+  async consoleStatus(): Promise<ConsoleStatus> {
+    const text = await this.json(http.RequestMethod.GET, '/api/agent-console/status');
+    return JSON.parse(text) as ConsoleStatus;
+  }
+
+  async consoleModels(): Promise<ConsoleModels> {
+    const text = await this.json(http.RequestMethod.GET, '/api/agent-console/models');
+    return JSON.parse(text) as ConsoleModels;
+  }
+
+  async speechStatus(): Promise<SpeechStatus> {
+    const text = await this.json(http.RequestMethod.GET, '/api/speech/status');
+    return JSON.parse(text) as SpeechStatus;
+  }
+
+  async speechAsrConfig(): Promise<SpeechAsrPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/speech/asr-config');
+    return JSON.parse(text) as SpeechAsrPayload;
+  }
+
+  async saveSpeechAsrConfig(protocol: string, baseUrl: string, model: string, name: string,
+    apiKey: string): Promise<SpeechAsrPayload> {
+    const body: SpeechAsrBody = {
+      protocol: protocol, baseUrl: baseUrl, model: model, name: name
+    };
+    if (apiKey !== '') body.apiKey = apiKey;
+    const text = await this.json(http.RequestMethod.PUT, '/api/speech/asr-config', body);
+    return JSON.parse(text) as SpeechAsrPayload;
+  }
+
+  async videoConfig(): Promise<VideoConfigPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/settings/video-config');
+    return JSON.parse(text) as VideoConfigPayload;
+  }
+
+  async saveVideoConfig(enabled: boolean): Promise<void> {
+    const settings: VideoSettings = { enabled: enabled };
+    const body: VideoConfigBody = { video_config: settings };
+    await this.json(http.RequestMethod.PUT, '/api/settings/video-config', body);
+  }
+
+  async updateState(): Promise<UpdateStatePayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/update/state');
+    return JSON.parse(text) as UpdateStatePayload;
+  }
+
+  async updateCheck(): Promise<UpdateCheckPayload> {
+    const text = await this.json(http.RequestMethod.POST, '/api/update/check', new EmptyBody());
+    return JSON.parse(text) as UpdateCheckPayload;
+  }
+
   async tree(): Promise<string> {
     return await this.json(http.RequestMethod.GET, '/api/pages/tree');
   }
@@ -285,10 +343,170 @@ export class HubClient {
     return text;
   }
 
+  async uploadInboxBinary(name: string, data: ArrayBuffer): Promise<string> {
+    const fields = new Map<string, string>();
+    fields.set('dir', '');
+    return await this.rawMultipart('/api/inbox/upload', name, data, fields);
+  }
+
+  async inboxItems(): Promise<InboxListPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/inbox/items');
+    return JSON.parse(text) as InboxListPayload;
+  }
+
+  async inboxConvert(paths: string[], all: boolean): Promise<InboxConvertResult> {
+    let body: InboxConvertBody;
+    if (all) {
+      body = { all: true, paths: [] };
+    } else {
+      body = { all: false, paths: paths };
+    }
+    const text = await this.json(http.RequestMethod.POST, '/api/inbox/convert', body);
+    return JSON.parse(text) as InboxConvertResult;
+  }
+
+  async inboxAdopt(path: string): Promise<InboxAdoptResult> {
+    const body: InboxPathBody = { path: path };
+    const text = await this.json(http.RequestMethod.POST, '/api/inbox/adopt', body);
+    return JSON.parse(text) as InboxAdoptResult;
+  }
+
+  async inboxAgentTask(path: string): Promise<InboxAgentTaskResult> {
+    const body: InboxPathBody = { path: path };
+    const text = await this.json(http.RequestMethod.POST, '/api/inbox/agent-task', body);
+    return JSON.parse(text) as InboxAgentTaskResult;
+  }
+
+  async inboxDerived(path: string): Promise<InboxDerived> {
+    const text = await this.json(http.RequestMethod.GET,
+      '/api/inbox/derived?path=' + encodeURIComponent(path));
+    return JSON.parse(text) as InboxDerived;
+  }
+
+  async inboxDelete(path: string): Promise<void> {
+    const body: InboxPathBody = { path: path };
+    await this.json(http.RequestMethod.DELETE, '/api/inbox/items', body);
+  }
+
   async assistantSessions(): Promise<ChatSession[]> {
     const text = await this.json(http.RequestMethod.GET, '/api/assistant/sessions');
     const parsed = JSON.parse(text) as SessionListPayload;
     return parsed.sessions;
+  }
+
+  async sessionsOverview(): Promise<SessionsOverview> {
+    const text = await this.json(http.RequestMethod.GET, '/api/assistant/sessions');
+    return JSON.parse(text) as SessionsOverview;
+  }
+
+  async activeRuns(): Promise<AgentRunInfo[]> {
+    const text = await this.json(http.RequestMethod.GET, '/api/assistant/runs/active');
+    return (JSON.parse(text) as ActiveRunsPayload).runs;
+  }
+
+  async deleteSession(id: string): Promise<void> {
+    await this.json(http.RequestMethod.DELETE, '/api/assistant/sessions/' + encodeURIComponent(id));
+  }
+
+  async assistantModels(): Promise<ChatModelsPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/assistant/models');
+    return JSON.parse(text) as ChatModelsPayload;
+  }
+
+  async sessionGroups(): Promise<SessionGroup[]> {
+    const text = await this.json(http.RequestMethod.GET, '/api/assistant/session-groups');
+    return (JSON.parse(text) as SessionGroupsPayload).groups;
+  }
+
+  async saveSessionGroups(groups: SessionGroup[]): Promise<SessionGroup[]> {
+    const body: SessionGroupsBody = { groups: groups };
+    const text = await this.json(http.RequestMethod.PUT, '/api/assistant/session-groups', body);
+    return (JSON.parse(text) as SessionGroupsPayload).groups;
+  }
+
+  async arrangeSession(id: string, groupId: string): Promise<SessionArrangeResult> {
+    const item: ArrangeItem = { id: id };
+    if (groupId !== '') item.groupId = groupId;
+    const body: ArrangeBody = { items: [item] };
+    const text = await this.json(http.RequestMethod.POST, '/api/assistant/sessions/arrange', body);
+    return JSON.parse(text) as SessionArrangeResult;
+  }
+
+  async patchSession(id: string, body: SessionPatchBody): Promise<ChatSession> {
+    const text = await this.json(PATCH_METHOD,
+      '/api/assistant/sessions/' + encodeURIComponent(id), body);
+    return (JSON.parse(text) as SessionPatchPayload).session;
+  }
+
+  async saveSessionPolicy(days: number): Promise<SessionPolicy> {
+    const body: SessionPolicyBody = { autoArchiveDays: days };
+    const text = await this.json(http.RequestMethod.PUT, '/api/assistant/session-policy', body);
+    return (JSON.parse(text) as SessionPolicyPayload).sessionPolicy;
+  }
+
+  async tasksBoard(): Promise<TaskBoardState> {
+    const text = await this.json(http.RequestMethod.GET, '/api/tasks/board');
+    return JSON.parse(text) as TaskBoardState;
+  }
+
+  async tasksRefresh(): Promise<string> {
+    return await this.json(http.RequestMethod.POST, '/api/tasks/board/refresh', new EmptyBody());
+  }
+
+  async tasksComplete(key: string, timeZone: string): Promise<string> {
+    const body: TaskCompleteBody = { key: key, timeZone: timeZone };
+    return await this.json(http.RequestMethod.POST, '/api/tasks/board/complete', body);
+  }
+
+  async researchTasks(): Promise<ResearchPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/customer-research');
+    return JSON.parse(text) as ResearchPayload;
+  }
+
+  async researchExisting(customer: string): Promise<ExistingReport[]> {
+    const body: ResearchExistingBody = { customer: customer };
+    const text = await this.json(http.RequestMethod.POST, '/api/customer-research/existing', body);
+    return (JSON.parse(text) as ExistingReportsPayload).reports;
+  }
+
+  async researchStart(customer: string, scope: string, saveMode: string,
+    overwritePath: string): Promise<string> {
+    const body: ResearchStartBody = {
+      customer: customer, scope: scope, timeZone: 'Asia/Shanghai'
+    };
+    if (saveMode !== '') body.saveMode = saveMode;
+    if (overwritePath !== '') body.overwritePath = overwritePath;
+    return await this.json(http.RequestMethod.POST, '/api/customer-research', body);
+  }
+
+  async researchStop(taskId: string): Promise<void> {
+    const body: ResearchTaskIdBody = { taskId: taskId };
+    await this.json(http.RequestMethod.POST, '/api/customer-research/stop', body);
+  }
+
+  async researchSave(taskId: string): Promise<void> {
+    const body: ResearchTaskIdBody = { taskId: taskId };
+    await this.json(http.RequestMethod.POST, '/api/customer-research/save', body);
+  }
+
+  async researchDelete(taskId: string): Promise<void> {
+    const body: ResearchDeleteBody = { taskIds: [taskId] };
+    await this.json(http.RequestMethod.POST, '/api/customer-research/delete', body);
+  }
+
+  async graph(scope: string, id: string, depth: number, limit: number): Promise<GraphPayload> {
+    let path = '/api/graph?scope=' + encodeURIComponent(scope);
+    if (id !== '') path += '&id=' + encodeURIComponent(id) + '&depth=' + depth.toString();
+    if (limit > 0) path += '&limit=' + limit.toString();
+    const text = await this.json(http.RequestMethod.GET, path);
+    return JSON.parse(text) as GraphPayload;
+  }
+
+  async answerQuestion(id: string, selected: string[], custom: string): Promise<ChatQuestion> {
+    const body: QuestionAnswerBody = { selected: selected, custom: custom };
+    const text = await this.json(http.RequestMethod.POST,
+      '/api/assistant/questions/' + encodeURIComponent(id) + '/answer', body);
+    return (JSON.parse(text) as QuestionAnswerPayload).question;
   }
 
   async createSession(title: string): Promise<ChatSession> {
@@ -440,4 +658,110 @@ export interface FilePreviewPayload {
 
 interface SessionListPayload {
   sessions: ChatSession[];
+}
+
+interface SessionGroupsPayload {
+  groups: SessionGroup[];
+}
+
+interface TaskCompleteBody {
+  key: string;
+  timeZone: string;
+}
+
+interface ResearchPayload {
+  tasks: ResearchTask[];
+  rules: ResearchRules;
+}
+
+interface ResearchExistingBody {
+  customer: string;
+}
+
+interface ExistingReportsPayload {
+  reports: ExistingReport[];
+}
+
+interface ResearchStartBody {
+  customer: string;
+  scope: string;
+  timeZone: string;
+  saveMode?: string;
+  overwritePath?: string;
+}
+
+interface ResearchTaskIdBody {
+  taskId: string;
+}
+
+interface ResearchDeleteBody {
+  taskIds: string[];
+}
+
+interface InboxConvertBody {
+  all: boolean;
+  paths: string[];
+}
+
+interface InboxPathBody {
+  path: string;
+}
+
+interface SessionGroupsBody {
+  groups: SessionGroup[];
+}
+
+export interface SessionPatchBody {
+  title?: string;
+  archived?: boolean;
+  pinned?: boolean;
+  model?: AgentModelRoute | null;
+}
+
+interface SessionPatchPayload {
+  ok: boolean;
+  session: ChatSession;
+}
+
+interface SessionPolicyBody {
+  autoArchiveDays: number;
+}
+
+interface SessionPolicyPayload {
+  ok: boolean;
+  sessionPolicy: SessionPolicy;
+  archived: string[];
+}
+
+interface QuestionAnswerBody {
+  selected: string[];
+  custom: string;
+}
+
+interface QuestionAnswerPayload {
+  ok: boolean;
+  question: ChatQuestion;
+}
+
+
+interface SpeechAsrBody {
+  protocol: string;
+  baseUrl: string;
+  model: string;
+  name: string;
+  apiKey?: string;
+}
+
+interface VideoConfigBody {
+  video_config: VideoSettings;
+}
+
+
+interface ArrangeItem {
+  id: string;
+  groupId?: string;
+}
+
+interface ArrangeBody {
+  items: ArrangeItem[];
 }

@@ -2,7 +2,7 @@ import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
-import { FileMeta, InboxItem, LocalStats, PageDetail, PageMeta, SearchHit, SyncOutboxItem, TreeNode } from './Models';
+import { FileMeta, InboxItem, LocalStats, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncOutboxItem, TreeNode } from './Models';
 
 interface ParsedPage {
   fields: Map<string, string>;
@@ -212,6 +212,46 @@ export class LocalStore {
       out.push(this.rowToPage(rs));
     }
     rs.close();
+    return out;
+  }
+
+  async importInboxFile(name: string, data: ArrayBuffer): Promise<string> {
+    const clean = this.sanitizeName(name.trim() === '' ? '文件' : name.trim());
+    let rel = '收集箱/' + clean;
+    let target = this.brain + '/' + rel;
+    let exists = true;
+    try {
+      fs.accessSync(target);
+    } catch (e) {
+      exists = false;
+    }
+    if (exists) {
+      const dot = clean.lastIndexOf('.');
+      const base = dot > 0 ? clean.substring(0, dot) : clean;
+      const ext = dot > 0 ? clean.substring(dot) : '';
+      rel = '收集箱/' + base + '-' + Date.now().toString() + ext;
+      target = this.brain + '/' + rel;
+    }
+    const file = fs.openSync(target, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    try {
+      fs.writeSync(file.fd, data);
+    } finally {
+      fs.closeSync(file);
+    }
+    await this.scanAll();
+    return rel;
+  }
+
+  async pageLinkRows(limit: number): Promise<PageLinkRow[]> {
+    const pages = await this.allPages();
+    const out: PageLinkRow[] = [];
+    for (const page of pages) {
+      if (out.length >= limit) break;
+      if (page.path.startsWith('AIWorks/')) continue;
+      const raw = this.readText(this.brain + '/' + page.path);
+      const parsed = this.parseMarkdown(raw);
+      out.push({ id: page.id, title: page.title, path: page.path, content: parsed.body });
+    }
     return out;
   }
 
