@@ -82,6 +82,7 @@ export PATH="$JBR_UNIX/bin:$PATH"
 "$NODE_BIN" "$HVIGOR_BIN" \
   -p product=default \
   -p buildMode=release \
+  -c properties.enableSignTask=false \
   assembleApp \
   --no-daemon
 

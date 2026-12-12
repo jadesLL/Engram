@@ -22,6 +22,7 @@
 
 ### 内部
 
+- [平台影响: none] 修复鸿蒙工程 `build-profile.json5` 缺少产品 `signingConfig: "default"` 导致 DevEco Studio 26.0.1 自动生成的 `.sign/sign-config.json5` 不参与签名的缺陷；将 `.sign/` 加入 `main/harmony/.gitignore` 防止个人调试签名入库，并在 `build-harmony-release.sh` 传入 `-p enableSignTask=false` 避免发布打包混入本地调试签名。
 - [平台影响: none] 新增鸿蒙端无线调试覆盖安装脚本 `main/harmony/scripts/install-harmony-wireless.sh`，支持 `hdc tconn` 无线连接、读取设备 UDID、使用 DevEco 自动签名或仓库外 Debug 签名，并强制以 `hdc install -r` 覆盖安装以保留全部已同步文件、数据库与增量游标；同步补充 `main/docs/HARMONY.md` 与 `main/docs/HARMONY-DEV-RULES.md` 无线调试与保留数据说明。
 
 <!-- 合并功能时在这里按分类加条目：
