@@ -40,15 +40,20 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     // 手机/平板窗口默认带一条系统装饰标题栏，会和自绘顶栏叠成两条；应用自己管理顶栏。
     try {
-      const mainWindow = windowStage.getMainWindowSync();
-      mainWindow.setWindowDecorVisible(false);
-      WindowChrome.bind(mainWindow);
+      windowStage.getMainWindowSync().setWindowDecorVisible(false);
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'window chrome setup failed');
+      hilog.warn(DOMAIN, TAG, 'setWindowDecorVisible failed');
     }
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(DOMAIN, TAG, 'loadContent failed: %{public}s', JSON.stringify(err));
+        return;
+      }
+      // 系统栏属性要等页面加载完成后再设，过早调用会被窗口忽略。
+      try {
+        WindowChrome.bind(windowStage.getMainWindowSync());
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'window chrome setup failed');
       }
     });
   }
