@@ -248,6 +248,12 @@ interface InboxDeleteBody {
   path?: string;
 }
 
+interface SettingsPatchBody {
+  theme?: string;
+  editor_mode?: string;
+  show_ai_workspace?: string;
+}
+
 interface BoardConfigBody {
   autoDays: number;
   options: number[];
@@ -634,11 +640,19 @@ export class WebAppScheme {
       return WebAppScheme.json(200, payload);
     }
     if (method === 'GET' && path === '/api/settings') {
-      const values: SettingsValues = { theme: 'system', show_ai_workspace: '0', editor_mode: 'ir' };
+      const theme = await LocalStore.instance.setting('theme');
+      const editorMode = await LocalStore.instance.setting('editor_mode');
+      const aiWorkspace = await LocalStore.instance.setting('show_ai_workspace');
+      const values: SettingsValues = {
+        theme: theme === '' ? 'system' : theme,
+        show_ai_workspace: aiWorkspace === '' ? '0' : aiWorkspace,
+        editor_mode: editorMode === '' ? 'ir' : editorMode
+      };
       const payload: SettingsPayload = { settings: values };
       return WebAppScheme.json(200, payload);
     }
     if (method === 'PUT' && path === '/api/settings') {
+      await this.saveSettings(bodyText);
       const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);
     }
@@ -904,6 +918,25 @@ export class WebAppScheme {
     const ext = dot < 0 ? '' : path.substring(dot + 1).toLowerCase();
     const found = MIME[ext];
     return found === undefined ? 'application/octet-stream' : found;
+  }
+
+  /** 把网页设置里的界面偏好落盘（主题 / 编辑模式 / AI 工作区），重启后仍生效 */
+  private async saveSettings(bodyText: string): Promise<void> {
+    if (bodyText.trim() === '') return;
+    try {
+      const body = JSON.parse(bodyText) as SettingsPatchBody;
+      if (body.theme !== undefined && body.theme !== '') {
+        await LocalStore.instance.setSetting('theme', String(body.theme));
+      }
+      if (body.editor_mode !== undefined && body.editor_mode !== '') {
+        await LocalStore.instance.setSetting('editor_mode', String(body.editor_mode));
+      }
+      if (body.show_ai_workspace !== undefined && body.show_ai_workspace !== '') {
+        await LocalStore.instance.setSetting('show_ai_workspace', String(body.show_ai_workspace));
+      }
+    } catch (e) {
+      // 设置体解析失败不影响主流程
+    }
   }
 
   private async handleUpload(contentType: string, bytes: Uint8Array): Promise<ReplyBody> {

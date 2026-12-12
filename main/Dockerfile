@@ -31,6 +31,9 @@ COPY scripts scripts
 # mobile/capacitor.config.json 与 android 源码，缺了它 verify 目标直接红。
 # 构建产物（web-dist、assets/public）已由 .dockerignore 挡掉，只进源码。
 COPY mobile mobile
+# harmony：原生壳 + ArkWeb 内容层源码。web 的原生桥契约单测要确认每个 __engram* 桥
+# 在 Android 或鸿蒙侧有实现；缺了 harmony 目录该断言会因 scandir 失败而误红。
+COPY harmony harmony
 # /app/VERSION：应用内自更新的版本比对依据（server /api/update 读取）
 RUN pnpm --filter @engram/web build && pnpm --filter @engram/server build \
   && node -p "require('./desktop/package.json').version" > /app/VERSION
