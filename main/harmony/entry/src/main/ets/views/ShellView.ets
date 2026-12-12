@@ -116,11 +116,21 @@ export struct ShellView {
     return this.viewWidth < BP.medium;
   }
 
-  /** 阅读/编辑由 ArkWeb 内容层渲染（与 web/安卓同一份构建）；关闭时不显示原生壳层 chrome */
+  /** 内容页由 ArkWeb 内容层渲染（与 web/安卓同一份构建）；关闭时走原生页面 */
   private webContent(): boolean {
     if (!this.arkWebContent) return false;
     const route = this.route();
-    return route === 'reader' || route === 'editor';
+    return route === 'reader' || route === 'editor' || this.webPath(route) !== '';
+  }
+
+  /** 原生路由 → web 路由；空串表示这个页面暂时还留在原生 */
+  private webPath(route: string): string {
+    if (route === 'search') return '/search';
+    if (route === 'graph') return '/graph';
+    if (route === 'inbox') return '/inbox';
+    if (route === 'tasks') return '/tasks';
+    if (route === 'customer-research') return '/customer-research';
+    return '';
   }
 
   private hideChrome(): boolean {
@@ -592,19 +602,39 @@ export struct ShellView {
         EditorView({ pageId: this.param() })
       }
     } else if (this.route() === 'search') {
-      SearchView()
+      if (this.webContent()) {
+        WebAppView({ path: '/search' })
+      } else {
+        SearchView()
+      }
     } else if (this.route() === 'inbox') {
-      InboxView()
+      if (this.webContent()) {
+        WebAppView({ path: '/inbox' })
+      } else {
+        InboxView()
+      }
     } else if (this.route() === 'settings') {
       SettingsView()
     } else if (this.route() === 'agent') {
       AgentView({ initialSessionId: this.param() })
     } else if (this.route() === 'graph') {
-      GraphView()
+      if (this.webContent()) {
+        WebAppView({ path: '/graph' })
+      } else {
+        GraphView()
+      }
     } else if (this.route() === 'tasks') {
-      TasksView()
+      if (this.webContent()) {
+        WebAppView({ path: '/tasks' })
+      } else {
+        TasksView()
+      }
     } else if (this.route() === 'customer-research') {
-      CustomerResearchView()
+      if (this.webContent()) {
+        WebAppView({ path: '/customer-research' })
+      } else {
+        CustomerResearchView()
+      }
     } else if (this.route() === 'webapp') {
       WebAppView({ path: this.param() })
     } else {
