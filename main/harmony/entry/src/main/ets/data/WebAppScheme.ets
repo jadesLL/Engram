@@ -774,12 +774,10 @@ export class WebAppScheme {
     return payload;
   }
 
+  /** 本机模式没有转换管线（转换/提炼都走中枢 Agent），统一标 unsupported：
+   *  界面会显示「暂不支持转换，可下载原文件」，与实际能力一致。 */
   private static capabilityOf(ext: string): string {
-    const value = ext.toLowerCase();
-    if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(value)) return 'agent-only';
-    if (['mp4', 'mov', 'mkv', 'webm', 'mp3', 'm4a', 'wav'].includes(value)) return 'video';
-    if (['md', 'txt', 'csv', 'json', 'html', 'xml', 'log', 'pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt'].includes(value)) return 'convert';
-    return '';
+    return 'unsupported';
   }
 
   /** 本机图谱：从页面正文的 [[双链]] 现算节点与边（死链画成 dead: 节点） */
