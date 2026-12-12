@@ -43,7 +43,8 @@ export class WindowChrome {
   static apply(dark: boolean): void {
     const win = WindowChrome.win;
     if (win === null) return;
-    WindowChrome.publishCutout(win);
+    // 注意：这里不能重新算 cutout 并清零。切主题时 AvoidArea 可能返回空，
+    // 会把 bind 时从 display.getCutoutInfo 得到的右侧让位覆盖掉，按钮又钻回摄像头下面。
     const canvas = T.canvas(dark);
     const ink = T.ink(dark);
     try {
@@ -70,8 +71,6 @@ export class WindowChrome {
     try {
       const area = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
       if (!area.visible) {
-        AppStorage.setOrCreate('cutoutLeft', 0);
-        AppStorage.setOrCreate('cutoutRight', 0);
         return;
       }
       let left = px2vp(area.leftRect.width);
