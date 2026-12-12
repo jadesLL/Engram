@@ -1,5 +1,6 @@
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
+import { LengthMetrics } from '@kit.ArkUI';
 import { WebAppScheme } from '../data/WebAppScheme';
 import { T } from '../theme/Tokens';
 
@@ -24,6 +25,8 @@ export struct WebAppView {
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Web({ src: this.url(), controller: this.controller })
+        // 去掉组件默认焦点框：整屏 web 内容外层不该出现一圈描边
+        .focusBox({ strokeWidth: LengthMetrics.vp(0) })
         .onControllerAttached((): void => {
           if (this.scheme === null) {
             const context = getContext(this) as common.UIAbilityContext;
@@ -43,6 +46,22 @@ export struct WebAppView {
         })
         .onPageEnd((): void => {
           this.loading = false;
+          // ArkWeb 加载完会把焦点交给页面布局容器，触发 web 的 :focus-visible 兜底描边，
+          // 整页会出现一圈强调色边框。触屏没有键盘焦点，这里只对布局容器去掉描边，
+          // 按钮 / 输入框等可交互元素仍保留键盘焦点环。
+          try {
+            this.controller.runJavaScript(`
+              (function () {
+                if (document.getElementById('engram-touch-focus')) return;
+                var style = document.createElement('style');
+                style.id = 'engram-touch-focus';
+                style.textContent = ':where(html, body, #app, .content, .reading-preview, .editor-view, .sidebar, .chat-drawer):focus-visible { outline: none !important; }';
+                (document.head || document.documentElement).appendChild(style);
+              })();
+            `);
+          } catch (e) {
+            // 页面还没就绪时忽略
+          }
         })
         .onConsole((event: OnConsoleEvent): boolean => {
           if (event.message) {
