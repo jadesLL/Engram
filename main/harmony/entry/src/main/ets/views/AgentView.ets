@@ -178,6 +178,11 @@ export struct AgentView {
   @State lastRunId: string = '';
   @State canRetry: boolean = false;
   @State ingesting: boolean = false;
+  @State batchMode: boolean = false;
+  @State selectedSessionIds: string[] = [];
+  @State batchBusy: boolean = false;
+  @State batchDeleteArmed: boolean = false;
+  @State showBatchGroup: boolean = false;
   private stream: http.HttpRequest | null = null;
   private pollTimer: number = -1;
   private consumedInitial: boolean = false;
@@ -249,6 +254,12 @@ export struct AgentView {
       .width('100%')
       .height('100%')
 
+      if (this.batchMode && this.active === null) {
+        this.batchBar()
+      }
+      if (this.showBatchGroup) {
+        this.batchGroupSheet()
+      }
       if (this.showSessionSheet && this.selectedSession !== null) {
         this.sessionSheet(this.selectedSession)
       }
@@ -276,6 +287,175 @@ export struct AgentView {
   }
 
   @Builder
+  batchBar(): void {
+    Column({ space: 6 }) {
+      if (this.batchDeleteArmed) {
+        Text('再点一次「确认删除」会永久删除选中的 ' + this.selectedSessionIds.length.toString() + ' 个会话')
+          .fontSize(FS.caption)
+          .fontColor(T.danger(this.dark))
+          .width('100%')
+      }
+      Row({ space: 10 }) {
+        Text('全选')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink2(this.dark))
+          .onClick((): void => { this.selectAllSessions(); })
+        Text('归档')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(this.selectedSessionIds.length === 0 ? T.ink3(this.dark) : T.clayDeep(this.dark))
+          .onClick((): void => { void this.batchArchive(true); })
+        Text('恢复')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(this.selectedSessionIds.length === 0 ? T.ink3(this.dark) : T.clayDeep(this.dark))
+          .onClick((): void => { void this.batchArchive(false); })
+        Text('分组')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(this.selectedSessionIds.length === 0 ? T.ink3(this.dark) : T.clayDeep(this.dark))
+          .onClick((): void => { this.showBatchGroup = true; })
+        Text(this.batchDeleteArmed ? '确认删除' : '删除')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(this.selectedSessionIds.length === 0 ? T.ink3(this.dark) : T.danger(this.dark))
+          .onClick((): void => { void this.batchDelete(); })
+        Blank()
+        if (this.batchBusy) {
+          LoadingProgress().width(14).height(14).color(T.clay(this.dark))
+        }
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: S.lg, right: S.lg, top: 9, bottom: 9 })
+    .backgroundColor(T.pane(this.dark))
+    .border({ width: { top: 1 }, color: T.rule(this.dark) })
+  }
+
+  @Builder
+  batchGroupSheet(): void {
+    SheetOverlay({
+      title: '移动到分组',
+      onClose: (): void => { this.showBatchGroup = false; }
+    }) {
+      Column({ space: 2 }) {
+        this.batchGroupRow('', '未分组')
+        ForEach(this.groups, (group: SessionGroup) => {
+          this.batchGroupRow(group.id, group.name)
+        }, (group: SessionGroup): string => group.id)
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  batchGroupRow(groupId: string, label: string): void {
+    Row({ space: 8 }) {
+      AppIcon({ name: 'folder', iconSize: 16, color: T.ink2(this.dark), weight: 1.6 })
+      Text(label)
+        .fontSize(FS.body)
+        .fontColor(T.ink(this.dark))
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 6, right: 6, top: 10, bottom: 10 })
+    .borderRadius(R.control)
+    .onClick((): void => { void this.batchMove(groupId); })
+  }
+
+  private toggleBatchSession(id: string): void {
+    const index = this.selectedSessionIds.indexOf(id);
+    if (index >= 0) {
+      this.selectedSessionIds = this.selectedSessionIds.filter((item: string): boolean => item !== id);
+    } else {
+      this.selectedSessionIds = this.selectedSessionIds.concat([id]);
+    }
+    this.batchDeleteArmed = false;
+  }
+
+  private selectAllSessions(): void {
+    const ids: string[] = [];
+    for (const section of this.sections()) {
+      for (const session of section.sessions) {
+        if (session.systemKey !== undefined && session.systemKey !== null && session.systemKey !== '') continue;
+        if (ids.indexOf(session.id) < 0) ids.push(session.id);
+      }
+    }
+    this.selectedSessionIds = ids;
+    this.batchDeleteArmed = false;
+  }
+
+  private async batchArchive(archived: boolean): Promise<void> {
+    if (this.batchBusy || this.selectedSessionIds.length === 0) return;
+    this.batchBusy = true;
+    let done = 0;
+    try {
+      for (const id of this.selectedSessionIds) {
+        try {
+          await Repo.session.hub.patchSession(id, { archived: archived });
+          done += 1;
+        } catch (e) {
+          // 单项失败继续
+        }
+      }
+      this.selectedSessionIds = [];
+      this.batchDeleteArmed = false;
+      await this.loadSessions('');
+      UI.toast((archived ? '已归档 ' : '已恢复 ') + done.toString() + ' 个会话');
+    } finally {
+      this.batchBusy = false;
+    }
+  }
+
+  private async batchMove(groupId: string): Promise<void> {
+    if (this.batchBusy || this.selectedSessionIds.length === 0) return;
+    this.batchBusy = true;
+    try {
+      const result = await Repo.session.hub.arrangeSessions(this.selectedSessionIds.slice(0), groupId);
+      this.sessions = result.sessions;
+      this.groups = result.sessionGroups;
+      this.selectedSessionIds = [];
+      this.showBatchGroup = false;
+      this.batchMode = false;
+      UI.toast(groupId === '' ? '已移出分组' : '已移动到分组');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '移动失败');
+    } finally {
+      this.batchBusy = false;
+    }
+  }
+
+  private async batchDelete(): Promise<void> {
+    if (this.batchBusy || this.selectedSessionIds.length === 0) return;
+    if (!this.batchDeleteArmed) {
+      this.batchDeleteArmed = true;
+      return;
+    }
+    this.batchBusy = true;
+    let done = 0;
+    try {
+      for (const id of this.selectedSessionIds) {
+        try {
+          await Repo.session.hub.deleteSession(id);
+          done += 1;
+        } catch (e) {
+          // 单项失败继续
+        }
+      }
+      this.selectedSessionIds = [];
+      this.batchDeleteArmed = false;
+      this.batchMode = false;
+      await this.loadSessions('');
+      UI.toast('已删除 ' + done.toString() + ' 个会话');
+    } finally {
+      this.batchBusy = false;
+    }
+  }
+
+  @Builder
   sessionList(): void {
     Column() {
       Row({ space: 8 }) {
@@ -292,12 +472,33 @@ export struct AgentView {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
-        AppButton({
-          label: '新对话',
-          icon: 'plus',
-          kind: 'primary',
-          onTap: (): void => { void this.createSession(); }
-        })
+        if (this.batchMode) {
+          Text('已选 ' + this.selectedSessionIds.length.toString())
+            .fontSize(FS.caption)
+            .fontColor(T.clayDeep(this.dark))
+          Text('取消')
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .padding({ left: 4, right: 4 })
+            .onClick((): void => {
+              if (this.batchBusy) return;
+              this.batchMode = false;
+              this.selectedSessionIds = [];
+              this.batchDeleteArmed = false;
+            })
+        } else {
+          Text('选择')
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .padding({ left: 2, right: 4 })
+            .onClick((): void => { this.batchMode = true; })
+          AppButton({
+            label: '新对话',
+            icon: 'plus',
+            kind: 'primary',
+            onTap: (): void => { void this.createSession(); }
+          })
+        }
         if (this.embedded) {
           Text('收起')
             .fontSize(FS.caption)
@@ -384,6 +585,22 @@ export struct AgentView {
                   ForEach(section.sessions, (session: ChatSession, index: number) => {
                     Column() {
                       Row({ space: 10 }) {
+                        if (this.batchMode) {
+                          Row() {
+                            if (this.selectedSessionIds.indexOf(session.id) >= 0) {
+                              AppIcon({ name: 'check', iconSize: 11, color: T.onAction(this.dark), weight: 2.2 })
+                            }
+                          }
+                          .width(20).height(20)
+                          .borderRadius(10)
+                          .justifyContent(FlexAlign.Center)
+                          .border({
+                            width: 1.5,
+                            color: this.selectedSessionIds.indexOf(session.id) >= 0 ? T.action(this.dark) : T.rule2(this.dark)
+                          })
+                          .backgroundColor(this.selectedSessionIds.indexOf(session.id) >= 0
+                            ? T.action(this.dark) : 'rgba(0,0,0,0)')
+                        }
                         AppIcon({
                           name: session.pinned === true ? 'pin' : 'agent',
                           iconSize: 18,
@@ -421,22 +638,31 @@ export struct AgentView {
                         if (session.running === true) {
                           LoadingProgress().width(16).height(16).color(T.clay(this.dark))
                         }
-                        Row() {
-                          AppIcon({ name: 'more', iconSize: 17, color: T.ink3(this.dark) })
+                        if (!this.batchMode) {
+                          Row() {
+                            AppIcon({ name: 'more', iconSize: 17, color: T.ink3(this.dark) })
+                          }
+                          .width(30).height(30)
+                          .justifyContent(FlexAlign.Center)
+                          .borderRadius(6)
+                          .onClick((): void => {
+                            this.deleteArmed = false;
+                            this.modelOptions = [];
+                            this.showSessionSheet = true;
+                            this.selectedSession = session;
+                          })
                         }
-                        .width(30).height(30)
-                        .justifyContent(FlexAlign.Center)
-                        .borderRadius(6)
-                        .onClick((): void => {
-                          this.deleteArmed = false;
-                          this.modelOptions = [];
-                          this.showSessionSheet = true;
-                          this.selectedSession = session;
-                        })
                       }
                       .width('100%')
                       .padding({ left: 12, right: 8, top: 11, bottom: 11 })
-                      .onClick((): void => { void this.openSession(session); })
+                      .onClick((): void => {
+                        if (this.batchMode) {
+                          if (session.systemKey !== undefined && session.systemKey !== null && session.systemKey !== '') return;
+                          this.toggleBatchSession(session.id);
+                        } else {
+                          void this.openSession(session);
+                        }
+                      })
                       if (index < section.sessions.length - 1) {
                         Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 40 })
                       }
@@ -855,6 +1081,12 @@ export struct AgentView {
           this.showSessionSheet = false;
           this.showPolicySheet = true;
         });
+        if (session.systemKey === undefined || session.systemKey === null || session.systemKey === '') {
+          this.actionRow('chevron-up', '上移', '在同一个分组里提前一位', false,
+            (): void => { void this.moveSessionOrder(session, -1); });
+          this.actionRow('chevron-down', '下移', '在同一个分组里往后一位', false,
+            (): void => { void this.moveSessionOrder(session, 1); });
+        }
         if (session.systemKey === undefined || session.systemKey === null || session.systemKey === '') {
           this.actionRow('trash', this.deleteArmed ? '再点一次确认删除' : '删除会话',
             '删除后无法恢复，正在回复的轮次会停止', true,
@@ -1967,6 +2199,38 @@ export struct AgentView {
       if (group.id === session.groupId) return group.name;
     }
     return '未分组';
+  }
+
+  private async moveSessionOrder(session: ChatSession, delta: number): Promise<void> {
+    const groupId = session.groupId === undefined || session.groupId === null ? '' : session.groupId;
+    const peers: ChatSession[] = this.sessions.filter((item: ChatSession): boolean => {
+      if (item.archived === true) return false;
+      if (item.systemKey !== undefined && item.systemKey !== null && item.systemKey !== '') return false;
+      const itemGroup = item.groupId === undefined || item.groupId === null ? '' : item.groupId;
+      return itemGroup === groupId;
+    });
+    const index = peers.findIndex((item: ChatSession): boolean => item.id === session.id);
+    if (index < 0) return;
+    const target = index + delta;
+    if (target < 0 || target >= peers.length) {
+      UI.toast(delta < 0 ? '已经在最前面' : '已经在最后面');
+      return;
+    }
+    const next = peers.slice(0);
+    const moved = next.splice(index, 1)[0];
+    next.splice(target, 0, moved);
+    const ids: string[] = [];
+    for (const item of next) ids.push(item.id);
+    try {
+      const result = await Repo.session.hub.reorderSessions(ids, groupId);
+      this.sessions = result.sessions;
+      this.groups = result.sessionGroups;
+      this.selectedSession = result.sessions.find((item: ChatSession): boolean => item.id === session.id) || session;
+      this.showSessionSheet = false;
+      UI.toast('顺序已更新');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '排序失败');
+    }
   }
 
   private async moveToGroup(groupId: string, force: boolean = false): Promise<void> {

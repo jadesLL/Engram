@@ -244,6 +244,49 @@ export class HubClient {
     return JSON.parse(text) as ConsoleModels;
   }
 
+  async saveConsoleDefault(provider: string, model: string, reasoningEffort: string,
+    revision: number): Promise<ConsoleModels> {
+    const body: ConsoleDefaultBody = {
+      provider: provider, model: model, expectedRevision: revision
+    };
+    if (reasoningEffort !== '') body.reasoningEffort = reasoningEffort;
+    const text = await this.json(http.RequestMethod.PUT, '/api/agent-console/models/default', body);
+    return JSON.parse(text) as ConsoleModels;
+  }
+
+  async saveConsoleOfficial(apiKey: string, baseURL: string, clearApiKey: boolean,
+    revision: number): Promise<ConsoleModels> {
+    const body: ConsoleOfficialBody = {
+      apiKey: apiKey, baseURL: baseURL, clearApiKey: clearApiKey, expectedRevision: revision
+    };
+    const text = await this.json(http.RequestMethod.PUT, '/api/agent-console/models/official', body);
+    return JSON.parse(text) as ConsoleModels;
+  }
+
+  async saveConsoleProvider(id: string, displayName: string, baseURL: string, apiKey: string,
+    modelIds: string[], revision: number): Promise<ConsoleModels> {
+    const models: ConsoleProviderModelBody[] = [];
+    for (const modelId of modelIds) {
+      models.push({ id: modelId, name: modelId });
+    }
+    const body: ConsoleProviderBody = {
+      displayName: displayName,
+      baseURL: baseURL,
+      apiKey: apiKey,
+      models: models,
+      expectedRevision: revision
+    };
+    const text = await this.json(http.RequestMethod.PUT,
+      '/api/agent-console/models/providers/' + encodeURIComponent(id), body);
+    return JSON.parse(text) as ConsoleModels;
+  }
+
+  async deleteConsoleProvider(id: string): Promise<ConsoleModels> {
+    const text = await this.json(http.RequestMethod.DELETE,
+      '/api/agent-console/models/providers/' + encodeURIComponent(id));
+    return JSON.parse(text) as ConsoleModels;
+  }
+
   async speechStatus(): Promise<SpeechStatus> {
     const text = await this.json(http.RequestMethod.GET, '/api/speech/status');
     return JSON.parse(text) as SpeechStatus;
@@ -371,6 +414,17 @@ export class HubClient {
 
   async trashEmpty(): Promise<void> {
     await this.json(http.RequestMethod.DELETE, '/api/trash/all');
+  }
+
+  async backupArchive(): Promise<ArrayBuffer> {
+    return await this.binary('/api/settings/backup');
+  }
+
+  async restoreArchive(data: ArrayBuffer, password: string): Promise<RestoreResult> {
+    const fields = new Map<string, string>();
+    fields.set('password', password);
+    const text = await this.rawMultipart('/api/settings/restore', 'engram-backup.zip', data, fields);
+    return JSON.parse(text) as RestoreResult;
   }
 
   async search(query: string): Promise<SearchHit[]> {
@@ -511,9 +565,29 @@ export class HubClient {
   }
 
   async arrangeSession(id: string, groupId: string): Promise<SessionArrangeResult> {
-    const item: ArrangeItem = { id: id };
-    if (groupId !== '') item.groupId = groupId;
-    const body: ArrangeBody = { items: [item] };
+    return await this.arrangeSessions([id], groupId);
+  }
+
+  async arrangeSessions(ids: string[], groupId: string): Promise<SessionArrangeResult> {
+    const items: ArrangeItem[] = [];
+    for (const id of ids) {
+      const item: ArrangeItem = { id: id };
+      if (groupId !== '') item.groupId = groupId;
+      items.push(item);
+    }
+    const body: ArrangeBody = { items: items };
+    const text = await this.json(http.RequestMethod.POST, '/api/assistant/sessions/arrange', body);
+    return JSON.parse(text) as SessionArrangeResult;
+  }
+
+  async reorderSessions(orderedIds: string[], groupId: string): Promise<SessionArrangeResult> {
+    const items: ArrangeItem[] = [];
+    for (let i = 0; i < orderedIds.length; i++) {
+      const item: ArrangeItem = { id: orderedIds[i], sortOrder: i };
+      if (groupId !== '') item.groupId = groupId;
+      items.push(item);
+    }
+    const body: ArrangeBody = { items: items };
     const text = await this.json(http.RequestMethod.POST, '/api/assistant/sessions/arrange', body);
     return JSON.parse(text) as SessionArrangeResult;
   }
@@ -782,6 +856,40 @@ interface TrashIdsBody {
   ids: string[];
 }
 
+export interface RestoreResult {
+  ok: boolean;
+  needsRestart?: boolean;
+  files?: number;
+  error?: string;
+}
+
+interface ConsoleDefaultBody {
+  provider: string;
+  model: string;
+  reasoningEffort?: string;
+  expectedRevision: number;
+}
+
+interface ConsoleOfficialBody {
+  apiKey: string;
+  baseURL: string;
+  clearApiKey: boolean;
+  expectedRevision: number;
+}
+
+interface ConsoleProviderModelBody {
+  id: string;
+  name: string;
+}
+
+interface ConsoleProviderBody {
+  displayName: string;
+  baseURL: string;
+  apiKey: string;
+  models: ConsoleProviderModelBody[];
+  expectedRevision: number;
+}
+
 interface PageSaveBody {
   title: string;
   content: string;
@@ -1037,6 +1145,7 @@ interface VideoConfigBody {
 interface ArrangeItem {
   id: string;
   groupId?: string;
+  sortOrder?: number;
 }
 
 interface ArrangeBody {

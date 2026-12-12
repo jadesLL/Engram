@@ -1,16 +1,17 @@
 import { bundleManager } from '@kit.AbilityKit';
+import { picker, fileIo as fs } from '@kit.CoreFileKit';
 import { AppIcon } from '../components/AppIcon';
-import { AppButton, EngramPanel, SectionLabel, UI } from '../components/Ui';
+import { AppButton, EngramPanel, LoadingRow, SectionLabel, UI } from '../components/Ui';
 import { SheetOverlay } from '../components/SheetOverlay';
 import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
 import { Session } from '../data/Session';
 import { SyncService } from '../data/SyncService';
 import {
-  AgentStatus, ConsoleModels, ConsoleStatus, FeatureFlags, SpeechAsrPayload, SpeechProtocol, SpeechStatus,
-  UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload
+  AgentStatus, ConsoleCustomProvider, ConsoleModelOption, ConsoleModels, ConsoleStatus, FeatureFlags,
+  SpeechAsrPayload, SpeechProtocol, SpeechStatus, UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload
 } from '../data/Models';
-import { BoardConfigPayload, SyncLogEntry, TrashItem } from '../data/HubClient';
+import { BoardConfigPayload, RestoreResult, SyncLogEntry, TrashItem } from '../data/HubClient';
 import { FS, R, S, T } from '../theme/Tokens';
 
 interface ThemeOption {
@@ -95,6 +96,25 @@ export struct SettingsView {
   @State trashSize: number = 0;
   @State trashDeleteId: string = '';
   @State trashEmptyArmed: boolean = false;
+  @State showConsole: boolean = false;
+  @State consoleSaving: boolean = false;
+  @State consoleError: string = '';
+  @State consoleApiKey: string = '';
+  @State consoleBaseUrl: string = '';
+  @State showProviderEdit: boolean = false;
+  @State providerEditId: string = '';
+  @State providerDisplayName: string = '';
+  @State providerBaseUrl: string = '';
+  @State providerApiKey: string = '';
+  @State providerModels: string = '';
+  @State providerDeleteId: string = '';
+  @State showBackup: boolean = false;
+  @State backupBusy: boolean = false;
+  @State backupPassword: string = '';
+  @State backupData: ArrayBuffer | null = null;
+  @State backupName: string = '';
+  @State backupMessage: string = '';
+  @State backupError: string = '';
 
   aboutToAppear(): void {
     void this.loadStats();
@@ -294,6 +314,15 @@ export struct SettingsView {
       }
       if (this.showTrash) {
         this.trashSheet()
+      }
+      if (this.showConsole) {
+        this.consoleSheet()
+      }
+      if (this.showBackup) {
+        this.backupSheet()
+      }
+      if (this.showProviderEdit) {
+        this.providerSheet()
       }
     }
     .width('100%')
@@ -573,6 +602,10 @@ export struct SettingsView {
           this.moreRow('sync', '同步日志', '查看最近的推送、对账与失败记录',
             (): void => { void this.openSyncLog(); })
           if (this.mode === 'hub') {
+            this.moreRow('server', 'Agent 控制台', '默认模型、提供商与 API Key',
+              (): void => { void this.openConsole(); })
+            this.moreRow('download', '备份与恢复', '导出整库 zip；恢复需重启中枢',
+              (): void => { this.openBackup(); })
             this.moreRow('trash', '回收站', '恢复或永久删除已删除的页面与文件',
               (): void => { void this.openTrash(); })
           }
@@ -1036,6 +1069,585 @@ export struct SettingsView {
       UI.toast(e instanceof Error ? e.message : '修改失败');
     } finally {
       this.pwdSaving = false;
+    }
+  }
+
+  @Builder
+  backupSheet(): void {
+    SheetOverlay({
+      title: '备份与恢复',
+      onClose: (): void => {
+        if (!this.backupBusy) this.showBackup = false;
+      }
+    }) {
+      Column({ space: 10 }) {
+        Text('导出会把 wiki.db 与原始资料/页面打成一个 zip；恢复只解压到暂存目录，中枢重启后才换入，不会影响当前运行的数据。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(18)
+          .width('100%')
+        Row({ space: 8 }) {
+          if (this.backupBusy) {
+            LoadingProgress().width(14).height(14).color(T.clay(this.dark))
+          }
+          AppButton({
+            label: '导出整库备份',
+            icon: 'download',
+            kind: 'secondary',
+            disabled: this.backupBusy,
+            onTap: (): void => { void this.exportBackup(); }
+          })
+        }
+        .width('100%')
+
+        Divider().color(T.rule(this.dark)).strokeWidth(1)
+
+        Text('恢复备份')
+          .fontSize(FS.caption)
+          .fontWeight(650)
+          .fontColor(T.ink3(this.dark))
+          .width('100%')
+        TextInput({ placeholder: '中枢登录密码（用于确认恢复）', text: this.backupPassword })
+          .type(InputType.Password)
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(38)
+          .padding({ left: 9, right: 9 })
+          .enabled(!this.backupBusy)
+          .onChange((value: string): void => { this.backupPassword = value; })
+        Row({ space: 8 }) {
+          AppButton({
+            label: this.backupName === '' ? '选择备份 zip' : this.backupName,
+            icon: 'upload',
+            kind: 'secondary',
+            disabled: this.backupBusy,
+            onTap: (): void => { void this.pickBackup(); }
+          })
+          AppButton({
+            label: '恢复',
+            kind: 'danger',
+            disabled: this.backupBusy || this.backupData === null || this.backupPassword === '',
+            onTap: (): void => { void this.restoreBackup(); }
+          })
+        }
+        .width('100%')
+        if (this.backupMessage !== '') {
+          Text(this.backupMessage)
+            .fontSize(FS.caption)
+            .fontColor(T.pine(this.dark))
+            .width('100%')
+        }
+        if (this.backupError !== '') {
+          Text(this.backupError)
+            .fontSize(FS.caption)
+            .fontColor(T.danger(this.dark))
+            .width('100%')
+        }
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private openBackup(): void {
+    this.showBackup = true;
+    this.backupPassword = '';
+    this.backupData = null;
+    this.backupName = '';
+    this.backupMessage = '';
+    this.backupError = '';
+  }
+
+  private async exportBackup(): Promise<void> {
+    if (this.backupBusy) return;
+    this.backupBusy = true;
+    this.backupError = '';
+    this.backupMessage = '';
+    try {
+      const data = await Repo.hub().backupArchive();
+      const date = new Date().toISOString().substring(0, 10);
+      const pickerInstance = new picker.DocumentViewPicker(getContext(this));
+      const uris = await pickerInstance.save({
+        newFileNames: ['engram-backup-' + date + '.zip'],
+        fileSuffixChoices: ['ZIP|.zip']
+      });
+      if (uris.length === 0) return;
+      const file = fs.openSync(uris[0], fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, data);
+      } finally {
+        fs.closeSync(file);
+      }
+      this.backupMessage = '备份已导出';
+    } catch (e) {
+      this.backupError = e instanceof Error ? e.message : '导出失败';
+    } finally {
+      this.backupBusy = false;
+    }
+  }
+
+  private async pickBackup(): Promise<void> {
+    if (this.backupBusy) return;
+    try {
+      const pickerInstance = new picker.DocumentViewPicker(getContext(this));
+      const uris = await pickerInstance.select({
+        maxSelectNumber: 1,
+        fileSuffixFilters: ['ZIP|.zip']
+      });
+      if (uris.length === 0) return;
+      const file = fs.openSync(uris[0], fs.OpenMode.READ_ONLY);
+      const stat = fs.statSync(uris[0]);
+      const buffer = new ArrayBuffer(stat.size);
+      try {
+        fs.readSync(file.fd, buffer);
+      } finally {
+        fs.closeSync(file);
+      }
+      this.backupData = buffer;
+      const raw = uris[0];
+      this.backupName = raw.substring(raw.lastIndexOf('/') + 1);
+      this.backupMessage = '';
+      this.backupError = '';
+    } catch (e) {
+      this.backupError = e instanceof Error ? e.message : '读取备份失败';
+    }
+  }
+
+  private async restoreBackup(): Promise<void> {
+    if (this.backupBusy || this.backupData === null || this.backupPassword === '') return;
+    this.backupBusy = true;
+    this.backupError = '';
+    this.backupMessage = '';
+    try {
+      const result: RestoreResult = await Repo.hub().restoreArchive(this.backupData, this.backupPassword);
+      if (result.ok === true) {
+        this.backupMessage = result.needsRestart === true
+          ? '备份已解压，重启中枢后生效' : '备份已恢复';
+      } else {
+        this.backupError = result.error === undefined ? '恢复失败' : result.error;
+      }
+    } catch (e) {
+      this.backupError = e instanceof Error ? e.message : '恢复失败';
+    } finally {
+      this.backupBusy = false;
+    }
+  }
+
+  @Builder
+  consoleSheet(): void {
+    SheetOverlay({
+      title: 'Agent 控制台',
+      onClose: (): void => {
+        if (!this.consoleSaving) this.showConsole = false;
+      }
+    }) {
+      Column({ space: 10 }) {
+        if (this.consoleModels === null) {
+          LoadingRow({ text: '正在读取控制台配置…' })
+        } else if (this.consoleModels.writable !== true) {
+          Text('当前中枢的 Agent 控制台不允许从这台设备修改。')
+            .fontSize(FS.small)
+            .fontColor(T.ink3(this.dark))
+            .width('100%')
+        } else {
+          Text('默认模型')
+            .fontSize(FS.caption)
+            .fontWeight(650)
+            .fontColor(T.ink3(this.dark))
+            .width('100%')
+          Column({ space: 1 }) {
+            ForEach(this.consoleModelOptions(), (option: ConsoleModelOption) => {
+              Row({ space: 8 }) {
+                AppIcon({
+                  name: this.consoleModelSelected(option) ? 'check' : 'sparkles',
+                  iconSize: 15,
+                  color: this.consoleModelSelected(option) ? T.pine(this.dark) : T.ink3(this.dark),
+                  weight: 1.8
+                })
+                Column({ space: 2 }) {
+                  Text(option.label)
+                    .fontSize(FS.small)
+                    .fontWeight(this.consoleModelSelected(option) ? 650 : 500)
+                    .fontColor(T.ink(this.dark))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                  Text(option.provider)
+                    .fontSize(10)
+                    .fontColor(T.ink3(this.dark))
+                    .width('100%')
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+              }
+              .width('100%')
+              .padding({ left: 7, right: 7, top: 7, bottom: 7 })
+              .borderRadius(R.control)
+              .backgroundColor(this.consoleModelSelected(option) ? T.track(this.dark) : 'rgba(0,0,0,0)')
+              .onClick((): void => { void this.pickConsoleDefault(option); })
+            }, (option: ConsoleModelOption): string => option.provider + ':' + option.value)
+          }
+          .width('100%')
+
+          Divider().color(T.rule(this.dark)).strokeWidth(1)
+
+          Text(this.consoleModels.official === null ? '官方模型' : this.consoleModels.official.title + ' 官方')
+            .fontSize(FS.caption)
+            .fontWeight(650)
+            .fontColor(T.ink3(this.dark))
+            .width('100%')
+          TextInput({
+            placeholder: this.consoleModels.official !== null && this.consoleModels.official.apiKey.configured
+              ? 'API Key 已配置，留空保持不变' : '填入 API Key',
+            text: this.consoleApiKey
+          })
+            .type(InputType.Password)
+            .fontSize(FS.small)
+            .fontColor(T.ink(this.dark))
+            .placeholderColor(T.ink3(this.dark))
+            .backgroundColor(T.composer(this.dark))
+            .borderRadius(R.control)
+            .border({ width: 1, color: T.rule(this.dark) })
+            .height(38)
+            .padding({ left: 9, right: 9 })
+            .enabled(!this.consoleSaving)
+            .onChange((value: string): void => { this.consoleApiKey = value; })
+          TextInput({
+            placeholder: this.consoleModels.official === null ? 'API 地址（可空）' : this.consoleModels.official.baseURL.placeholder,
+            text: this.consoleBaseUrl
+          })
+            .fontSize(FS.small)
+            .fontColor(T.ink(this.dark))
+            .placeholderColor(T.ink3(this.dark))
+            .backgroundColor(T.composer(this.dark))
+            .borderRadius(R.control)
+            .border({ width: 1, color: T.rule(this.dark) })
+            .height(38)
+            .padding({ left: 9, right: 9 })
+            .enabled(!this.consoleSaving)
+            .onChange((value: string): void => { this.consoleBaseUrl = value; })
+          Row({ space: 8 }) {
+            AppButton({
+              label: '清除 Key',
+              kind: 'secondary',
+              disabled: this.consoleSaving,
+              onTap: (): void => { void this.clearConsoleOfficialKey(); }
+            })
+            AppButton({
+              label: this.consoleSaving ? '保存中…' : '保存官方配置',
+              kind: 'primary',
+              disabled: this.consoleSaving,
+              onTap: (): void => { void this.saveConsoleOfficial(); }
+            })
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.End)
+
+          Divider().color(T.rule(this.dark)).strokeWidth(1)
+
+          Row({ space: 6 }) {
+            Text('自定义提供商')
+              .fontSize(FS.caption)
+              .fontWeight(650)
+              .fontColor(T.ink3(this.dark))
+              .layoutWeight(1)
+            Text('+ 添加')
+              .fontSize(FS.caption)
+              .fontColor(T.clayDeep(this.dark))
+              .onClick((): void => { this.openProvider(null); })
+          }
+          .width('100%')
+          ForEach(this.consoleCustomProviders(), (provider: ConsoleCustomProvider) => {
+            Row({ space: 8 }) {
+              AppIcon({ name: 'server', iconSize: 16, color: T.ink2(this.dark), weight: 1.6 })
+              Column({ space: 2 }) {
+                Text(provider.displayName)
+                  .fontSize(FS.small)
+                  .fontWeight(600)
+                  .fontColor(T.ink(this.dark))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                Text(provider.id + ' · ' + provider.models.length.toString() + ' 个模型' +
+                  (provider.apiKeyConfigured ? ' · Key 已配置' : ' · Key 未配置'))
+                  .fontSize(10)
+                  .fontColor(T.ink3(this.dark))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+              Text('编辑')
+                .fontSize(FS.caption)
+                .fontColor(T.clayDeep(this.dark))
+                .onClick((): void => { this.openProvider(provider); })
+              Text(this.providerDeleteId === provider.id ? '确认删除' : '删除')
+                .fontSize(FS.caption)
+                .fontColor(T.danger(this.dark))
+                .onClick((): void => { void this.deleteConsoleProvider(provider); })
+            }
+            .width('100%')
+            .padding({ top: 7, bottom: 7 })
+            .border({ width: { bottom: 1 }, color: T.rule(this.dark) })
+          }, (provider: ConsoleCustomProvider): string => provider.id)
+        }
+        if (this.consoleError !== '') {
+          Text(this.consoleError)
+            .fontSize(FS.caption)
+            .fontColor(T.danger(this.dark))
+            .width('100%')
+        }
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  providerSheet(): void {
+    SheetOverlay({
+      title: this.providerEditId === '' ? '添加提供商' : '编辑提供商',
+      onClose: (): void => {
+        if (!this.consoleSaving) this.showProviderEdit = false;
+      }
+    }) {
+      Column({ space: 8 }) {
+        TextInput({ placeholder: '提供商 ID（小写字母/短横线）', text: this.providerEditId })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(38)
+          .padding({ left: 9, right: 9 })
+          .enabled(this.providerEditId === '')
+          .onChange((value: string): void => { this.providerEditId = value; })
+        TextInput({ placeholder: '显示名', text: this.providerDisplayName })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(38)
+          .padding({ left: 9, right: 9 })
+          .onChange((value: string): void => { this.providerDisplayName = value; })
+        TextInput({ placeholder: 'API 地址（https://…）', text: this.providerBaseUrl })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(38)
+          .padding({ left: 9, right: 9 })
+          .onChange((value: string): void => { this.providerBaseUrl = value; })
+        TextInput({ placeholder: 'API Key（留空保持不变）', text: this.providerApiKey })
+          .type(InputType.Password)
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(38)
+          .padding({ left: 9, right: 9 })
+          .onChange((value: string): void => { this.providerApiKey = value; })
+        TextInput({ placeholder: '模型 ID，用逗号分隔', text: this.providerModels })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(38)
+          .padding({ left: 9, right: 9 })
+          .onChange((value: string): void => { this.providerModels = value; })
+        Row({ space: 8 }) {
+          AppButton({
+            label: '取消',
+            kind: 'secondary',
+            disabled: this.consoleSaving,
+            onTap: (): void => { this.showProviderEdit = false; }
+          })
+          AppButton({
+            label: this.consoleSaving ? '保存中…' : '保存提供商',
+            kind: 'primary',
+            disabled: this.consoleSaving,
+            onTap: (): void => { void this.saveConsoleProvider(); }
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private async openConsole(): Promise<void> {
+    this.showConsole = true;
+    this.consoleError = '';
+    this.consoleApiKey = '';
+    this.consoleBaseUrl = '';
+    if (this.consoleModels === null) {
+      await this.reloadConsoleModels();
+    } else if (this.consoleModels.official !== null) {
+      this.consoleBaseUrl = this.consoleModels.official.baseURL.value;
+    }
+  }
+
+  private async reloadConsoleModels(): Promise<void> {
+    try {
+      const payload = await Repo.hub().consoleModels();
+      this.consoleModels = payload;
+      this.consoleBaseUrl = payload.official === null ? '' : payload.official.baseURL.value;
+    } catch (e) {
+      this.consoleError = e instanceof Error ? e.message : '控制台读取失败';
+    }
+  }
+
+  private consoleModelOptions(): ConsoleModelOption[] {
+    if (this.consoleModels === null || this.consoleModels.default === null ||
+      this.consoleModels.default.modelOptions === undefined) {
+      return [];
+    }
+    return this.consoleModels.default.modelOptions;
+  }
+
+  private consoleModelSelected(option: ConsoleModelOption): boolean {
+    if (this.consoleModels === null || this.consoleModels.default === null) return false;
+    return this.consoleModels.default.provider === option.provider &&
+      this.consoleModels.default.model === option.value;
+  }
+
+  private consoleCustomProviders(): ConsoleCustomProvider[] {
+    if (this.consoleModels === null || this.consoleModels.customProviders === undefined) return [];
+    return this.consoleModels.customProviders;
+  }
+
+  private async pickConsoleDefault(option: ConsoleModelOption): Promise<void> {
+    if (this.consoleModels === null || this.consoleSaving) return;
+    const revision = this.consoleModels.default === null || this.consoleModels.default.revision === undefined
+      ? 0 : this.consoleModels.default.revision;
+    this.consoleSaving = true;
+    this.consoleError = '';
+    try {
+      this.consoleModels = await Repo.hub().saveConsoleDefault(option.provider, option.value, '', revision);
+      UI.toast('默认模型已切换');
+    } catch (e) {
+      this.consoleError = e instanceof Error ? e.message : '切换失败';
+    } finally {
+      this.consoleSaving = false;
+    }
+  }
+
+  private async saveConsoleOfficial(): Promise<void> {
+    if (this.consoleModels === null || this.consoleSaving) return;
+    const official = this.consoleModels.official;
+    const revision = official === null ? 0 : official.revision;
+    this.consoleSaving = true;
+    this.consoleError = '';
+    try {
+      this.consoleModels = await Repo.hub().saveConsoleOfficial(this.consoleApiKey, this.consoleBaseUrl, false, revision);
+      this.consoleApiKey = '';
+      UI.toast('官方配置已保存');
+    } catch (e) {
+      this.consoleError = e instanceof Error ? e.message : '保存失败';
+    } finally {
+      this.consoleSaving = false;
+    }
+  }
+
+  private async clearConsoleOfficialKey(): Promise<void> {
+    if (this.consoleModels === null || this.consoleModels.official === null || this.consoleSaving) return;
+    this.consoleSaving = true;
+    this.consoleError = '';
+    try {
+      this.consoleModels = await Repo.hub().saveConsoleOfficial('', this.consoleBaseUrl, true,
+        this.consoleModels.official.revision);
+      this.consoleApiKey = '';
+      UI.toast('已清除官方 Key');
+    } catch (e) {
+      this.consoleError = e instanceof Error ? e.message : '清除失败';
+    } finally {
+      this.consoleSaving = false;
+    }
+  }
+
+  private openProvider(provider: ConsoleCustomProvider | null): void {
+    this.providerDeleteId = '';
+    if (provider === null) {
+      this.providerEditId = '';
+      this.providerDisplayName = '';
+      this.providerBaseUrl = '';
+      this.providerApiKey = '';
+      this.providerModels = '';
+    } else {
+      this.providerEditId = provider.id;
+      this.providerDisplayName = provider.displayName;
+      this.providerBaseUrl = provider.baseURL;
+      this.providerApiKey = '';
+      const ids: string[] = [];
+      for (const model of provider.models) ids.push(model.id);
+      this.providerModels = ids.join(',');
+    }
+    this.showProviderEdit = true;
+  }
+
+  private async saveConsoleProvider(): Promise<void> {
+    if (this.consoleModels === null || this.consoleSaving) return;
+    const id = this.providerEditId.trim();
+    if (id === '') {
+      this.consoleError = '提供商 ID 不能为空';
+      return;
+    }
+    const modelIds: string[] = [];
+    for (const part of this.providerModels.split(',')) {
+      const clean = part.trim();
+      if (clean !== '') modelIds.push(clean);
+    }
+    if (modelIds.length === 0) {
+      this.consoleError = '至少填一个模型 ID';
+      return;
+    }
+    this.consoleSaving = true;
+    this.consoleError = '';
+    try {
+      this.consoleModels = await Repo.hub().saveConsoleProvider(id, this.providerDisplayName,
+        this.providerBaseUrl, this.providerApiKey, modelIds, 0);
+      this.showProviderEdit = false;
+      this.providerApiKey = '';
+      UI.toast('提供商已保存');
+    } catch (e) {
+      this.consoleError = e instanceof Error ? e.message : '保存失败';
+    } finally {
+      this.consoleSaving = false;
+    }
+  }
+
+  private async deleteConsoleProvider(provider: ConsoleCustomProvider): Promise<void> {
+    if (this.consoleSaving) return;
+    if (this.providerDeleteId !== provider.id) {
+      this.providerDeleteId = provider.id;
+      return;
+    }
+    this.consoleSaving = true;
+    this.consoleError = '';
+    try {
+      this.consoleModels = await Repo.hub().deleteConsoleProvider(provider.id);
+      this.providerDeleteId = '';
+      UI.toast('提供商已删除');
+    } catch (e) {
+      this.consoleError = e instanceof Error ? e.message : '删除失败';
+    } finally {
+      this.consoleSaving = false;
     }
   }
 

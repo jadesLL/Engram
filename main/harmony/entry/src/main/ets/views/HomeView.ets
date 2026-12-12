@@ -4,6 +4,7 @@ import { AppButton, AppInput, LoadingRow, SectionLabel, UI } from '../components
 import { SegmentedTabs, SheetOverlay, SegmentOption } from '../components/SheetOverlay';
 import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
+import { Prefs } from '../data/Prefs';
 import { AgentModelRoute, ChatModelOption, ChatSession, PageMeta } from '../data/Models';
 import { Session } from '../data/Session';
 import { FS, R, S, T } from '../theme/Tokens';
@@ -41,6 +42,28 @@ const MODE_OPTIONS: SegmentOption[] = [
   { key: 'overview', label: '概览' }
 ];
 
+interface HomeModuleDef {
+  key: string;
+  label: string;
+}
+
+const HOME_MODULES: HomeModuleDef[] = [
+  { key: 'ask', label: '提问' },
+  { key: 'capture', label: '记想法' },
+  { key: 'stats', label: '统计' },
+  { key: 'inbox', label: '收集箱' },
+  { key: 'weekly', label: '本周新增' },
+  { key: 'tasks', label: '任务看板' },
+  { key: 'heat', label: '近 7 天更新' },
+  { key: 'tags', label: '标签' },
+  { key: 'recent', label: '最近更新' },
+  { key: 'shortcuts', label: '快捷入口' }
+];
+
+const DEFAULT_HOME_MODULES: string[] = [
+  'ask', 'capture', 'stats', 'inbox', 'weekly', 'tasks', 'heat', 'tags', 'recent', 'shortcuts'
+];
+
 @Component
 export struct HomeView {
   @Prop @Watch('onRefreshKey') refreshKey: string = '';
@@ -72,6 +95,9 @@ export struct HomeView {
   @State lastSession: ChatSession | null = null;
   @State capture: string = '';
   @State captureSending: boolean = false;
+  @State boardModules: string[] = DEFAULT_HOME_MODULES;
+  @State showModuleSheet: boolean = false;
+  @State boardEdit: boolean = false;
 
   aboutToAppear(): void {
     void this.load();
@@ -103,6 +129,21 @@ export struct HomeView {
       this.weekly = weekly;
       this.computeTags(pages);
       this.computeWeekHeat(pages);
+      const modulesRaw = await Prefs.get('homeModules', '');
+      if (modulesRaw !== '') {
+        try {
+          const saved = JSON.parse(modulesRaw) as string[];
+          if (Array.isArray(saved)) {
+            const known: string[] = [];
+            for (const key of saved) {
+              if (this.moduleLabel(key) !== '' && known.indexOf(key) < 0) known.push(key);
+            }
+            if (known.length > 0) this.boardModules = known;
+          }
+        } catch (e) {
+          // 损坏的偏好按默认布局
+        }
+      }
     } catch (e) {
       this.error = e instanceof Error ? e.message : '加载失败';
     } finally {
@@ -206,6 +247,9 @@ export struct HomeView {
         }) {
           this.noteSheet()
         }
+      }
+      if (this.showModuleSheet) {
+        this.moduleSheet()
       }
     }
     .width('100%')
@@ -457,17 +501,153 @@ export struct HomeView {
       .width('100%')
 
       Row({ space: 8 }) {
+        Text(this.boardEdit ? '完成' : '模块')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(this.boardEdit ? T.clayDeep(this.dark) : T.ink3(this.dark))
+          .onClick((): void => { this.boardEdit = !this.boardEdit; })
+        Text('添加 / 排序')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .onClick((): void => { this.showModuleSheet = true; })
+      }
+      .width('100%')
+
+      ForEach(this.boardModules, (key: string) => {
+        this.homeModule(key)
+      }, (key: string): string => key)
+    }
+    .width('100%')
+  }
+
+  @Builder
+  homeModule(key: string): void {
+    Column({ space: 6 }) {
+      if (this.boardEdit) {
+        Row({ space: 6 }) {
+          Text(this.moduleLabel(key))
+            .fontSize(10)
+            .fontWeight(650)
+            .letterSpacing(0.6)
+            .fontColor(T.ink3(this.dark))
+            .layoutWeight(1)
+          Text('↑')
+            .fontSize(FS.caption)
+            .fontColor(T.ink2(this.dark))
+            .onClick((): void => { void this.moveModule(key, -1); })
+          Text('↓')
+            .fontSize(FS.caption)
+            .fontColor(T.ink2(this.dark))
+            .onClick((): void => { void this.moveModule(key, 1); })
+          Text('移除')
+            .fontSize(10)
+            .fontColor(T.danger(this.dark))
+            .onClick((): void => { void this.removeModule(key); })
+        }
+        .width('100%')
+        .padding({ left: 2, right: 2 })
+      }
+      this.moduleContent(key)
+    }
+    .width('100%')
+  }
+
+  @Builder
+  moduleContent(key: string): void {
+    if (key === 'ask') {
+      Column({ space: 6 }) {
+        SectionLabel({ text: '问知识库' })
+        Row({ space: 8 }) {
+          AppIcon({ name: 'agent', iconSize: 18, color: T.clayDeep(this.dark), weight: 1.7 })
+          Text('去 AI 首页提问，或让 Agent 做点什么')
+            .fontSize(FS.small)
+            .fontColor(T.ink2(this.dark))
+            .layoutWeight(1)
+          Text('去提问')
+            .fontSize(FS.caption)
+            .fontWeight(650)
+            .fontColor(T.clayDeep(this.dark))
+            .onClick((): void => { this.homeMode = 'ai'; })
+        }
+        .width('100%')
+        .padding(12)
+        .backgroundColor(T.pane(this.dark))
+        .borderRadius(R.card)
+        .border({ width: 1, color: T.rule(this.dark) })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+    } else if (key === 'capture') {
+      this.captureBar()
+    } else if (key === 'stats') {
+      Row({ space: 8 }) {
         this.statCard('页面', this.statPages.toString(), 'book')
         this.statCard('收集箱', this.statInbox.toString(), 'inbox')
         this.statCard('字数', this.formatCount(this.statWords), 'note')
       }
       .width('100%')
-
-      this.captureBar()
-
-      if (this.topTags.length > 0) {
-        Column({ space: 6 }) {
-          SectionLabel({ text: '标签' })
+    } else if (key === 'inbox') {
+      Row({ space: 10 }) {
+        AppIcon({ name: 'inbox', iconSize: 19, color: T.clayDeep(this.dark), weight: 1.6 })
+        Column({ space: 2 }) {
+          Text('收集箱').fontSize(FS.body).fontWeight(600).fontColor(T.ink(this.dark))
+          Text(this.statInbox.toString() + ' 项待整理').fontSize(FS.caption).fontColor(T.ink3(this.dark))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text('去整理').fontSize(FS.caption).fontColor(T.clayDeep(this.dark))
+          .onClick((): void => Nav.tab('inbox'))
+      }
+      .width('100%')
+      .padding(12)
+      .backgroundColor(T.pane(this.dark))
+      .borderRadius(R.card)
+      .border({ width: 1, color: T.rule(this.dark) })
+    } else if (key === 'weekly') {
+      Row({ space: 10 }) {
+        AppIcon({ name: 'calendar', iconSize: 19, color: T.clayDeep(this.dark), weight: 1.6 })
+        Column({ space: 2 }) {
+          Text('本周新增').fontSize(FS.body).fontWeight(600).fontColor(T.ink(this.dark))
+          Text(this.weekly.toString() + ' 个页面 · 近 7 天更新 ' + this.weekTotal().toString() + ' 次')
+            .fontSize(FS.caption).fontColor(T.ink3(this.dark))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text('看知识库').fontSize(FS.caption).fontColor(T.clayDeep(this.dark))
+          .onClick((): void => Nav.tab('library'))
+      }
+      .width('100%')
+      .padding(12)
+      .backgroundColor(T.pane(this.dark))
+      .borderRadius(R.card)
+      .border({ width: 1, color: T.rule(this.dark) })
+    } else if (key === 'tasks') {
+      Row({ space: 10 }) {
+        AppIcon({ name: 'list', iconSize: 19, color: T.clayDeep(this.dark), weight: 1.6 })
+        Column({ space: 2 }) {
+          Text('任务看板').fontSize(FS.body).fontWeight(600).fontColor(T.ink(this.dark))
+          Text('列表 / 周 / 月视图，按客户与团队筛选').fontSize(FS.caption).fontColor(T.ink3(this.dark))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text('打开').fontSize(FS.caption).fontColor(T.clayDeep(this.dark))
+          .onClick((): void => Nav.go('tasks'))
+      }
+      .width('100%')
+      .padding(12)
+      .backgroundColor(T.pane(this.dark))
+      .borderRadius(R.card)
+      .border({ width: 1, color: T.rule(this.dark) })
+    } else if (key === 'heat') {
+      this.weekHeat()
+    } else if (key === 'tags') {
+      Column({ space: 6 }) {
+        SectionLabel({ text: '标签' })
+        if (this.topTags.length === 0) {
+          Text('还没有标签，编辑页面时可以添加')
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+        } else {
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(this.topTags, (tag: string) => {
               Text('#' + tag)
@@ -485,12 +665,10 @@ export struct HomeView {
           }
           .width('100%')
         }
-        .alignItems(HorizontalAlign.Start)
-        .width('100%')
       }
-
-      this.weekHeat()
-
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+    } else if (key === 'recent') {
       Column({ space: 6 }) {
         Row() {
           SectionLabel({ text: '最近更新' })
@@ -528,7 +706,7 @@ export struct HomeView {
         .border({ width: 1, color: T.rule(this.dark) }).width('100%')
       }
       .alignItems(HorizontalAlign.Start).width('100%')
-
+    } else if (key === 'shortcuts') {
       Column({ space: 6 }) {
         SectionLabel({ text: '去往' })
         Row({ space: 8 }) {
@@ -540,7 +718,119 @@ export struct HomeView {
       }
       .alignItems(HorizontalAlign.Start).width('100%')
     }
-    .width('100%')
+  }
+
+  @Builder
+  moduleSheet(): void {
+    SheetOverlay({
+      title: '首页模块',
+      onClose: (): void => { this.showModuleSheet = false; }
+    }) {
+      Column({ space: 2 }) {
+        Text('勾选要显示的模块，用 ↑ / ↓ 调整顺序。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .width('100%')
+          .padding({ bottom: 6 })
+        ForEach(HOME_MODULES, (module: HomeModuleDef) => {
+          Row({ space: 8 }) {
+            Row() {
+              if (this.boardModules.indexOf(module.key) >= 0) {
+                AppIcon({ name: 'check', iconSize: 12, color: T.onAction(this.dark), weight: 2.2 })
+              }
+            }
+            .width(20).height(20)
+            .borderRadius(6)
+            .justifyContent(FlexAlign.Center)
+            .border({
+              width: 1.5,
+              color: this.boardModules.indexOf(module.key) >= 0 ? T.action(this.dark) : T.rule2(this.dark)
+            })
+            .backgroundColor(this.boardModules.indexOf(module.key) >= 0 ? T.action(this.dark) : 'rgba(0,0,0,0)')
+            Text(module.label)
+              .fontSize(FS.body)
+              .fontColor(T.ink(this.dark))
+              .layoutWeight(1)
+            if (this.boardModules.indexOf(module.key) >= 0) {
+              Text('↑').fontSize(FS.caption).fontColor(T.ink3(this.dark))
+                .onClick((): void => { void this.moveModule(module.key, -1); })
+              Text('↓').fontSize(FS.caption).fontColor(T.ink3(this.dark))
+                .onClick((): void => { void this.moveModule(module.key, 1); })
+            }
+          }
+          .width('100%')
+          .padding({ left: 6, right: 6, top: 8, bottom: 8 })
+          .borderRadius(R.control)
+          .onClick((): void => { void this.toggleModule(module.key); })
+        }, (module: HomeModuleDef): string => module.key)
+        Row({ space: 8 }) {
+          AppButton({
+            label: '恢复默认',
+            kind: 'secondary',
+            onTap: (): void => { void this.resetModules(); }
+          })
+          AppButton({
+            label: '完成',
+            kind: 'primary',
+            onTap: (): void => { this.showModuleSheet = false; }
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        .margin({ top: 8 })
+        Column().height(6)
+      }
+      .width('100%')
+    }
+  }
+
+  private moduleLabel(key: string): string {
+    for (const module of HOME_MODULES) {
+      if (module.key === key) return module.label;
+    }
+    return '';
+  }
+
+  private async toggleModule(key: string): Promise<void> {
+    if (this.moduleLabel(key) === '') return;
+    if (this.boardModules.indexOf(key) >= 0) {
+      this.boardModules = this.boardModules.filter((item: string): boolean => item !== key);
+    } else {
+      this.boardModules = this.boardModules.concat([key]);
+    }
+    await this.persistModules();
+  }
+
+  private async removeModule(key: string): Promise<void> {
+    this.boardModules = this.boardModules.filter((item: string): boolean => item !== key);
+    await this.persistModules();
+  }
+
+  private async moveModule(key: string, delta: number): Promise<void> {
+    const index = this.boardModules.indexOf(key);
+    if (index < 0) return;
+    const target = index + delta;
+    if (target < 0 || target >= this.boardModules.length) return;
+    const next = this.boardModules.slice(0);
+    const moved = next.splice(index, 1)[0];
+    next.splice(target, 0, moved);
+    this.boardModules = next;
+    await this.persistModules();
+  }
+
+  private async resetModules(): Promise<void> {
+    this.boardModules = DEFAULT_HOME_MODULES.slice(0);
+    await this.persistModules();
+  }
+
+  private async persistModules(): Promise<void> {
+    await Prefs.put('homeModules', JSON.stringify(this.boardModules));
+  }
+
+  private weekTotal(): number {
+    let total = 0;
+    for (const count of this.weekCounts) total += count;
+    return total;
   }
 
   @Builder

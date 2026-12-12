@@ -464,6 +464,35 @@ export interface ConsoleDefaultModel {
   provider: string;
   model: string;
   reasoningEffort?: string;
+  revision?: number;
+  providerOptions?: ConsoleOption[];
+  modelOptions?: ConsoleModelOption[];
+}
+
+export interface ConsoleOption {
+  value: string;
+  label: string;
+}
+
+export interface ConsoleModelOption {
+  value: string;
+  label: string;
+  provider: string;
+}
+
+export interface ConsoleCustomModel {
+  id: string;
+  name: string;
+}
+
+export interface ConsoleCustomProvider {
+  id: string;
+  displayName: string;
+  api: string;
+  baseURL: string;
+  apiKeyConfigured: boolean;
+  models: ConsoleCustomModel[];
+  revision?: number;
 }
 
 export interface ConsoleApiKey {
@@ -492,6 +521,8 @@ export interface ConsoleModels {
   writable: boolean;
   default: ConsoleDefaultModel | null;
   official: ConsoleOfficial | null;
+  customProviders?: ConsoleCustomProvider[];
+  apiProtocols?: string[];
 }
 
 export interface SpeechProtocol {
