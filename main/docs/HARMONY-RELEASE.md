@@ -32,30 +32,19 @@
    - 类型选 **Release**
    - 选择刚创建的应用和证书
    - 下载 `.p7b`
-4. 在本地 `harmony/build-profile.json5` 增加（**不要提交签名密码/证书到 Git**）：
-   ```json5
-   "signingConfigs": [
-     {
-       "name": "release",
-       "type": "HarmonyOS",
-       "material": {
-         "storeFile": "C:/secure/engram-release.p12",
-         "storePassword": "******",
-         "keyAlias": "engram",
-         "keyPassword": "******",
-         "certpath": "C:/secure/engram-release.cer",
-         "profile": "C:/secure/engram-release.p7b",
-         "signAlg": "SHA256withECDSA"
-       }
-     }
-   ]
+4. 签名材料放仓库外（默认用户主目录）：
+   ```text
+   ~/engram.p12    密钥库
+   ~/engram.cer    AGC 下载的发布证书（含证书链）
+   ~/engram.p7b    AGC 下载的 Release Profile
    ```
-   并在 `default` 产品上加：
-   ```json5
-   "signingConfig": "release"
+   `build-profile.json5` 保持 `signingConfigs: []`，签名由构建脚本调用 SDK 自带 `hap-sign-tool` 完成（见 §4），密码不会进仓库。
+5. 签名密码写进仓库外的环境文件 `~/.engram/harmony-sign.env`：
+   ```bash
+   HARMONY_KEYSTORE_PWD=你的密钥库密码
+   HARMONY_KEY_PWD=你的密钥密码   # 与密钥库密码相同可省略
    ```
-   这些签名材料放在仓库外（如 `C:/secure/`），不要放进 `harmony/`。
-5. DevEco 里也可以直接在 `Project Structure → Signing Configs` 配 release，效果相同；提交代码前把 `signingConfigs` 改回 `[]` 或只提交无密码的占位。
+   `keyAlias` 默认 `engram`，材料路径可用 `HARMONY_CERT` / `HARMONY_PROFILE` / `HARMONY_KEYSTORE` 覆盖。
 
 ## 4. 构建 AGC 可上传的 HAP
 
@@ -64,21 +53,23 @@ cd main/harmony
 bash scripts/build-harmony-release.sh
 ```
 
-成功时输出：
+脚本先用 hvigor 产出未签名 release HAP 和 App Pack 壳，再用 AGC 证书 / Profile 签名并校验：
+HAP 先签名，再装回 `.app` 整体签名（AGC 内部测试只收 `.app`，单个 `.hap` 会被拒）。成功时输出：
 
 ```text
 entry/build/default/outputs/default/entry-default-signed.hap
+build/outputs/default/harmony-default-signed.app   ← 上传这个
 ```
 
-没有 signed HAP 时脚本会失败，说明 `signingConfigs` / `signingConfig` 还没配好。
+材料缺失或密码未配置时脚本会失败并给出缺哪一项。
 
 ## 5. 上传内部测试
 
-1. AGC → 我的应用 → Engram → **内部测试** → 版本 → 上传 HAP。
-2. 填版本说明（用户能看懂的更新内容）。
-3. 在「测试用户」里添加你的华为账号（可加少量同事）。
-4. 按页面提示保存/提交；内部测试通常不需要公开上架审核，以 AGC 当前提示为准。
-5. 用 AGC 生成的测试链接/二维码，在手机上通过 AppGallery 安装一次。
+1. AGC → 我的应用 → Engram → **内部测试** → 版本 → 上传软件包，选择上面生成的 `.app`。
+2. 上传时「使用场景」选 **仅测试**（内部测试包不进正式上架）。
+3. 填版本说明（用户能看懂的更新内容，≤30 字）。
+4. 在「测试用户」里添加你的华为账号（可加少量同事）。
+5. 提交后先预审（约 30–40 分钟）再等待审核；状态变为可测试后，用 AGC 生成的测试链接/二维码，在手机上通过 AppGallery 安装一次。
 
 ## 6. 以后怎么「随时更新」
 
@@ -91,7 +82,7 @@ entry/build/default/outputs/default/entry-default-signed.hap
      - `1.5.25` → `1005025`
      - `1.6.0` → `1006000`
 2. 跑 `bash scripts/build-harmony-release.sh`。
-3. AGC 内部测试上传新 HAP，提交。
+3. AGC 内部测试上传新的 `.app`，提交并等审核通过。
 4. 手机打开 AppGallery → 我的 → 更新，即可升级；开启自动更新后会自动装。
 
 应用数据（本机 `engram/brain`）在覆盖升级时保留；卸载才会清空。
