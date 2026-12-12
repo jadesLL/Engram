@@ -38,6 +38,7 @@ export struct ShellView {
   @StorageLink('navStack') navStackJson: string = '[{"route":"home","param":""}]';
   @StorageProp('dark') dark: boolean = false;
   @StorageProp('syncState') syncState: string = 'idle';
+  @StorageProp('authMode') mode: string = 'local';
   @StorageProp('cutoutLeft') cutoutLeft: number = 0;
   @StorageProp('cutoutRight') cutoutRight: number = 0;
   @StorageProp('syncDetail') syncDetail: string = '';
@@ -164,16 +165,19 @@ export struct ShellView {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .padding({ left: 2 })
 
-      if (this.syncState === 'syncing') {
-        LoadingProgress().width(18).height(18).color(T.clay(this.dark))
-      } else {
-        Column()
-          .width(7).height(7)
-          .borderRadius(4)
-          .backgroundColor(this.syncState === 'error' ? T.danger(this.dark)
-            : (this.syncState === 'ok' ? T.pine(this.dark) : T.ink3(this.dark)))
-          .margin({ right: 4 })
-          .onClick((): void => { void SyncService.syncNow(); })
+      // 本机模式没有同步对象，灰点会让人误以为有东西没同步；只在成员/中枢模式显示。
+      if (this.mode !== 'local') {
+        if (this.syncState === 'syncing') {
+          LoadingProgress().width(18).height(18).color(T.clay(this.dark))
+        } else {
+          Column()
+            .width(7).height(7)
+            .borderRadius(4)
+            .backgroundColor(this.syncState === 'error' ? T.danger(this.dark)
+              : (this.syncState === 'ok' ? T.pine(this.dark) : T.ink3(this.dark)))
+            .margin({ right: 4 })
+            .onClick((): void => { void SyncService.syncNow(); })
+        }
       }
 
       Row() {
