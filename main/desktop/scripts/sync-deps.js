@@ -383,6 +383,96 @@ async function ensureElectronRuntime() {
   say('Electron 运行时已就绪');
 }
 
+/** 随包 dsh 是否已按 package.json 的精确版本装好；声明是范围时退回命令退出码 */
+function serverDepsSatisfied(appRoot, exitCode) {
+  const expected = deps.expectedServerDshVersion(appRoot);
+  if (expected) return deps.serverRuntimeDshVersion(appRoot) === expected;
+  return exitCode === 0;
+}
+
+/**
+ * 安装 desktop/server 运行时依赖。常规装在原地做；fresh=true 时先把旧 node_modules 挪到旁边
+ * （Windows 上被占用的目录删不掉，但通常能改名）并丢掉旧锁文件，换一份干净目录重装。
+ * 失败时把旧目录恢复回去，保证应用至少还能用旧依赖启动。
+ */
+async function installServerRuntime(appRoot, serverDir, { fresh = false } = {}) {
+  const nodeModules = path.join(serverDir, 'node_modules');
+  let stash = '';
+  if (fresh) {
+    say('旧运行时依赖可能不完整，清理后重装（保留旧副本以便回退）');
+    try {
+      stash = `${nodeModules}.stale-${Date.now()}`;
+      fs.renameSync(nodeModules, stash);
+    } catch (e) {
+      stash = '';
+      say(`（旧 node_modules 挪不开：${e && e.message ? e.message : e}；继续原地重装）`);
+    }
+    // desktop/server 的锁文件是每次安装生成的缓存，不是可信输入：旧锁文件与当前 registry
+    // 不一致时（客户机实测 npmjs/npmmirror 混用）pnpm 会直接拒绝安装，丢掉它让 pnpm 重新解析。
+    try {
+      fs.rmSync(path.join(serverDir, 'pnpm-lock.yaml'), { force: true });
+    } catch (e) {
+      say(`（旧锁文件删不掉：${e && e.message ? e.message : e}；继续重装）`);
+    }
+  }
+
+  const dropStash = () => {
+    if (!stash) return;
+    try {
+      fs.rmSync(stash, { recursive: true, force: true });
+    } catch (e) {
+      say(`（旧依赖副本暂时删不掉，留在 ${stash}：${e && e.message ? e.message : e}）`);
+    }
+  };
+  const restore = () => {
+    if (!stash) return;
+    try {
+      fs.rmSync(nodeModules, { recursive: true, force: true });
+      fs.renameSync(stash, nodeModules);
+      say('已回退到重装前的运行时依赖');
+    } catch (e) {
+      say(`（旧依赖副本暂时无法恢复，保留在 ${stash}：${e && e.message ? e.message : e}）`);
+    }
+  };
+
+  // 与手工打包一致：nodeLinker 已在 desktop/server/pnpm-workspace.yaml 设 hoisted；
+  // pnpm 对被忽略的构建脚本可能非零退出，成功与否以随包 dsh 的实际版本为准。
+  // --prefer-offline：工作区阶段刚装过同一批包，优先用本机 store，弱网机器上少一轮全量下载。
+  const pnpmCode = await runPnpm(
+    [
+      '-C', path.join('desktop', 'server'), 'install', '--prod',
+      '--node-linker=hoisted', '--ignore-workspace', '--no-frozen-lockfile', '--prefer-offline',
+    ],
+    appRoot,
+  );
+  if (serverDepsSatisfied(appRoot, pnpmCode)) {
+    dropStash();
+    return { ok: true, method: 'pnpm' };
+  }
+
+  say(`（pnpm 未装好所需的 @deepseek-ai/dsh（退出码 ${pnpmCode}），改用 npm 重试一次）`);
+  // pnpm 在某些机器上会静默失败（客户机实测：无任何输出、进程被杀）。换 npm 再试一次——
+  // 两套安装实现互相独立，npm 的扁平布局同样满足后续路径（desktop/server/node_modules/<pkg>）。
+  const npmEnv = {
+    ...process.env,
+    npm_config_registry: 'https://registry.npmmirror.com',
+    npm_config_better_sqlite3_binary_host_mirror: 'https://registry.npmmirror.com/-/binary/better-sqlite3',
+  };
+  if (process.versions.electron) npmEnv.ELECTRON_RUN_AS_NODE = '1';
+  const npmCode = await run('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--prefer-offline'], {
+    cwd: serverDir,
+    env: npmEnv,
+    shell: process.platform === 'win32',
+  });
+  if (serverDepsSatisfied(appRoot, npmCode)) {
+    dropStash();
+    return { ok: true, method: 'npm' };
+  }
+
+  restore();
+  return { ok: false, reason: `pnpm 退出 ${pnpmCode}、npm 退出 ${npmCode}` };
+}
+
 /** server 阶段：prepare-desktop 之后，装 desktop/server 运行时依赖 + 原生 binding + Electron 运行时 */
 async function syncServer() {
   const serverDir = path.join(appRoot, 'desktop', 'server');
@@ -393,30 +483,22 @@ async function syncServer() {
   let state = deps.serverInstallState(appRoot);
   if (state.needsInstall) {
     say(`desktop/server 运行时依赖需要安装（${state.installReason}）`);
-    // 与手工打包一致：nodeLinker 已在 desktop/server/pnpm-workspace.yaml 设 hoisted；
-    // pnpm 对被忽略的构建脚本可能非零退出，容忍后由下方 binding 步骤兜底
-    const code = await runPnpm(
-      ['-C', path.join('desktop', 'server'), 'install', '--prod', '--node-linker=hoisted', '--ignore-workspace', '--no-frozen-lockfile'],
-      appRoot,
-    );
-    if (code !== 0) {
-      // pnpm 在某些机器上会静默失败（客户机实测：无任何输出、进程被杀）。换 npm 再试一次——
-      // 两套安装实现互相独立，npm 的扁平布局同样满足后续路径（desktop/server/node_modules/<pkg>）。
-      say(`（pnpm 非零退出 ${code}，改用 npm 重试一次）`);
-      const npmEnv = {
-        ...process.env,
-        npm_config_registry: 'https://registry.npmmirror.com',
-        npm_config_better_sqlite3_binary_host_mirror: 'https://registry.npmmirror.com/-/binary/better-sqlite3',
-      };
-      if (process.versions.electron) npmEnv.ELECTRON_RUN_AS_NODE = '1';
-      const npmCode = await run('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], {
-        cwd: serverDir,
-        env: npmEnv,
-        shell: process.platform === 'win32',
-      });
-      if (npmCode !== 0) say(`（npm 也非零退出 ${npmCode}：继续校验依赖是否已就位）`);
-      else say('desktop/server 运行时依赖已用 npm 装好');
+    // 先原地装；还是没装好就自动清掉旧 node_modules 与锁文件重装一次。
+    // 客户机 2026-12-12 实测：旧依赖目录/锁文件残留时 pnpm 与 npm 都会失败，
+    // 光报错让用户手敲命令不是修复——更新本身应该自愈。
+    let result = await installServerRuntime(appRoot, serverDir);
+    if (!result.ok) {
+      say(`（常规安装未完成：${result.reason}；自动清理旧依赖后重装）`);
+      result = await installServerRuntime(appRoot, serverDir, { fresh: true });
     }
+    if (!result.ok) {
+      throw new Error(
+        `desktop/server 运行时依赖安装失败（${result.reason}）：pnpm 与 npm 都没装上 ` +
+          `@deepseek-ai/dsh ${deps.expectedServerDshVersion(appRoot) || ''}。旧依赖已保留；` +
+          '请检查网络、registry 或杀软拦截后重试。',
+      );
+    }
+    say(`desktop/server 运行时依赖已就绪（${result.method}）`);
   } else {
     say(`desktop/server 运行时依赖${state.installReason || '无变化'}，跳过安装`);
   }
