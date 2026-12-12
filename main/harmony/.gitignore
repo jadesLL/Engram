@@ -17,3 +17,10 @@
 *.app
 *.har
 *.hsp
+
+# 签名材料只放本地，不入库
+*.p12
+*.p7b
+*.cer
+*.csr
+*.keystore

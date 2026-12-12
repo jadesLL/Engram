@@ -1,6 +1,6 @@
 # Engram HarmonyOS NEXT（ArkUI 原生）
 
-详见 [`../docs/HARMONY.md`](../docs/HARMONY.md)。这里只放最短上手说明。
+详见 [`../docs/HARMONY.md`](../docs/HARMONY.md)。这里只放最短上手说明。真机分发/随时更新见 [`../docs/HARMONY-RELEASE.md`](../docs/HARMONY-RELEASE.md)（AGC 内部测试）。
 
 > 构建基线：HarmonyOS 7 / API 26.0.1 + DevEco Studio 26.0.1，命令行编译通过；功能交互已在 OpenHarmony 7.0 x86_64 QEMU 镜像上完成验收（本地 / 中枢 / 成员同步），并完成 v1.5.24 核心能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱转换与上传、Canvas 图谱、设置）。HarmonyOS 7 真机需在 DevEco 里配置华为账号自动签名后安装。
 

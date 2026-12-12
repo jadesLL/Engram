@@ -1,0 +1,103 @@
+# 鸿蒙端发布与随时更新（AGC 内部测试）
+
+面向自用/小范围真机：用 **华为应用市场 AppGallery Connect 内部测试** 分发 HAP。首次装一次，之后每次上传新版本，手机在 AppGallery 里更新，不再需要 DevEco 和数据线。
+
+> 普通 HarmonyOS 应用没有「下载 HAP 自己安装」的权限；真正的随时更新只能走应用市场（或企业 MDM）。DevEco Run / `hdc install` 只用于开发调试。
+
+## 1. 前置
+
+- 华为开发者账号，完成实名认证。
+- DevEco Studio 26.0.1 + HarmonyOS 7 / API 26 SDK（工程已配置）。
+- 手机是 HarmonyOS 7，已登录同一个华为账号。
+
+## 2. 在 AGC 创建应用
+
+1. 打开 [AppGallery Connect](https://developer.huawei.com/consumer/cn/service/josp/agc/index.html) → 我的应用 → 新建应用。
+2. 平台选 HarmonyOS，包名填：
+   ```text
+   com.engram.app
+   ```
+   包名一旦上传不能改；如果该包名已被占用，需要换一个唯一包名并同步改 `harmony/AppScope/app.json5` 的 `bundleName`。
+3. 应用创建后，在「证书、APP ID 和 Profile」里准备发布签名材料。
+
+## 3. 生成 release 签名
+
+1. DevEco 菜单 `Build → Generate Key and CSR`，生成并保存：
+   - `.p12` 密钥库
+   - `.csr` 证书请求
+   - 记住 `keyAlias`、`storePassword`、`keyPassword`
+2. AGC →「证书、APP ID 和 Profile」→ 证书 → 新增证书，上传 `.csr`，下载 `.cer`。
+3. AGC → Profile → 新增 Profile：
+   - 类型选 **Release**
+   - 选择刚创建的应用和证书
+   - 下载 `.p7b`
+4. 在本地 `harmony/build-profile.json5` 增加（**不要提交签名密码/证书到 Git**）：
+   ```json5
+   "signingConfigs": [
+     {
+       "name": "release",
+       "type": "HarmonyOS",
+       "material": {
+         "storeFile": "C:/secure/engram-release.p12",
+         "storePassword": "******",
+         "keyAlias": "engram",
+         "keyPassword": "******",
+         "certpath": "C:/secure/engram-release.cer",
+         "profile": "C:/secure/engram-release.p7b",
+         "signAlg": "SHA256withECDSA"
+       }
+     }
+   ]
+   ```
+   并在 `default` 产品上加：
+   ```json5
+   "signingConfig": "release"
+   ```
+   这些签名材料放在仓库外（如 `C:/secure/`），不要放进 `harmony/`。
+5. DevEco 里也可以直接在 `Project Structure → Signing Configs` 配 release，效果相同；提交代码前把 `signingConfigs` 改回 `[]` 或只提交无密码的占位。
+
+## 4. 构建 AGC 可上传的 HAP
+
+```bash
+cd main/harmony
+bash scripts/build-harmony-release.sh
+```
+
+成功时输出：
+
+```text
+entry/build/default/outputs/default/entry-default-signed.hap
+```
+
+没有 signed HAP 时脚本会失败，说明 `signingConfigs` / `signingConfig` 还没配好。
+
+## 5. 上传内部测试
+
+1. AGC → 我的应用 → Engram → **内部测试** → 版本 → 上传 HAP。
+2. 填版本说明（用户能看懂的更新内容）。
+3. 在「测试用户」里添加你的华为账号（可加少量同事）。
+4. 按页面提示保存/提交；内部测试通常不需要公开上架审核，以 AGC 当前提示为准。
+5. 用 AGC 生成的测试链接/二维码，在手机上通过 AppGallery 安装一次。
+
+## 6. 以后怎么「随时更新」
+
+每次要发新版本：
+
+1. 修改 `harmony/AppScope/app.json5`：
+   - `versionName`：如 `1.5.25`
+   - `versionCode`：必须比上一版大；当前规则 `major*1000000 + minor*1000 + patch`
+     - `1.5.24` → `1005024`
+     - `1.5.25` → `1005025`
+     - `1.6.0` → `1006000`
+2. 跑 `bash scripts/build-harmony-release.sh`。
+3. AGC 内部测试上传新 HAP，提交。
+4. 手机打开 AppGallery → 我的 → 更新，即可升级；开启自动更新后会自动装。
+
+应用数据（本机 `engram/brain`）在覆盖升级时保留；卸载才会清空。
+
+## 7. 注意事项
+
+- `versionCode` 只能递增，不能重复上传同一个版本号。
+- 内部测试包和正式上架包都必须是 **release 签名**；debug 签名不能用于分发。
+- HarmonyOS 普通应用不能应用内静默安装 HAP；应用内「检查更新」最多只能提示并跳转应用市场，真正的安装由 AppGallery 完成。
+- 签名证书、`.p7b`、`.p12` 和密码只放本地安全目录，禁止提交仓库。

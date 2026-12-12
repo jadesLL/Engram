@@ -91,6 +91,17 @@ DEVECO_HOME="/d/DevEco Studio" bash scripts/build-harmony.sh
 - `spawn java ENOENT`：命令行打包找不到 Java；用 `scripts/build-harmony.sh`（会自动加入 DevEco JBR），或在 DevEco 里构建。
 - Build 面板里仍是旧时间戳的 `BUILD FAILED`：那是切换配置前的历史输出；同步/重新构建成功后会刷新，不需要改代码。
 
+### 4.5 真机分发与随时更新
+
+开发调试用 DevEco Run / `hdc install` 都可以，但真机要「随时更新」必须走应用市场：普通 HarmonyOS 应用没有静默安装 HAP 的权限。当前采用 **AppGallery Connect 内部测试**：首次通过测试链接安装，之后在 AppGallery 上传新版本即可升级，不需要再连电脑。
+
+完整步骤（AGC 创建应用、release 证书/Profile、`signingConfigs`、内部测试、versionCode 递增）见 [`HARMONY-RELEASE.md`](./HARMONY-RELEASE.md)。构建 release 包用：
+
+```bash
+cd main/harmony
+bash scripts/build-harmony-release.sh
+```
+
 ## 5. 运行验收记录（2026-12-11）
 
 验收环境：OpenHarmony 7.0（x86_64）phone QEMU 镜像 + OpenHarmony 5.0 API 12 SDK 编译的 HAP，用 OpenHarmony 调试证书签名后 `hdc install`。屏幕 400×800 / 700×800 / 1100×700 三档，均通过 `uitest screenCap` 截图核对。
