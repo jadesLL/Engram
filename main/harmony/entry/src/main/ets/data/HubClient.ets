@@ -90,6 +90,72 @@ export class HubClient {
     }
   }
 
+  /** 原样转发请求体（multipart 等），content-type 由调用方给。 */
+  async rawBinary(method: http.RequestMethod, path: string, contentType: string,
+    data: ArrayBuffer): Promise<HttpResult> {
+    if (this.baseUrl === '') throw new HubError(0, '未填写中枢地址');
+    const request = http.createHttp();
+    const header = this.headers({ 'Content-Type': contentType });
+    const options: http.HttpRequestOptions = {
+      method: method,
+      header: header,
+      connectTimeout: 15000,
+      readTimeout: 120000,
+      expectDataType: http.HttpDataType.STRING,
+      usingCache: false,
+      extraData: data
+    };
+    try {
+      const response = await request.request(this.url(path), options);
+      const result = response.result;
+      const text = typeof result === 'string' ? result : JSON.stringify(result);
+      const out = new HttpResult();
+      out.status = response.responseCode;
+      out.body = text;
+      out.cookie = this.parseCookie(response.header as ResponseHeader);
+      return out;
+    } finally {
+      request.destroy();
+    }
+  }
+
+  /**
+   * 转发中枢的 SSE：服务端事件流边到边写回 ArkWeb。
+   * readTimeout 设 0（不超时），连接结束时回调 onEnd。
+   */
+  async streamRaw(path: string, onChunk: (data: ArrayBuffer) => void, onEnd: () => void): Promise<void> {
+    if (this.baseUrl === '') throw new HubError(0, '未填写中枢地址');
+    const request = http.createHttp();
+    request.on('dataReceive', (data: ArrayBuffer): void => {
+      onChunk(data);
+    });
+    request.on('dataEnd', (): void => {
+      onEnd();
+      request.destroy();
+    });
+    request.on('dataReceiveProgress', (): void => {
+      // 保留监听，避免部分实现报未处理事件
+    });
+    const options: http.HttpRequestOptions = {
+      method: http.RequestMethod.GET,
+      header: this.headers({ 'Accept': 'text/event-stream' }),
+      connectTimeout: 15000,
+      readTimeout: 0,
+      expectDataType: http.HttpDataType.STRING,
+      usingCache: false
+    };
+    await new Promise<void>((resolve): void => {
+      request.requestInStream(this.url(path), options, (err: Error, code: number): void => {
+        if (err !== undefined && err !== null) {
+          onEnd();
+        } else if (code < 200 || code >= 300) {
+          onEnd();
+        }
+        resolve();
+      });
+    });
+  }
+
   private parseCookie(header: ResponseHeader): string {
     // ArkTS 不允许按索引访问接口字段；响应头是动态键，用 JSON 文本取第一条 Cookie
     const text = JSON.stringify(header);

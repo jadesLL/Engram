@@ -2,6 +2,7 @@ import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { util, url } from '@kit.ArkTS';
+import { http } from '@kit.NetworkKit';
 import { Repo } from './Repo';
 import { LocalStore } from './LocalStore';
 import { Session } from './Session';
@@ -497,6 +498,15 @@ export class WebAppScheme {
     console.info('[webapp] ' + method + ' ' + path);
     try {
       if (path.startsWith('/media/')) {
+        if (WebAppScheme.proxyToHub(path)) {
+          try {
+            const bytes = await Repo.hub().binary(path + search);
+            this.sendBytes(output, bytes, WebAppScheme.mimeOfFile(path));
+          } catch (e) {
+            this.sendText(output, 'Not Found', 404, 'text/plain');
+          }
+          return;
+        }
         const rel = 'assets/' + path.substring('/media/'.length);
         try {
           const bytes = LocalStore.instance.readFileBuffer(rel);
@@ -506,20 +516,51 @@ export class WebAppScheme {
         }
         return;
       }
+      if (WebAppScheme.proxyToHub(path) && method === 'GET' &&
+        (path === '/api/files/raw' || path === '/api/files/download')) {
+        try {
+          const bytes = await Repo.hub().binary(path + search);
+          this.sendBytes(output, bytes, WebAppScheme.mimeOfFile(path));
+        } catch (e) {
+          this.sendText(output, 'Not Found', 404, 'text/plain');
+        }
+        return;
+      }
+      if (WebAppScheme.proxyToHub(path) && method === 'GET' &&
+        path.startsWith('/api/assistant/runs/') && path.endsWith('/events')) {
+        this.openHubStream(output, path + search);
+        return;
+      }
       if (path.startsWith('/api/')) {
         if (method === 'POST' && path === '/api/assets/upload') {
           const bytes = await WebAppScheme.readBodyBytes(request);
+          if (WebAppScheme.proxyToHub(path)) {
+            const result = await Repo.hub().rawBinary(http.RequestMethod.POST, path,
+              WebAppScheme.headerOf(request, 'content-type'), denseBuffer(bytes));
+            this.sendText(output, result.body, result.status, 'application/json');
+            return;
+          }
           const reply = await this.handleAssetUpload(WebAppScheme.headerOf(request, 'content-type'),
             WebAppScheme.headerOf(request, 'x-engram-parent'), bytes);
           this.sendText(output, reply.text, reply.status, 'application/json');
           return;
         }
         if (method === 'GET' && path === '/api/events') {
-          this.openEventStream(output);
+          if (WebAppScheme.proxyToHub(path)) {
+            this.openHubStream(output, path + search);
+          } else {
+            this.openEventStream(output);
+          }
           return;
         }
         if (method === 'POST' && path === '/api/inbox/upload') {
           const bytes = await WebAppScheme.readBodyBytes(request);
+          if (WebAppScheme.proxyToHub(path)) {
+            const result = await Repo.hub().rawBinary(http.RequestMethod.POST, path,
+              WebAppScheme.headerOf(request, 'content-type'), denseBuffer(bytes));
+            this.sendText(output, result.body, result.status, 'application/json');
+            return;
+          }
           const reply = await this.handleUpload(WebAppScheme.headerOf(request, 'content-type'), bytes);
           this.sendText(output, reply.text, reply.status, 'application/json');
           return;
@@ -716,6 +757,10 @@ export class WebAppScheme {
   private async handleApi(method: string, path: string, search: string,
     bodyText: string): Promise<ReplyBody> {
     const query = new url.URLSearchParams(search.startsWith('?') ? search.substring(1) : search);
+
+    if (WebAppScheme.proxyToHub(path)) {
+      return await this.proxyJson(method, path, search, bodyText);
+    }
 
     if (method === 'GET' && path === '/api/auth/status') {
       const payload: AuthStatusPayload = { initialized: true, authed: true };
@@ -1014,6 +1059,66 @@ export class WebAppScheme {
     }
   }
 
+  /** 绑定中枢后，这些域直接转发给中枢（页面/文件/搜索/收集箱仍走 Repo 的模式分支） */
+  private static proxyToHub(path: string): boolean {
+    if (Repo.session.mode === 'local') return false;
+    return path.startsWith('/api/assistant/') || path.startsWith('/api/agent-console/') ||
+      path.startsWith('/api/tasks/') || path.startsWith('/api/customer-research') ||
+      path.startsWith('/api/sync/') || path === '/api/graph' ||
+      path === '/api/settings' || path === '/api/ideas' ||
+      path === '/api/trash' || path.startsWith('/api/trash/') ||
+      path.startsWith('/api/update/') || path.startsWith('/api/assets/') ||
+      path.startsWith('/api/inbox/') || path.startsWith('/api/files/') ||
+      path === '/api/runtime/agent-status';
+  }
+
+  private async proxyJson(method: string, path: string, search: string,
+    bodyText: string): Promise<ReplyBody> {
+    let httpMethod: http.RequestMethod = http.RequestMethod.GET;
+    if (method === 'POST') httpMethod = http.RequestMethod.POST;
+    else if (method === 'PUT') httpMethod = http.RequestMethod.PUT;
+    else if (method === 'DELETE') httpMethod = http.RequestMethod.DELETE;
+    else if (method === 'PATCH') httpMethod = 'PATCH' as http.RequestMethod;
+    try {
+      const result = await Repo.hub().raw(httpMethod, path + search, bodyText);
+      const reply: ReplyBody = { status: result.status, text: result.body, mime: 'application/json' };
+      return reply;
+    } catch (e) {
+      const payload: ErrorPayload = { error: e instanceof Error ? e.message : '中枢请求失败' };
+      return WebAppScheme.json(502, payload);
+    }
+  }
+
+  private openHubStream(output: webview.WebResourceHandler, path: string): void {
+    const response = new webview.WebSchemeHandlerResponse();
+    response.setStatus(200);
+    response.setStatusText('OK');
+    response.setMimeType('text/event-stream');
+    response.setEncoding('utf-8');
+    response.setHeaderByName('Cache-Control', 'no-cache', true);
+    response.setHeaderByName('Connection', 'keep-alive', true);
+    output.didReceiveResponse(response);
+    void Repo.hub().streamRaw(path, (data: ArrayBuffer): void => {
+      try {
+        output.didReceiveResponseBody(data);
+      } catch (e) {
+        // 页面已卸载
+      }
+    }, (): void => {
+      try {
+        output.didFinish();
+      } catch (e) {
+        // 页面已卸载
+      }
+    }).catch((): void => {
+      try {
+        output.didFinish();
+      } catch (e) {
+        // 忽略
+      }
+    });
+  }
+
   private static binary(status: number, bytes: ArrayBuffer, mime: string): ReplyBody {
     const reply: ReplyBody = { status: status, text: '', bytes: bytes, mime: mime };
     return reply;
@@ -1189,15 +1294,15 @@ export class WebAppScheme {
     const features: CapabilityFeatures = {
       agent: hasHub,
       agentAdmin: false,
-      agentConsole: false,
-      videoConfig: false,
+      agentConsole: hasHub,
+      videoConfig: hasHub,
       agentAccess: false,
-      jobs: false,
+      jobs: hasHub,
       onlyOffice: false,
       serverUpdate: false,
       apkUpdate: false,
       ddns: false,
-      backup: false,
+      backup: hasHub,
       fileExtraction: false
     };
     const payload: CapabilitiesPayload = {
@@ -1243,7 +1348,9 @@ export class WebAppScheme {
   }
 
   private async inboxPayload(): Promise<InboxPayload> {
-    const items = await Repo.local.inboxItems();
+    // 中枢 / 成员模式走中枢列表（Repo.inboxList 已按运行形态分支）
+    const data = await Repo.inboxList();
+    const items = data.items;
     for (const item of items) {
       if (item.status === undefined || item.status === '') item.status = 'pending';
       if (item.capability === undefined) item.capability = WebAppScheme.capabilityOf(item.ext);
@@ -1252,33 +1359,15 @@ export class WebAppScheme {
         item.mtime = Number.isNaN(parsed) ? Date.now() : parsed;
       }
     }
-    const counts: InboxCounts = {
-      all: items.length,
-      pending: 0,
-      converted: 0,
-      adopted: 0,
-      converting: 0,
-      failed: 0
-    };
-    for (const item of items) {
-      const status = item.status === undefined ? 'pending' : item.status;
-      if (status === 'converted') counts.converted += 1;
-      else if (status === 'adopted') counts.adopted += 1;
-      else if (status === 'converting') counts.converting += 1;
-      else if (status === 'failed') counts.failed += 1;
-      else counts.pending += 1;
-    }
     const payload: InboxPayload = {
       dir: '收集箱',
       derivedDir: '收集箱/转换结果',
-      counts: counts,
+      counts: data.counts,
       items: items
     };
     return payload;
   }
 
-  /** 本机模式没有转换管线（转换/提炼都走中枢 Agent），统一标 unsupported：
-   *  界面会显示「暂不支持转换，可下载原文件」，与实际能力一致。 */
   private static capabilityOf(ext: string): string {
     return 'unsupported';
   }
