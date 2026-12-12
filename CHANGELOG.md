@@ -25,6 +25,7 @@
 - [平台影响: C] 鸿蒙端接入 ArkWeb 内容层（实验）：新增 `engram://app/` 自定义 scheme 与 `WebSchemeHandler`，把同一份 web 构建的静态资源与 `/api/*` 直接接到 ArkTS 数据层（Repo / LocalStore / HubClient），阅读页（表格 / 双链 / 目录 / 字号）与 Vditor 编辑页已在 Mate X8 模拟器实测通过、页面保存链路可用；web 增加 `VITE_ROUTER_HASH=1` 构建开关（自定义 scheme 下 history 路由会抛 DOMException），新增 `scripts/prepare-web-assets.sh` 生成并复制 rawfile 产物（不入库），调试包才打开 ArkWeb CDP。入口暂为 设置 → 关于 →「实验：ArkWeb 阅读页」。
 - [平台影响: B,C] ArkWeb 内容层补齐第二批页面：鸿蒙侧新增运行时类型 `harmony-local`（设置页按手机形态展示、隐藏服务端/桌面专属入口、版本页改为应用市场更新说明），并接通设置、收集箱（列表/删除/计数）、搜索（含类型徽标与摘要）、任务看板（本机空态）、知识图谱（从正文 `[[双链]]` 现算，忽略代码块里的示例）的 `/api` 数据；收集箱条目补 `mtime`，不再显示 Invalid Date。
 - [平台影响: C] 鸿蒙端阅读与编辑默认切到 ArkWeb 内容层（与安卓同一份网页），设置 → 关于新增「网页内容层」开关，关闭后回到原生阅读/编辑；原生壳层在网页内容下自动让位，不再出现双顶栏/双底栏。
+- [平台影响: C] 鸿蒙端系统返回键改为先退网页内容里的页面历史、再退原生导航栈；同时把返回处理挂到页面级 `onBackPress`，避免在网页阅读页按返回被系统直接退到后台。
 - [平台影响: none] 修复鸿蒙工程 `build-profile.json5` 缺少产品 `signingConfig: "default"` 导致 DevEco Studio 26.0.1 自动生成的 `.sign/sign-config.json5` 不参与签名的缺陷；将 `.sign/` 加入 `main/harmony/.gitignore` 防止个人调试签名入库，并在 `build-harmony-release.sh` 传入 `-p enableSignTask=false` 避免发布打包混入本地调试签名。
 - [平台影响: none] 新增鸿蒙端无线调试覆盖安装脚本 `main/harmony/scripts/install-harmony-wireless.sh`，支持 `hdc tconn` 无线连接、读取设备 UDID、使用 DevEco 自动签名或仓库外 Debug 签名，并强制以 `hdc install -r` 覆盖安装以保留全部已同步文件、数据库与增量游标；同步补充 `main/docs/HARMONY.md` 与 `main/docs/HARMONY-DEV-RULES.md` 无线调试与保留数据说明。
 

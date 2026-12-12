@@ -2,6 +2,7 @@ import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { WebAppScheme } from '../data/WebAppScheme';
+import { WebContentBack } from '../data/WebContentBack';
 import { T } from '../theme/Tokens';
 
 /**
@@ -22,6 +23,10 @@ export struct WebAppView {
     WebAppScheme.customize();
   }
 
+  aboutToDisappear(): void {
+    WebContentBack.detach(this.controller);
+  }
+
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Web({ src: this.url(), controller: this.controller })
@@ -32,6 +37,7 @@ export struct WebAppView {
             const context = getContext(this) as common.UIAbilityContext;
             this.scheme = new WebAppScheme(context);
             this.scheme.attach(this.controller);
+            WebContentBack.attach(this.controller);
           }
         })
         .javaScriptAccess(true)
