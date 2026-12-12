@@ -235,7 +235,7 @@ import {
 } from '../lib/taskBoard';
 import { formatSessionTime } from '../lib/chatTime';
 import { boardAutoChoices, boardAutoLabel } from '../lib/boardAuto';
-import { runtimeCapabilitiesSnapshot } from '../lib/capabilities';
+import { isLocalShellRuntime, runtimeCapabilitiesSnapshot } from '../lib/capabilities';
 import { notify } from '../lib/notify';
 import { openPageStream } from '../lib/events';
 
@@ -578,7 +578,7 @@ onMounted(async () => {
   void loadAutoOptions();
   // Android 本地端没有 /api/events（本机服务不提供该路由）：开 EventSource 只会 404 重连，
   // 还会弹「实时同步连接断开，正在自动重连」——看板换版靠进入页面与手动刷新（同 Home.vue 的门禁）
-  if (runtimeCapabilitiesSnapshot().runtime !== 'android-local') {
+  if (!isLocalShellRuntime(runtimeCapabilitiesSnapshot().runtime)) {
     // 别端刷新了看板（多端同步把最新的那份推过来）：重拉一次，界面直接换成最新那版
     closeBoardStream = openPageStream((ev) => {
       if (ev.type === 'board-changed' || ev.type === 'page-changed' || ev.type === 'page-deleted' || ev.type === 'page-moved') void tasks.load();

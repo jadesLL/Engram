@@ -411,6 +411,7 @@ export class WebAppScheme {
   private rm: resourceManager.ResourceManager;
   /** 供 javaScriptProxy 之外的原生桥调用方拿控制器（后续接分享 / 通知） */
   private controller: webview.WebviewController | null = null;
+  private streams: number[] = [];
 
   constructor(context: common.UIAbilityContext) {
     this.rm = context.resourceManager;
@@ -456,6 +457,10 @@ export class WebAppScheme {
     console.info('[webapp] ' + method + ' ' + path);
     try {
       if (path.startsWith('/api/')) {
+        if (method === 'GET' && path === '/api/events') {
+          this.openEventStream(output);
+          return;
+        }
         if (method === 'POST' && path === '/api/inbox/upload') {
           const bytes = await WebAppScheme.readBodyBytes(request);
           const reply = await this.handleUpload(WebAppScheme.headerOf(request, 'content-type'), bytes);
@@ -567,6 +572,31 @@ export class WebAppScheme {
       cursor = next;
     }
     return out;
+  }
+
+  /**
+   * /api/events（SSE）：本机模式没有多端事件，但网页在 capabilities 加载完成前就会订阅。
+   * 返回一个持续打开的 text/event-stream + 心跳，避免 404 重连与「实时同步连接断开」提示；
+   * 将来要做本机事件推送时，往同一条流里写 event 即可。
+   */
+  private openEventStream(output: webview.WebResourceHandler): void {
+    const response = new webview.WebSchemeHandlerResponse();
+    response.setStatus(200);
+    response.setStatusText('OK');
+    response.setMimeType('text/event-stream');
+    response.setEncoding('utf-8');
+    response.setHeaderByName('Cache-Control', 'no-cache', true);
+    response.setHeaderByName('Connection', 'keep-alive', true);
+    output.didReceiveResponse(response);
+    output.didReceiveResponseBody(textBuffer(': connected\n\n'));
+    const timer = setInterval((): void => {
+      try {
+        output.didReceiveResponseBody(textBuffer(': ping\n\n'));
+      } catch (e) {
+        clearInterval(timer);
+      }
+    }, 15000);
+    this.streams.push(timer);
   }
 
   private sendStatic(output: webview.WebResourceHandler, path: string): void {
