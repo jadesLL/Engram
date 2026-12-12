@@ -1,10 +1,10 @@
 import { http } from '@kit.NetworkKit';
-import { HubClient, FileMetaLite, FilePreviewPayload } from './HubClient';
+import { HubClient, FileMetaLite, FilePreviewPayload, PageSaveResult } from './HubClient';
 import { LocalStore } from './LocalStore';
 import { Session } from './Session';
 import {
-  FileMeta, InboxAdoptResult, InboxAgentTaskResult, InboxConvertResult, InboxCounts, InboxDerived,
-  InboxItem, InboxListPayload, LocalStats, PageDetail, PageMeta, SearchHit, TreeNode
+  AssetParent, FileMeta, InboxAdoptResult, InboxAgentTaskResult, InboxConvertResult, InboxCounts, InboxDerived,
+  InboxItem, InboxListPayload, LocalStats, PageAssetsPayload, PageDetail, PageMeta, SearchHit, TreeNode
 } from './Models';
 
 interface TreePayload {
@@ -107,6 +107,15 @@ export class Repo {
         name: file.name, path: file.path, kind: 'file', count: 0, id: file.id, ext: file.ext, children: []
       });
     }
+    // 目录计数按整棵子树汇总：之前只数了直接子项，Wiki/原始资料根节点一直显示 0。
+    const recount = (node: TreeNode): number => {
+      if (node.kind !== 'dir') return 1;
+      let total = 0;
+      for (const child of node.children) total += recount(child);
+      node.count = total;
+      return total;
+    };
+    for (const root of roots) recount(root);
     return roots;
   }
 
@@ -115,6 +124,21 @@ export class Repo {
     const detail = await Repo.local.pageById(id);
     if (detail === null) throw new Error('页面不存在');
     return detail;
+  }
+
+  static async pageAssets(id: string): Promise<PageAssetsPayload> {
+    if (Repo.isHub()) return await Repo.hub().pageAssets(id);
+    const detail = await Repo.local.pageById(id);
+    const parent: AssetParent = {
+      id: id,
+      title: detail === null ? '' : detail.meta.title
+    };
+    const payload: PageAssetsPayload = {
+      parent: parent,
+      assets: Repo.local.listAssets(id),
+      remoteImages: []
+    };
+    return payload;
   }
 
   static async pageByPath(path: string): Promise<PageDetail | null> {
@@ -141,7 +165,7 @@ export class Repo {
   }
 
   static async savePage(id: string, title: string, content: string, tags: string[] | null = null,
-    type: string = '', baseContent: string = ''): Promise<PageMeta> {
+    type: string = '', baseContent: string = ''): Promise<PageSaveResult> {
     if (Repo.isHub()) return await Repo.hub().savePage(id, title, content, tags, type, baseContent);
     const before = await Repo.local.pageById(id);
     const meta = await Repo.local.savePage(id, title, content, tags, type, baseContent);
@@ -151,7 +175,7 @@ export class Repo {
       }
       await Repo.local.enqueue('page', meta.path);
     }
-    return meta;
+    return { meta: meta };
   }
 
   static async deletePage(id: string): Promise<void> {

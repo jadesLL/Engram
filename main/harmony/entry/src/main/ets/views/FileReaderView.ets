@@ -1,6 +1,8 @@
+import { common, Want, wantConstant } from '@kit.AbilityKit';
+import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { AppIcon } from '../components/AppIcon';
-import { LoadingRow } from '../components/Ui';
+import { AppButton, LoadingRow, UI } from '../components/Ui';
 import { MarkdownView } from '../components/MarkdownView';
 import { Repo } from '../data/Repo';
 import { FilePreviewPayload } from '../data/HubClient';
@@ -107,9 +109,21 @@ export struct FileReaderView {
               this.placeholder('图片预览', '正在从中枢读取图片…')
             }
           } else if (this.preview.kind === 'pdf') {
-            this.placeholder('PDF 预览', '当前设备没有系统 PDF 预览服务；可先在中枢或桌面端查看，后续按真机能力接入。')
+            this.placeholder('PDF 预览', '当前设备没有内嵌 PDF 预览服务；可交给系统 PDF 阅读器打开。')
+            AppButton({
+              label: '用系统应用打开',
+              icon: 'external',
+              kind: 'secondary',
+              onTap: (): void => { void this.openExternally(); }
+            })
           } else if (this.preview.kind === 'office') {
-            this.placeholder('Office 预览', 'Office 文档可在中枢或桌面端查看，鸿蒙端暂不内嵌 Office 渲染器。')
+            this.placeholder('Office 预览', '鸿蒙端不内嵌 Office 渲染器；可下载后交给系统里已安装的 Office/WPS 打开。')
+            AppButton({
+              label: '用系统应用打开',
+              icon: 'external',
+              kind: 'secondary',
+              onTap: (): void => { void this.openExternally(); }
+            })
           } else {
             this.placeholder('暂不支持预览', '该类型文件可以在中枢下载后，用系统应用打开。')
           }
@@ -135,6 +149,53 @@ export struct FileReaderView {
     }
     .width('100%')
     .padding({ top: 36, bottom: 36, left: 20, right: 20 })
+  }
+
+  /**
+   * PDF / Office 交给系统里已安装的阅读器：先把中枢原件落到缓存目录，再用 fileUri 授权打开。
+   * 没有可处理该类型的应用时 startAbility 会失败，这里只提示，不假装预览成功。
+   */
+  private async openExternally(): Promise<void> {
+    if (this.preview === null) return;
+    const context = getContext(this) as common.UIAbilityContext;
+    try {
+      let localPath = '';
+      if (Session.instance.isLocal()) {
+        localPath = Repo.local.filePath(this.path);
+      } else {
+        const data = await Repo.session.hub.binary(
+          '/api/files/raw?path=' + encodeURIComponent(this.path));
+        const name = this.nameOf(this.path).replace(/[\\/:*?"<>|]/g, '-');
+        localPath = context.cacheDir + '/' + name;
+        const file = fs.openSync(localPath, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+        try {
+          fs.writeSync(file.fd, data);
+        } finally {
+          fs.closeSync(file);
+        }
+      }
+      const ext = this.path.substring(this.path.lastIndexOf('.') + 1).toLowerCase();
+      const want: Want = {
+        action: 'ohos.want.action.viewData',
+        uri: fileUri.getUriFromPath(localPath),
+        type: this.mimeOf(ext),
+        flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION
+      };
+      await context.startAbility(want);
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '系统里没有能打开该文件的应用');
+    }
+  }
+
+  private mimeOf(ext: string): string {
+    if (ext === 'pdf') return 'application/pdf';
+    if (ext === 'doc') return 'application/msword';
+    if (ext === 'docx') return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    if (ext === 'xls') return 'application/vnd.ms-excel';
+    if (ext === 'xlsx') return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    if (ext === 'ppt') return 'application/vnd.ms-powerpoint';
+    if (ext === 'pptx') return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    return 'application/octet-stream';
   }
 
   private nameOf(path: string): string {

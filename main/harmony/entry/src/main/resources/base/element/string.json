@@ -15,6 +15,14 @@
     {
       "name": "microphone_reason",
       "value": "用于把语音转写成编辑器正文"
+    },
+    {
+      "name": "camera_reason",
+      "value": "用于扫描中枢配对二维码，不解锁其他拍摄能力"
+    },
+    {
+      "name": "biometric_reason",
+      "value": "用于应用锁验证，保护本机知识库"
     }
   ]
 }

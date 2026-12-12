@@ -1,8 +1,9 @@
 import { AppIcon } from '../components/AppIcon';
-import { LoadingRow } from '../components/Ui';
+import { AppButton, LoadingRow } from '../components/Ui';
 import { FS, S, T } from '../theme/Tokens';
 import { ConnectView } from '../views/ConnectView';
 import { ShellView } from '../views/ShellView';
+import { AppLock } from '../data/AppLock';
 
 @Component
 export struct AppRoot {
@@ -11,6 +12,30 @@ export struct AppRoot {
   @StorageProp('configured') configured: boolean = false;
   @StorageProp('dark') dark: boolean = false;
   @StorageProp('toast') toast: string = '';
+  @StorageProp('appLocked') @Watch('onLocked') appLocked: boolean = false;
+  @State lockBusy: boolean = false;
+  @State lockError: string = '';
+
+  aboutToAppear(): void {
+    if (this.appLocked) this.requestUnlock();
+  }
+
+  onLocked(): void {
+    if (this.appLocked) this.requestUnlock();
+  }
+
+  private requestUnlock(): void {
+    if (this.lockBusy) return;
+    this.lockBusy = true;
+    this.lockError = '';
+    AppLock.unlock().then((ok: boolean): void => {
+      this.lockBusy = false;
+      if (!ok) this.lockError = '未通过系统验证，Engram 仍处于锁定状态。';
+    }).catch((): void => {
+      this.lockBusy = false;
+      this.lockError = '系统验证不可用，请稍后重试。';
+    });
+  }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
@@ -19,6 +44,8 @@ export struct AppRoot {
           this.splash()
         } else if (this.bootError !== '') {
           this.errorView()
+        } else if (this.appLocked) {
+          this.lockView()
         } else if (!this.configured) {
           ConnectView()
         } else {
@@ -29,7 +56,7 @@ export struct AppRoot {
       .height('100%')
       .backgroundColor(T.canvas(this.dark))
 
-      if (this.toast !== '') {
+      if (this.toast !== '' && !this.appLocked) {
         Text(this.toast)
           .fontSize(FS.small)
           .fontColor(this.dark ? '#141413' : '#FFFDF8')
@@ -42,6 +69,39 @@ export struct AppRoot {
     }
     .width('100%')
     .height('100%')
+  }
+
+  @Builder
+  lockView(): void {
+    Column({ space: 14 }) {
+      AppIcon({ name: 'lock', iconSize: 42, color: T.ink(this.dark), weight: 1.5 })
+      Text('Engram 已锁定')
+        .fontSize(22)
+        .fontWeight(650)
+        .fontColor(T.ink(this.dark))
+      Text('用系统的 PIN、指纹或人脸解锁。应用不会读取生物特征，只接收系统验证结果。')
+        .fontSize(FS.small)
+        .fontColor(T.ink3(this.dark))
+        .textAlign(TextAlign.Center)
+        .lineHeight(20)
+        .padding({ left: S.xl, right: S.xl })
+      if (this.lockError !== '') {
+        Text(this.lockError)
+          .fontSize(FS.caption)
+          .fontColor(T.danger(this.dark))
+          .textAlign(TextAlign.Center)
+          .padding({ left: S.xl, right: S.xl })
+      }
+      AppButton({
+        label: this.lockBusy ? '等待系统验证…' : '解锁',
+        kind: 'primary',
+        disabled: this.lockBusy,
+        onTap: (): void => { this.requestUnlock(); }
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
   }
 
   @Builder

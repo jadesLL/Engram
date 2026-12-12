@@ -1,6 +1,6 @@
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
-import { AgentModelRoute, AgentRunInfo, AgentStatus, AuthStatus, Capabilities, ConsoleModels, ConsoleStatus, ChatModelsPayload, ChatQuestion, ChatSession, ExistingReport, GraphPayload, ActiveRunsPayload, InboxAdoptResult, InboxAgentTaskResult, InboxConvertResult, InboxDerived, InboxListPayload, PageDetail, PageMeta, ResearchRules, ResearchTask, SearchHit, SessionGroup, SessionPolicy, SessionArrangeResult, SessionsOverview, SpeechAsrPayload, SpeechStatus, TaskBoardState, VideoSettings, UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload } from './Models';
+import { AgentModelRoute, AgentRunInfo, AgentStatus, AuthStatus, Capabilities, ConsoleModels, ConsolePluginsPayload, ConsolePresetsPayload, ConsoleStatus, ChatModelsPayload, ChatQuestion, ChatSession, ExistingReport, GraphPayload, ActiveRunsPayload, InboxAdoptResult, InboxAgentTaskResult, InboxConvertResult, InboxDerived, InboxListPayload, PageAssetsPayload, PageDetail, PageMeta, ResearchRules, ResearchTask, SearchHit, SessionGroup, SessionPolicy, SessionArrangeResult, SessionsOverview, SpeechAsrPayload, SpeechStatus, SyncInvitePayload, SyncPeersPayload, TaskBoardState, VideoSettings, UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload } from './Models';
 
 const PATCH_METHOD: http.RequestMethod = 'PATCH' as http.RequestMethod;
 
@@ -244,6 +244,83 @@ export class HubClient {
     return JSON.parse(text) as ConsoleModels;
   }
 
+  async saveConsoleDefault(provider: string, model: string, reasoningEffort: string,
+    revision: number): Promise<ConsoleModels> {
+    const body: ConsoleDefaultBody = {
+      provider: provider, model: model, expectedRevision: revision
+    };
+    if (reasoningEffort !== '') body.reasoningEffort = reasoningEffort;
+    const text = await this.json(http.RequestMethod.PUT, '/api/agent-console/models/default', body);
+    return JSON.parse(text) as ConsoleModels;
+  }
+
+  async saveConsoleOfficial(apiKey: string, baseURL: string, clearApiKey: boolean,
+    revision: number): Promise<ConsoleModels> {
+    const body: ConsoleOfficialBody = {
+      apiKey: apiKey, baseURL: baseURL, clearApiKey: clearApiKey, expectedRevision: revision
+    };
+    const text = await this.json(http.RequestMethod.PUT, '/api/agent-console/models/official', body);
+    return JSON.parse(text) as ConsoleModels;
+  }
+
+  async saveConsoleProvider(id: string, displayName: string, baseURL: string, apiKey: string,
+    modelIds: string[], revision: number): Promise<ConsoleModels> {
+    const models: ConsoleProviderModelBody[] = [];
+    for (const modelId of modelIds) {
+      models.push({ id: modelId, name: modelId });
+    }
+    const body: ConsoleProviderBody = {
+      displayName: displayName,
+      baseURL: baseURL,
+      apiKey: apiKey,
+      models: models,
+      expectedRevision: revision
+    };
+    const text = await this.json(http.RequestMethod.PUT,
+      '/api/agent-console/models/providers/' + encodeURIComponent(id), body);
+    return JSON.parse(text) as ConsoleModels;
+  }
+
+  async deleteConsoleProvider(id: string): Promise<ConsoleModels> {
+    const text = await this.json(http.RequestMethod.DELETE,
+      '/api/agent-console/models/providers/' + encodeURIComponent(id));
+    return JSON.parse(text) as ConsoleModels;
+  }
+
+  async consolePlugins(): Promise<ConsolePluginsPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/agent-console/plugins');
+    return JSON.parse(text) as ConsolePluginsPayload;
+  }
+
+  async toggleConsolePlugin(kind: string, id: string, enabled: boolean): Promise<ConsolePluginsPayload> {
+    const body: ConsolePluginToggleBody = { kind: kind, id: id, enabled: enabled };
+    const text = await this.json(PATCH_METHOD, '/api/agent-console/plugins/toggle', body);
+    return JSON.parse(text) as ConsolePluginsPayload;
+  }
+
+  async consolePresets(): Promise<ConsolePresetsPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/agent-console/presets');
+    return JSON.parse(text) as ConsolePresetsPayload;
+  }
+
+  async saveConsolePresetDefault(id: string, revision: number): Promise<ConsolePresetsPayload> {
+    const body: ConsolePresetDefaultBody = { id: id, expectedRevision: revision };
+    const text = await this.json(http.RequestMethod.PUT, '/api/agent-console/presets/default', body);
+    return JSON.parse(text) as ConsolePresetsPayload;
+  }
+
+  async syncPeers(): Promise<SyncPeersPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/sync/peers');
+    return JSON.parse(text) as SyncPeersPayload;
+  }
+
+  async syncInvite(peerId: string): Promise<SyncInvitePayload> {
+    const body: SyncInviteBody = { origin: this.baseUrl };
+    const text = await this.json(http.RequestMethod.POST,
+      '/api/sync/peers/' + encodeURIComponent(peerId) + '/invite', body);
+    return JSON.parse(text) as SyncInvitePayload;
+  }
+
   async speechStatus(): Promise<SpeechStatus> {
     const text = await this.json(http.RequestMethod.GET, '/api/speech/status');
     return JSON.parse(text) as SpeechStatus;
@@ -309,6 +386,12 @@ export class HubClient {
     return JSON.parse(text) as PageDetail;
   }
 
+  async pageAssets(id: string): Promise<PageAssetsPayload> {
+    const text = await this.json(http.RequestMethod.GET,
+      '/api/assets/' + encodeURIComponent(id));
+    return JSON.parse(text) as PageAssetsPayload;
+  }
+
   async related(id: string): Promise<RelatedPayload> {
     const text = await this.json(http.RequestMethod.GET,
       '/api/pages/' + encodeURIComponent(id) + '/related');
@@ -323,14 +406,13 @@ export class HubClient {
   }
 
   async savePage(id: string, title: string, content: string, tags: string[] | null = null,
-    type: string = '', baseContent: string = ''): Promise<PageMeta> {
+    type: string = '', baseContent: string = ''): Promise<PageSaveResult> {
     const body: PageSaveBody = { title: title, content: content };
     if (tags !== null) body.tags = tags;
     if (type !== '') body.type = type;
     if (baseContent !== '') body.baseContent = baseContent;
     const text = await this.json(http.RequestMethod.PUT, '/api/pages/' + encodeURIComponent(id), body);
-    const parsed = JSON.parse(text) as MetaPayload;
-    return parsed.meta;
+    return JSON.parse(text) as PageSaveResult;
   }
 
   async deletePage(id: string): Promise<void> {
@@ -341,6 +423,48 @@ export class HubClient {
     const action = archive ? 'archive' : 'unarchive';
     await this.json(http.RequestMethod.POST,
       '/api/pages/' + encodeURIComponent(id) + '/' + action, null);
+  }
+
+  async syncLog(level: string = '', limit: number = 100): Promise<SyncLogPayload> {
+    let query = '?limit=' + limit.toString();
+    if (level !== '') query += '&level=' + encodeURIComponent(level);
+    const text = await this.json(http.RequestMethod.GET, '/api/sync/log' + query);
+    return JSON.parse(text) as SyncLogPayload;
+  }
+
+  async syncStatus(): Promise<SyncStatusPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/sync/status');
+    return JSON.parse(text) as SyncStatusPayload;
+  }
+
+  async trashList(): Promise<TrashListPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/trash');
+    return JSON.parse(text) as TrashListPayload;
+  }
+
+  async trashRestore(ids: string[]): Promise<void> {
+    const body: TrashIdsBody = { ids: ids };
+    await this.json(http.RequestMethod.POST, '/api/trash/restore', body);
+  }
+
+  async trashDelete(ids: string[]): Promise<void> {
+    const body: TrashIdsBody = { ids: ids };
+    await this.json(http.RequestMethod.DELETE, '/api/trash', body);
+  }
+
+  async trashEmpty(): Promise<void> {
+    await this.json(http.RequestMethod.DELETE, '/api/trash/all');
+  }
+
+  async backupArchive(): Promise<ArrayBuffer> {
+    return await this.binary('/api/settings/backup');
+  }
+
+  async restoreArchive(data: ArrayBuffer, password: string): Promise<RestoreResult> {
+    const fields = new Map<string, string>();
+    fields.set('password', password);
+    const text = await this.rawMultipart('/api/settings/restore', 'engram-backup.zip', data, fields);
+    return JSON.parse(text) as RestoreResult;
   }
 
   async search(query: string): Promise<SearchHit[]> {
@@ -481,9 +605,29 @@ export class HubClient {
   }
 
   async arrangeSession(id: string, groupId: string): Promise<SessionArrangeResult> {
-    const item: ArrangeItem = { id: id };
-    if (groupId !== '') item.groupId = groupId;
-    const body: ArrangeBody = { items: [item] };
+    return await this.arrangeSessions([id], groupId);
+  }
+
+  async arrangeSessions(ids: string[], groupId: string): Promise<SessionArrangeResult> {
+    const items: ArrangeItem[] = [];
+    for (const id of ids) {
+      const item: ArrangeItem = { id: id };
+      if (groupId !== '') item.groupId = groupId;
+      items.push(item);
+    }
+    const body: ArrangeBody = { items: items };
+    const text = await this.json(http.RequestMethod.POST, '/api/assistant/sessions/arrange', body);
+    return JSON.parse(text) as SessionArrangeResult;
+  }
+
+  async reorderSessions(orderedIds: string[], groupId: string): Promise<SessionArrangeResult> {
+    const items: ArrangeItem[] = [];
+    for (let i = 0; i < orderedIds.length; i++) {
+      const item: ArrangeItem = { id: orderedIds[i], sortOrder: i };
+      if (groupId !== '') item.groupId = groupId;
+      items.push(item);
+    }
+    const body: ArrangeBody = { items: items };
     const text = await this.json(http.RequestMethod.POST, '/api/assistant/sessions/arrange', body);
     return JSON.parse(text) as SessionArrangeResult;
   }
@@ -573,6 +717,12 @@ export class HubClient {
   async researchDelete(taskId: string): Promise<void> {
     const body: ResearchDeleteBody = { taskIds: [taskId] };
     await this.json(http.RequestMethod.POST, '/api/customer-research/delete', body);
+  }
+
+  async researchSaveRules(workflow: string, titles: string[]): Promise<ResearchRules> {
+    const body: ResearchRulesBody = { workflow: workflow, titles: titles };
+    const text = await this.json(http.RequestMethod.PUT, '/api/customer-research/rules', body);
+    return JSON.parse(text) as ResearchRules;
   }
 
   async graph(scope: string, id: string, depth: number, limit: number): Promise<GraphPayload> {
@@ -684,6 +834,115 @@ interface PageCreateBody {
   dir: string;
   title: string;
   type: string;
+}
+
+export interface PageSaveResult {
+  meta: PageMeta;
+  content?: string;
+  mergeApplied?: boolean;
+  mergeConflicts?: number;
+  unchanged?: boolean;
+}
+
+export interface SyncLogEntry {
+  id: number;
+  ts: string;
+  level: string;
+  event: string;
+  detail?: string;
+  peer?: string;
+  outcome?: string;
+  contents?: string[];
+}
+
+export interface SyncLogPayload {
+  entries?: SyncLogEntry[];
+  total?: number;
+  hasMore?: boolean;
+}
+
+export interface SyncStatusPayload {
+  role?: string;
+  enabled?: boolean;
+  connected?: boolean;
+  hubUrl?: string;
+  pendingOutbox?: number;
+  lastSyncAt?: string;
+  cursor?: number;
+  linkChannel?: string;
+  linkLatencyMs?: number;
+  peerName?: string;
+  error?: string;
+}
+
+export interface TrashItem {
+  id: string;
+  name: string;
+  path?: string;
+  originalPath?: string;
+  size?: number;
+  deletedAt?: string;
+  kind?: string;
+  pageId?: string;
+}
+
+export interface TrashListPayload {
+  items?: TrashItem[];
+  count?: number;
+  totalSize?: number;
+}
+
+interface TrashIdsBody {
+  ids: string[];
+}
+
+export interface RestoreResult {
+  ok: boolean;
+  needsRestart?: boolean;
+  files?: number;
+  error?: string;
+}
+
+interface ConsoleDefaultBody {
+  provider: string;
+  model: string;
+  reasoningEffort?: string;
+  expectedRevision: number;
+}
+
+interface ConsoleOfficialBody {
+  apiKey: string;
+  baseURL: string;
+  clearApiKey: boolean;
+  expectedRevision: number;
+}
+
+interface ConsoleProviderModelBody {
+  id: string;
+  name: string;
+}
+
+interface ConsoleProviderBody {
+  displayName: string;
+  baseURL: string;
+  apiKey: string;
+  models: ConsoleProviderModelBody[];
+  expectedRevision: number;
+}
+
+interface ConsolePluginToggleBody {
+  kind: string;
+  id: string;
+  enabled: boolean;
+}
+
+interface ConsolePresetDefaultBody {
+  id: string;
+  expectedRevision: number;
+}
+
+interface SyncInviteBody {
+  origin: string;
 }
 
 interface PageSaveBody {
@@ -868,6 +1127,11 @@ interface ResearchDeleteBody {
   taskIds: string[];
 }
 
+interface ResearchRulesBody {
+  workflow: string;
+  titles: string[];
+}
+
 interface InboxConvertBody {
   all: boolean;
   paths: string[];
@@ -936,6 +1200,7 @@ interface VideoConfigBody {
 interface ArrangeItem {
   id: string;
   groupId?: string;
+  sortOrder?: number;
 }
 
 interface ArrangeBody {

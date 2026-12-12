@@ -45,6 +45,13 @@ export struct CustomerResearchView {
   @State showExisting: boolean = false;
   @State confirmDelete: boolean = false;
   @State acting: boolean = false;
+  @State showRules: boolean = false;
+  @State rulesSaving: boolean = false;
+  @State rulesError: string = '';
+  @State rulesWorkflow: string = '';
+  @State rulesTitles: string[] = [];
+  @State showEvidence: boolean = false;
+  @State evidenceTask: ResearchTask | null = null;
   private timer: number = -1;
 
   aboutToAppear(): void {
@@ -155,6 +162,12 @@ export struct CustomerResearchView {
       if (this.showExisting) {
         this.existingSheet()
       }
+      if (this.showRules) {
+        this.rulesSheet()
+      }
+      if (this.showEvidence) {
+        this.evidenceSheet()
+      }
     }
     .width('100%')
     .height('100%')
@@ -181,6 +194,11 @@ export struct CustomerResearchView {
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
+            Text('模板')
+              .fontSize(FS.caption)
+              .fontColor(T.ink3(this.dark))
+              .padding({ left: 4, right: 6, top: 4, bottom: 4 })
+              .onClick((): void => { this.openRules(); })
             AppButton({
               label: '新调研',
               icon: 'plus',
@@ -480,6 +498,16 @@ export struct CustomerResearchView {
           .fontSize(FS.caption)
           .fontColor(T.ink3(this.dark))
       }
+      if (task.verdict !== undefined && task.verdict !== null) {
+        Text('查看核验证据与尝试记录')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(this.verdictColor(task))
+          .onClick((): void => {
+            this.evidenceTask = task;
+            this.showEvidence = true;
+          })
+      }
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
@@ -632,6 +660,203 @@ export struct CustomerResearchView {
         Column().height(8)
       }
       .width('100%')
+    }
+  }
+
+  @Builder
+  evidenceSheet(): void {
+    SheetOverlay({
+      title: '核验证据',
+      onClose: (): void => { this.showEvidence = false; }
+    }) {
+      if (this.evidenceTask === null || this.evidenceTask.verdict === undefined || this.evidenceTask.verdict === null) {
+        Text('这条调研没有核验记录。').fontSize(FS.small).fontColor(T.ink3(this.dark)).width('100%')
+      } else {
+        Column({ space: 10 }) {
+          Text(this.evidenceTask.customer)
+            .fontSize(FS.bodyLg).fontWeight(650).fontColor(T.ink(this.dark)).width('100%')
+          this.dataRow('核验状态', this.verdictTitle(this.evidenceTask))
+          this.dataRow('检索模式', this.evidenceTask.verdict.mode === 'web' ? '公开资料 + 知识库' :
+            (this.evidenceTask.verdict.mode === 'knowledge' ? '仅知识库' : this.evidenceTask.verdict.mode))
+          if (this.evidenceTask.verdict.method !== '') {
+            this.dataRow('核验方式', this.evidenceTask.verdict.method)
+          }
+          if (this.evidenceTask.verdict.fullName !== undefined && this.evidenceTask.verdict.fullName !== '') {
+            this.dataRow('核定主体', this.evidenceTask.verdict.fullName)
+          }
+          this.dataRow('来源数量', '公开 ' + this.evidenceTask.verdict.webSources.toString() +
+            ' · 知识库 ' + this.evidenceTask.verdict.kbSources.toString())
+          if (this.evidenceTask.verdict.reason !== '') {
+            Column({ space: 4 }) {
+              Text('结论理由').fontSize(FS.caption).fontWeight(650).fontColor(T.ink3(this.dark))
+              Text(this.evidenceTask.verdict.reason)
+                .fontSize(FS.small).fontColor(T.ink2(this.dark)).lineHeight(19).width('100%')
+            }
+            .alignItems(HorizontalAlign.Start).width('100%')
+          }
+          if (this.evidenceTask.verdict.attempts.length > 0) {
+            Column({ space: 5 }) {
+              Text('核验尝试').fontSize(FS.caption).fontWeight(650).fontColor(T.ink3(this.dark))
+              ForEach(this.evidenceTask.verdict.attempts, (attempt: string, index: number) => {
+                Row({ space: 7 }) {
+                  Text((index + 1).toString() + '.').fontSize(FS.caption).fontColor(T.ink3(this.dark))
+                  Text(attempt).fontSize(FS.caption).fontColor(T.ink2(this.dark)).layoutWeight(1)
+                }
+                .width('100%').alignItems(VerticalAlign.Top)
+              }, (attempt: string, index: number): string => index.toString() + ':' + attempt)
+            }
+            .alignItems(HorizontalAlign.Start).width('100%')
+          }
+          if (this.evidenceTask.path !== '') {
+            Text('报告：' + this.evidenceTask.path)
+              .fontSize(FS.caption).fontColor(T.ink3(this.dark)).width('100%')
+          }
+          Column().height(6)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('100%')
+      }
+    }
+  }
+
+  @Builder
+  dataRow(label: string, value: string): void {
+    Row({ space: 10 }) {
+      Text(label).fontSize(FS.caption).fontColor(T.ink3(this.dark)).width(72)
+      Text(value).fontSize(FS.small).fontColor(T.ink(this.dark)).layoutWeight(1)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+  }
+
+  @Builder
+  rulesSheet(): void {
+    SheetOverlay({
+      title: '调研流程与模板',
+      onClose: (): void => {
+        if (!this.rulesSaving) this.showRules = false;
+      }
+    }) {
+      Column({ space: 10 }) {
+        Text('流程会作为 Agent 的工作说明；章节标题会决定报告目录。保存后新发起的调研按新模板生成。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(18)
+          .width('100%')
+        Text('调研流程')
+          .fontSize(FS.caption)
+          .fontWeight(650)
+          .fontColor(T.ink3(this.dark))
+          .width('100%')
+        TextArea({ placeholder: '描述调研步骤与输出要求…', text: this.rulesWorkflow })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(170)
+          .width('100%')
+          .padding(9)
+          .enabled(!this.rulesSaving)
+          .onChange((value: string): void => { this.rulesWorkflow = value; })
+        Text('报告章节')
+          .fontSize(FS.caption)
+          .fontWeight(650)
+          .fontColor(T.ink3(this.dark))
+          .width('100%')
+        ForEach(this.rulesTitles, (title: string, index: number) => {
+          Row({ space: 8 }) {
+            Text((index + 1).toString())
+              .fontSize(10)
+              .fontColor(T.ink3(this.dark))
+              .fontFamily('monospace')
+              .width(18)
+            TextInput({ text: title, placeholder: '章节标题' })
+              .fontSize(FS.small)
+              .fontColor(T.ink(this.dark))
+              .placeholderColor(T.ink3(this.dark))
+              .backgroundColor(T.composer(this.dark))
+              .borderRadius(R.control)
+              .border({ width: 1, color: T.rule(this.dark) })
+              .height(36)
+              .layoutWeight(1)
+              .padding({ left: 8, right: 8 })
+              .enabled(!this.rulesSaving)
+              .onChange((value: string): void => { this.updateRuleTitle(index, value); })
+          }
+          .width('100%')
+        }, (title: string, index: number): string => index.toString() + ':' + title)
+        if (this.rulesError !== '') {
+          Text(this.rulesError)
+            .fontSize(FS.caption)
+            .fontColor(T.danger(this.dark))
+            .width('100%')
+        }
+        Row({ space: 8 }) {
+          AppButton({
+            label: '放弃修改',
+            kind: 'secondary',
+            disabled: this.rulesSaving,
+            onTap: (): void => { this.showRules = false; }
+          })
+          AppButton({
+            label: this.rulesSaving ? '保存中…' : '保存模板',
+            kind: 'primary',
+            disabled: this.rulesSaving || this.rulesWorkflow.trim() === '',
+            onTap: (): void => { void this.saveRules(); }
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private openRules(): void {
+    if (this.rules !== null) {
+      this.rulesWorkflow = this.rules.workflow;
+      this.rulesTitles = this.rules.sections.map((item): string => item.title);
+    } else {
+      this.rulesWorkflow = '';
+      this.rulesTitles = [];
+    }
+    this.rulesError = '';
+    this.showRules = true;
+  }
+
+  private updateRuleTitle(index: number, value: string): void {
+    const next: string[] = [];
+    for (let i = 0; i < this.rulesTitles.length; i++) {
+      next.push(i === index ? value : this.rulesTitles[i]);
+    }
+    this.rulesTitles = next;
+  }
+
+  private async saveRules(): Promise<void> {
+    if (this.rulesSaving) return;
+    const titles: string[] = [];
+    for (const title of this.rulesTitles) {
+      const clean = title.trim();
+      if (clean === '') {
+        this.rulesError = '章节标题不能为空';
+        return;
+      }
+      titles.push(clean);
+    }
+    this.rulesSaving = true;
+    this.rulesError = '';
+    try {
+      const saved = await Repo.session.hub.researchSaveRules(this.rulesWorkflow.trim(), titles);
+      this.rules = saved;
+      this.showRules = false;
+      UI.toast('调研模板已保存');
+    } catch (e) {
+      this.rulesError = e instanceof Error ? e.message : '保存失败';
+    } finally {
+      this.rulesSaving = false;
     }
   }
 

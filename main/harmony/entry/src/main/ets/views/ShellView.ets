@@ -1,8 +1,10 @@
 import { AppIcon } from '../components/AppIcon';
 import { LibrarySidebar } from '../components/LibrarySidebar';
 import { NewPageOverlay } from '../components/NewPageOverlay';
+import { SheetOverlay } from '../components/SheetOverlay';
 import { Nav } from '../app/Nav';
 import { PageMeta } from '../data/Models';
+import { Repo } from '../data/Repo';
 import { Session } from '../data/Session';
 import { SyncService } from '../data/SyncService';
 import { BP, FS, R, S, T } from '../theme/Tokens';
@@ -33,6 +35,13 @@ const TABS: TabItem[] = [
   { route: 'settings', label: '设置', icon: 'settings' }
 ];
 
+interface CommandItem {
+  label: string;
+  detail: string;
+  icon: string;
+  action: () => void;
+}
+
 @Component
 export struct ShellView {
   @StorageLink('navStack') navStackJson: string = '[{"route":"home","param":""}]';
@@ -43,9 +52,63 @@ export struct ShellView {
   @StorageProp('cutoutRight') cutoutRight: number = 0;
   @StorageProp('syncDetail') syncDetail: string = '';
   @StorageLink('editorAgentDock') @Watch('onAgentDock') agentDock: boolean = false;
+  @StorageProp('pendingRoute') @Watch('onPendingRoute') pendingRoute: string = '';
+  @StorageProp('pendingShare') @Watch('onPendingShare') pendingShare: string = '';
+  @StorageProp('pendingJoin') @Watch('onPendingJoin') pendingJoin: string = '';
   @State viewWidth: number = 0;
   @State showNewPage: boolean = false;
   @State treeVersion: number = 0;
+  @State showCommand: boolean = false;
+  @State commandQuery: string = '';
+  @State commandPages: PageMeta[] = [];
+
+  aboutToAppear(): void {
+    this.consumeRoute(this.pendingRoute);
+    this.consumeShare(this.pendingShare);
+    this.consumeJoin(this.pendingJoin);
+  }
+
+  onPendingRoute(): void {
+    this.consumeRoute(this.pendingRoute);
+  }
+
+  onPendingShare(): void {
+    this.consumeShare(this.pendingShare);
+  }
+
+  onPendingJoin(): void {
+    this.consumeJoin(this.pendingJoin);
+  }
+
+  /** 已配置的设备收到成员邀请：确认后回到连接页，由 ConnectView 预填并绑定。 */
+  private consumeJoin(raw: string): void {
+    if (raw === '') return;
+    AlertDialog.show({
+      title: '收到成员邀请',
+      message: '要切换到这条邀请的成员绑定吗？当前连接会被替换，本机内容与收集箱不会删除。',
+      primaryButton: {
+        value: '稍后',
+        action: (): void => { AppStorage.setOrCreate('pendingJoin', ''); }
+      },
+      secondaryButton: {
+        value: '去绑定',
+        action: (): void => { void Session.instance.requestConnect(); }
+      }
+    });
+  }
+
+  /** 通知点击 / 深链指定的落地页。 */
+  private consumeRoute(route: string): void {
+    if (route === '') return;
+    AppStorage.setOrCreate('pendingRoute', '');
+    Nav.tab(route);
+  }
+
+  /** 系统分享进来的链接/文本：切到收集箱，由 InboxView 打开收链接面板或直接落成文本稿。 */
+  private consumeShare(payload: string): void {
+    if (payload === '') return;
+    Nav.tab('inbox');
+  }
 
   private compact(): boolean {
     return this.viewWidth < BP.medium;
@@ -148,9 +211,152 @@ export struct ShellView {
           }
         })
       }
+      if (this.showCommand) {
+        this.commandPalette()
+      }
     }
     .width('100%')
     .height('100%')
+  }
+
+  @Builder
+  commandPalette(): void {
+    SheetOverlay({
+      title: '命令面板',
+      onClose: (): void => { this.showCommand = false; }
+    }) {
+      Column({ space: 8 }) {
+        Row({ space: 7 }) {
+          AppIcon({ name: 'search', iconSize: 15, color: T.ink3(this.dark) })
+          TextInput({ placeholder: '搜索页面、功能或设置…', text: this.commandQuery })
+            .fontSize(FS.small)
+            .fontColor(T.ink(this.dark))
+            .placeholderColor(T.ink3(this.dark))
+            .backgroundColor('rgba(0,0,0,0)')
+            .padding(0)
+            .layoutWeight(1)
+            .height(34)
+            .onChange((value: string): void => { this.commandQuery = value; })
+        }
+        .padding({ left: 10, right: 10 })
+        .backgroundColor(T.composer(this.dark))
+        .borderRadius(R.control)
+        .border({ width: 1, color: T.rule(this.dark) })
+        .width('100%')
+        Text('操作')
+          .fontSize(10)
+          .fontWeight(650)
+          .letterSpacing(0.6)
+          .fontColor(T.ink3(this.dark))
+          .width('100%')
+          .padding({ left: 2, top: 2 })
+        ForEach(this.filteredCommands(), (item: CommandItem) => {
+          this.commandRow(item.icon, item.label, item.detail, (): void => {
+            this.showCommand = false;
+            item.action();
+          })
+        }, (item: CommandItem): string => item.label)
+        if (this.filteredPages().length > 0) {
+          Text('页面')
+            .fontSize(10)
+            .fontWeight(650)
+            .letterSpacing(0.6)
+            .fontColor(T.ink3(this.dark))
+            .width('100%')
+            .padding({ left: 2, top: 6 })
+          ForEach(this.filteredPages(), (page: PageMeta) => {
+            this.commandRow(
+              page.type === 'entity' || page.type === 'person' || page.type === 'customer' ? 'user' : 'book',
+              page.title, page.path, (): void => {
+                this.showCommand = false;
+                Nav.openPage(page.id);
+              })
+          }, (page: PageMeta): string => page.id)
+        }
+        if (this.filteredCommands().length === 0 && this.filteredPages().length === 0) {
+          Text('没有匹配的命令或页面')
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .padding({ top: 12, bottom: 12 })
+            .width('100%')
+            .textAlign(TextAlign.Center)
+        }
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  commandRow(icon: string, label: string, detail: string, action: () => void): void {
+    Row({ space: 9 }) {
+      Row() {
+        AppIcon({ name: icon, iconSize: 16, color: T.ink2(this.dark), weight: 1.7 })
+      }
+      .width(30).height(30)
+      .borderRadius(7)
+      .backgroundColor(T.track(this.dark))
+      .justifyContent(FlexAlign.Center)
+      Column({ space: 2 }) {
+        Text(label)
+          .fontSize(FS.small)
+          .fontWeight(550)
+          .fontColor(T.ink(this.dark))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        if (detail !== '') {
+          Text(detail)
+            .fontSize(10)
+            .fontColor(T.ink3(this.dark))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 4, right: 4, top: 7, bottom: 7 })
+    .borderRadius(R.control)
+    .onClick((): void => action())
+  }
+
+  private openCommand(): void {
+    this.showCommand = true;
+    this.commandQuery = '';
+    void Repo.listPages('').then((pages: PageMeta[]): void => {
+      this.commandPages = pages.slice(0, 40);
+    }).catch((): void => {
+      this.commandPages = [];
+    });
+  }
+
+  private filteredCommands(): CommandItem[] {
+    const all: CommandItem[] = [
+      { label: '新建页面', detail: '新建概念 / 实体 / 笔记 / 查询', icon: 'plus', action: (): void => { this.showNewPage = true; } },
+      { label: '搜索知识库', detail: '全文检索页面与原始资料', icon: 'search', action: (): void => Nav.tab('search') },
+      { label: '首页', detail: 'AI 首页与概览', icon: 'home', action: (): void => Nav.tab('home') },
+      { label: '知识库', detail: '页面与原始资料', icon: 'book', action: (): void => Nav.tab('library') },
+      { label: '收集箱', detail: '待整理内容与转换', icon: 'inbox', action: (): void => Nav.tab('inbox') },
+      { label: 'Agent', detail: '对话与自动化', icon: 'agent', action: (): void => Nav.tab('agent') },
+      { label: '任务看板', detail: '列表 / 周 / 月视图', icon: 'list', action: (): void => Nav.go('tasks') },
+      { label: '关系图谱', detail: '全库关联', icon: 'graph', action: (): void => Nav.tab('graph') },
+      { label: '客户调研', detail: '客户报告与模板', icon: 'user', action: (): void => Nav.go('customer-research') },
+      { label: '设置', detail: '连接、Agent、外设与更新', icon: 'settings', action: (): void => Nav.tab('settings') }
+    ];
+    const query = this.commandQuery.trim().toLowerCase();
+    if (query === '') return all;
+    return all.filter((item: CommandItem): boolean =>
+      item.label.toLowerCase().includes(query) || item.detail.toLowerCase().includes(query));
+  }
+
+  private filteredPages(): PageMeta[] {
+    const query = this.commandQuery.trim().toLowerCase();
+    if (query === '') return this.commandPages.slice(0, 8);
+    return this.commandPages.filter((page: PageMeta): boolean =>
+      page.title.toLowerCase().includes(query) || page.path.toLowerCase().includes(query)).slice(0, 20);
   }
 
   private sidebarVisible(): boolean {
@@ -197,6 +403,14 @@ export struct ShellView {
             .onClick((): void => { void SyncService.syncNow(); })
         }
       }
+
+      Row() {
+        AppIcon({ name: 'search', iconSize: 18, color: T.ink3(this.dark) })
+      }
+      .width(34).height(34)
+      .justifyContent(FlexAlign.Center)
+      .borderRadius(7)
+      .onClick((): void => { this.openCommand(); })
 
       Row() {
         AppIcon({ name: this.dark ? 'sun' : 'moon', iconSize: 18, color: T.ink3(this.dark) })
