@@ -120,6 +120,7 @@ export struct SettingsView {
   @State providerModels: string = '';
   @State providerDeleteId: string = '';
   @State showBackup: boolean = false;
+  @StorageProp('arkWebContent') arkWebContent: boolean = true;
   @State backupBusy: boolean = false;
   @State backupPassword: string = '';
   @State backupData: ArrayBuffer | null = null;
@@ -899,6 +900,9 @@ export struct SettingsView {
           this.dataRow('版本', version === '' ? '开发版' : version)
           this.dataRow('运行形态', 'HarmonyOS NEXT · ArkUI 原生')
           this.dataRow('数据模型', 'Markdown 事实源 + SQLite 索引')
+          this.switchRow('book', '网页内容层',
+            this.arkWebContent ? '阅读与编辑使用网页版（与安卓一致）' : '使用原生阅读与编辑',
+            this.arkWebContent, (on: boolean): void => { void this.toggleArkWebContent(on); })
           this.moreRow('book', '实验：ArkWeb 阅读页', '同一份 Web 构建渲染，验证对齐方案',
             (): void => { void this.openWebReader(); })
           Text('Engram · 本地优先的个人知识库')
@@ -1815,6 +1819,11 @@ export struct SettingsView {
       }
       .width('100%')
     }
+  }
+
+  private async toggleArkWebContent(on: boolean): Promise<void> {
+    AppStorage.setOrCreate('arkWebContent', on);
+    await Prefs.put('arkWebContent', on);
   }
 
   /** 实验入口：用 ArkWeb 加载同一份 web 构建，先拿第一篇页面验证渲染与交互 */
