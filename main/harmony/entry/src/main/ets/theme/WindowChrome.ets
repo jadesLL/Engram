@@ -1,4 +1,4 @@
-import { window } from '@kit.ArkUI';
+import { display, window } from '@kit.ArkUI';
 import { T } from './Tokens';
 
 /**
@@ -12,6 +12,32 @@ export class WindowChrome {
   static bind(win: window.Window): void {
     WindowChrome.win = win;
     WindowChrome.apply(AppStorage.get<boolean>('dark') === true);
+    WindowChrome.publishDisplayCutout();
+  }
+
+  /** display.getCutoutInfo 比 AvoidArea 更直接，HarmonyOS 7 的右侧前摄在这里有 boundingRects。 */
+  private static async publishDisplayCutout(): Promise<void> {
+    try {
+      const info = await display.getDefaultDisplaySync().getCutoutInfo();
+      const width = display.getDefaultDisplaySync().width;
+      let left = 0;
+      let right = 0;
+      for (const rect of info.boundingRects) {
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        const center = rect.left + rect.width / 2;
+        if (center > width * 0.6) {
+          right = Math.max(right, px2vp(width - rect.left));
+        } else if (center < width * 0.4) {
+          left = Math.max(left, px2vp(rect.left + rect.width));
+        }
+      }
+      if (left > 0 || right > 0) {
+        AppStorage.setOrCreate('cutoutLeft', left);
+        AppStorage.setOrCreate('cutoutRight', right);
+      }
+    } catch (e) {
+      // 没有挖孔信息时保留 AvoidArea 的结果
+    }
   }
 
   static apply(dark: boolean): void {
