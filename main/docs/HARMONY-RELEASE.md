@@ -75,6 +75,7 @@ build/outputs/default/harmony-default-signed.app   ← 上传这个
 
 每次要发新版本：
 
+0. **先对齐 PC 更新**：如果自上一个鸿蒙版本以来 PC（`main/web` + `main/server`）有功能更新，先按 [`HARMONY-SYNC-LEDGER.md`](./HARMONY-SYNC-LEDGER.md) 把鸿蒙端补齐；目标版本 ≤ 本次版本的待办必须清零。鸿蒙只能靠应用市场更新，版本说明要写自上一个鸿蒙版本以来的累积改动。
 1. 修改 `harmony/AppScope/app.json5`：
    - `versionName`：如 `1.5.25`
    - `versionCode`：必须比上一版大；当前规则 `major*1000000 + minor*1000 + patch`
