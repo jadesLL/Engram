@@ -224,11 +224,22 @@ async function changePort() {
 // ---------- 整库备份与恢复 ----------
 const backupBusy = ref<'' | 'export' | 'restore'>('');
 const backupMsg = ref('');
+
+/** 鸿蒙端整库备份走原生桥（zip 生成 + 系统另存为/选择器），不走 /api/settings/backup */
+const nativeBackup = () =>
+  (window as unknown as { __engramBackup?: { exportBackup?: () => boolean; importBackup?: () => boolean } }).__engramBackup;
 const backupOk = ref(false);
 const restoreInput = ref<HTMLInputElement | null>(null);
 
 async function exportBackup() {
   backupMsg.value = '';
+  const bridge = nativeBackup();
+  if (bridge?.exportBackup) {
+    bridge.exportBackup();
+    backupOk.value = true;
+    backupMsg.value = '已打开系统保存面板，请选择备份 zip 的保存位置。';
+    return;
+  }
   backupBusy.value = 'export';
   try {
     const res = await api.get('/api/settings/backup', { responseType: 'blob' });
@@ -252,6 +263,12 @@ async function exportBackup() {
 }
 
 function pickRestore() {
+  const bridge = nativeBackup();
+  if (bridge?.importBackup) {
+    bridge.importBackup();
+    backupMsg.value = '';
+    return;
+  }
   restoreInput.value?.click();
 }
 

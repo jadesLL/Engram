@@ -5,6 +5,7 @@ import { WebAppScheme } from '../data/WebAppScheme';
 import { WebContentBack } from '../data/WebContentBack';
 import { picker } from '@kit.CoreFileKit';
 import { NativeShellBridge, PageExportBridge } from '../data/NativeBridge';
+import { BackupBridge } from '../data/BackupBridge';
 import { T } from '../theme/Tokens';
 
 /**
@@ -19,6 +20,7 @@ export struct WebAppView {
   @State failed: string = '';
   private controller: webview.WebviewController = new webview.WebviewController();
   private exportBridge: PageExportBridge | null = null;
+  private backupBridge: BackupBridge | null = null;
   private shellBridge: NativeShellBridge = new NativeShellBridge();
   private scheme: WebAppScheme | null = null;
 
@@ -27,6 +29,7 @@ export struct WebAppView {
     WebAppScheme.customize();
     const context = getContext(this) as common.UIAbilityContext;
     this.exportBridge = new PageExportBridge(context);
+    this.backupBridge = new BackupBridge(context);
   }
 
   aboutToDisappear(): void {
@@ -50,6 +53,10 @@ export struct WebAppView {
             }
             this.controller.registerJavaScriptProxy(this.shellBridge, '__engramNative',
               ['useNativeShell', 'env']);
+            if (this.backupBridge !== null) {
+              this.controller.registerJavaScriptProxy(this.backupBridge, '__engramBackup',
+                ['exportBackup', 'importBackup']);
+            }
           }
         })
         .javaScriptAccess(true)
