@@ -420,6 +420,90 @@ export class LocalStore {
     return this.readText(this.brain + '/' + path);
   }
 
+  /** 整库备份：把 brain 树与索引库复制到指定目录（网页/原生导出 zip 前调用）。 */
+  async backupBundle(outDir: string): Promise<void> {
+    const brainOut = outDir + '/brain';
+    try {
+      fs.mkdirSync(brainOut);
+    } catch (e) {
+      // 已存在
+    }
+    this.copyTree(this.brain, brainOut);
+    try {
+      await this.requireStore().executeSql('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch (e) {
+      // checkpoint 失败不影响 Markdown 事实源
+    }
+    const context = this.context;
+    if (context !== null) {
+      try {
+        fs.copyFileSync(context.databaseDir + '/engram.db', outDir + '/engram.db');
+      } catch (e) {
+        // 索引库复制失败时仍保留 brain
+      }
+    }
+  }
+
+  /**
+   * 整库恢复：用备份里的 brain 覆盖本机 brain，然后清空索引重新扫描。
+   * 只恢复 Markdown 事实源（索引重建），不替换运行中的数据库文件。
+   */
+  async restoreBundle(inDir: string): Promise<void> {
+    const brainIn = inDir + '/brain';
+    if (!fs.accessSync(brainIn)) throw new Error('备份里没有 brain 目录');
+    const backupOld = this.root + '/brain-restore-old-' + Date.now().toString();
+    this.moveFile(this.brain, backupOld);
+    fs.mkdirSync(this.brain);
+    this.copyTree(brainIn, this.brain);
+    for (const table of ['pages', 'files', 'scan_state', 'sync_outbox']) {
+      try {
+        await this.requireStore().executeSql('DELETE FROM ' + table);
+      } catch (e) {
+        // 表不存在时忽略
+      }
+    }
+    await this.scanAll();
+    try {
+      fs.rmdirSync(backupOld);
+    } catch (e) {
+      // 先留着旧目录，失败不影响恢复结果
+    }
+  }
+
+  private copyTree(from: string, to: string): void {
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(from);
+    } catch (e) {
+      return;
+    }
+    for (const name of names) {
+      const src = from + '/' + name;
+      const dst = to + '/' + name;
+      let stat: fs.Stat | null = null;
+      try {
+        stat = fs.statSync(src);
+      } catch (e) {
+        stat = null;
+      }
+      if (stat === null) continue;
+      if (stat.isDirectory()) {
+        try {
+          fs.mkdirSync(dst);
+        } catch (e) {
+          // 已存在
+        }
+        this.copyTree(src, dst);
+      } else {
+        try {
+          fs.copyFileSync(src, dst);
+        } catch (e) {
+          // 单个文件失败跳过
+        }
+      }
+    }
+  }
+
   /** 保存页面图片资产到 brain/assets/<parent>/<name>（网页编辑器插图用）。 */
   async savePageAssetLocal(parentId: string, fileName: string, data: ArrayBuffer): Promise<PageAsset> {
     const safeParent = this.sanitizeName(parentId);

@@ -31,6 +31,7 @@
 - [平台影响: C] 鸿蒙端补齐网页版缺的后端动作：收集箱拖拽/选择上传（multipart 直写本机库）、记想法写入收集箱、资料三分类、客户调研空态、Agent 未绑定态；导出长图走系统「另存为」面板，PDF 导出明确提示改用长图。
 - [平台影响: C] 鸿蒙端网页编辑器支持插图：图片经系统文件选择器上传到本机 `assets/<页面>/`，正文以 `/media/<页面>/<文件名>` 直出、阅读页正常显示，图片资产列表与删除也接通；同时给 ArkWeb 打开麦克风权限（网页录音可用）。
 - [平台影响: C] 鸿蒙端绑定中枢后，网页内容层直接使用中枢数据：页面/文件/收集箱（上传、转换、入库）、搜索、图谱、任务看板、客户调研、Agent 会话与流式回复、Agent 控制台、同步状态全部经中枢代理（SSE 用流式转发）；本机模式仍走本机库。
+- [平台影响: C] 鸿蒙端整库备份：网页「设置 → 知识库数据 → 整库备份」经原生桥把 brain 与索引库打包成 zip，走系统「另存为」导出（实测文件落在系统公共目录）；「从备份恢复」已接系统文件选择器与解压重建索引，选择器返回 URI 的读取在模拟器上仍不稳定，待真机复验。
 - [平台影响: C] 兼容修复：中枢模式下收集箱列表以中枢为准（此前会显示本机收集箱）；`/api/events` 与 Agent 运行事件在自定义 scheme 下可正常流式送达（改用 `requestInStream`）。
 - [平台影响: none] 修复鸿蒙工程 `build-profile.json5` 缺少产品 `signingConfig: "default"` 导致 DevEco Studio 26.0.1 自动生成的 `.sign/sign-config.json5` 不参与签名的缺陷；将 `.sign/` 加入 `main/harmony/.gitignore` 防止个人调试签名入库，并在 `build-harmony-release.sh` 传入 `-p enableSignTask=false` 避免发布打包混入本地调试签名。
 - [平台影响: none] 新增鸿蒙端无线调试覆盖安装脚本 `main/harmony/scripts/install-harmony-wireless.sh`，支持 `hdc tconn` 无线连接、读取设备 UDID、使用 DevEco 自动签名或仓库外 Debug 签名，并强制以 `hdc install -r` 覆盖安装以保留全部已同步文件、数据库与增量游标；同步补充 `main/docs/HARMONY.md` 与 `main/docs/HARMONY-DEV-RULES.md` 无线调试与保留数据说明。
