@@ -2,23 +2,20 @@
 
 详见 [`../docs/HARMONY.md`](../docs/HARMONY.md)。这里只放最短上手说明。
 
-> 已在 OpenHarmony 7.0 x86_64 QEMU 镜像上完成真实运行验收（本地 / 中枢 / 成员同步），并完成 v1.5.24 核心能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱转换与上传、Canvas 图谱、设置）；HarmonyOS NEXT 真机与 DevEco 模拟器验收待官方工具链。
+> 构建基线：HarmonyOS 7 / API 26.0.1 + DevEco Studio 26.0.1，命令行编译通过；功能交互已在 OpenHarmony 7.0 x86_64 QEMU 镜像上完成验收（本地 / 中枢 / 成员同步），并完成 v1.5.24 核心能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱转换与上传、Canvas 图谱、设置）。HarmonyOS 7 真机需在 DevEco 里配置华为账号自动签名后安装。
 
 ## 打开
 
-用 DevEco Studio 打开本目录（`main/harmony`），SDK 选 HarmonyOS `5.0.0(12)` 或更高，配置自动签名后运行 `entry`。
+用 DevEco Studio 26.0.1 打开本目录（`main/harmony`），SDK 选 HarmonyOS 26.0.1（API 26），在 `Project Structure → Signing Configs` 登录华为账号并自动签名后运行 `entry`。
 
-## 本地编译验证（无 DevEco）
+## 命令行编译验证
 
 ```bash
 cd main/harmony
-OHOS_BASE_SDK_HOME=/path/to/sdk \
-JAVA_HOME=/path/to/jdk \
-HVIGOR_BIN=/path/to/@ohos/hvigor/bin/hvigor.js \
-bash scripts/build-openharmony.sh
+bash scripts/build-harmony.sh
 ```
 
-Windows 下可用 Git Bash 执行；产物为 `entry/build/open-verify/outputs/default/entry-default-unsigned.hap`（未签名，仅供编译门禁）。
+脚本使用 DevEco 自带的 HarmonyOS SDK / hvigor / JBR；产物为 `entry/build/default/outputs/default/entry-default-unsigned.hap`（未签名，仅供编译门禁）。DevEco 配置自动签名后会产出 `entry-default-signed.hap`。
 
 ## 结构
 

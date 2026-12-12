@@ -2,7 +2,7 @@
 
 Engram 的第四个运行壳：**HarmonyOS NEXT + ArkTS / ArkUI 原生实现**，不使用 WebView，不复制 Web 页面；视觉令牌、信息架构与数据模型仍以 `main/web` + `main/server` 为唯一事实源。
 
-> 状态（2026-12-11）：工程骨架、设计令牌、自适应壳层、本地库、中枢客户端、成员同步首版与核心页面已落地，并完成 v1.5.24 核心能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱转换、Canvas 图谱与成员权限内的设置页）；**ArkTS 全量编译通过并产出 HAP**。已在 **OpenHarmony 7.0 x86_64 QEMU 镜像**上完成真实运行验收；HarmonyOS NEXT 真机 / DevEco 模拟器验收仍待官方工具链。
+> 状态（2026-12-12）：工程骨架、设计令牌、自适应壳层、本地库、中枢客户端、成员同步首版与核心页面已落地，并完成 v1.5.24 核心能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱转换与上传、Canvas 图谱与成员权限内的设置页）。构建基线已升级到 **HarmonyOS 7 / API 26.0.1 + DevEco Studio 26.0.1**，`default` 产品命令行编译通过；真机安装需要华为账号自动签名，真机运行验收待在 DevEco 里完成。
 
 ## 1. 目录
 
@@ -22,8 +22,8 @@ main/harmony/
 │   │   └── module.json5
 │   ├── build-profile.json5
 │   └── hvigorfile.ts
-├── scripts/build-openharmony.sh # 本机 OpenHarmony SDK 编译验证（不含签名）
-├── build-profile.json5          # default = HarmonyOS；open-verify = OpenHarmony CLI 验证
+├── scripts/build-harmony.sh     # 用 DevEco 自带 SDK/hvigor/JBR 编译 HarmonyOS 7 HAP（未签名）
+├── build-profile.json5          # default = HarmonyOS 7 / API 26.0.1
 └── oh-package.json5
 ```
 
@@ -46,42 +46,49 @@ main/harmony/
 
 ## 4. 构建与验收
 
-### 4.1 DevEco Studio（正式路径）
+### 4.1 DevEco Studio（正式路径，HarmonyOS 7）
 
-1. 用 DevEco Studio 打开 `main/harmony/`。
-2. SDK 选 HarmonyOS `5.0.0(12)` 或更高；`build-profile.json5` 的 `default` 产品使用 `runtimeOS: HarmonyOS`。
-3. 配置自动签名（File → Project Structure → Signing Configs），选择模拟器或真机运行 `entry`。
-4. 首次启动进入连接页：可「仅本机使用」，或填中枢地址 + 密码 / 成员令牌。
+1. 安装 **DevEco Studio 26.0.1**（自带 HarmonyOS 26.0.1 / API 26 SDK 与 hvigor 6.26）。
+2. 用 DevEco 打开 `main/harmony/`（不是 `main/`，也不是 `entry/`）。
+3. `File → Project Structure → Signing Configs`：登录华为账号 → **Automatically generate signature** → 选择已连接真机。华为真机必须用华为调试证书/Profile，OpenHarmony 测试证书签的包装不上。
+4. 构建产品选 **default**，模块选 **entry**；直接 Run 即可编译、签名并安装。
+5. 首次启动进入连接页：可「仅本机使用」，或填中枢地址 + 密码 / 成员令牌。
 
-> `open-verify` 产品只用于本机 CLI 编译检查，正式构建请用 `default`。
+### 4.2 命令行编译验证
 
-### 4.2 命令行编译验证（无 DevEco 时）
-
-需要：
-
-- OpenHarmony 5.0（API 12）SDK，目录形如 `sdk/12/{ets,js,native,previewer,toolchains}`；
-- hvigor 5.19.x（`@ohos/hvigor` + `@ohos/hvigor-ohos-plugin`）；
-- JDK 17/21（HAP 打包需要 `java`）。
+用 DevEco 自带的 Node / hvigor / JBR / SDK，不依赖本机 OpenHarmony SDK：
 
 ```bash
 cd main/harmony
-OHOS_BASE_SDK_HOME=/path/to/sdk \
-JAVA_HOME=/path/to/jdk \
-HVIGOR_BIN=/path/to/@ohos/hvigor/bin/hvigor.js \
-bash scripts/build-openharmony.sh
+bash scripts/build-harmony.sh
 ```
 
-脚本产物：`entry/build/open-verify/outputs/default/entry-default-unsigned.hap`。该包未签名，只用于编译门禁，不能直接安装。
+默认从 `C:/Program Files/Huawei/DevEco Studio` 取工具链；装在别处时：
+
+```bash
+DEVECO_HOME="/d/DevEco Studio" bash scripts/build-harmony.sh
+```
+
+脚本产物：
+
+- 未配置签名：`entry/build/default/outputs/default/entry-default-unsigned.hap`
+- DevEco 已配置自动签名：`entry/build/default/outputs/default/entry-default-signed.hap`
+
+未签名包只用于编译门禁，不能直接装真机。命令行里出现 `spawn java ENOENT` 时，脚本已自动把 DevEco 自带 JBR 加进 PATH。
 
 ### 4.3 静态契约
 
-- `build-profile.json5` 的 `default` 产品必须保持 `runtimeOS: HarmonyOS`；`open-verify` 仅用于开源 SDK 验证。
-- `module.json5` 的 `deviceTypes` 暂为 `default`（同时被 HarmonyOS / OpenHarmony SDK 接受）；用 DevEco 时可改回 `phone/tablet/2in1`。
+- 构建基线：`build-profile.json5` 的 `default` 产品 `runtimeOS: HarmonyOS`，`compatibleSdkVersion` / `targetSdkVersion` / `compileSdkVersion` 均为 `26.0.1`（HarmonyOS 7 / API 26）。
+- `hvigor/hvigor-config.json5` 与根 `oh-package.json5` 的 `modelVersion` 必须是 `6.0.0` 或更高；API 26 下沿用 5.0.0 会让 hvigor 报 `root node is not yet available`。
+- `entry/src/main/module.json5` 的 `deviceTypes` 为 `phone / tablet / 2in1`；不要再加 OpenHarmony 的 `default`，否则和 HarmonyOS SDK 的 syscap 集合相交为空。
+- 本地 `local.properties` 不入库；DevEco 用 IDE 里配置的 HarmonyOS SDK，命令行脚本用 `DEVECO_SDK_HOME` 指向 DevEco 自带 SDK。
 - 资源与页面清单：`entry/src/main/resources/base/profile/main_pages.json`。
 
 ## 5. 运行验收记录（2026-12-11）
 
 验收环境：OpenHarmony 7.0（x86_64）phone QEMU 镜像 + OpenHarmony 5.0 API 12 SDK 编译的 HAP，用 OpenHarmony 调试证书签名后 `hdc install`。屏幕 400×800 / 700×800 / 1100×700 三档，均通过 `uitest screenCap` 截图核对。
+
+> 2026-12-12 起构建基线已切到 HarmonyOS 7 / API 26.0.1 + DevEco 26.0.1，命令行编译通过；上述交互验收是在 API 12 OpenHarmony 镜像上完成的，HarmonyOS 7 真机需用华为自动签名后在 DevEco 里复验。
 
 已走通的真实路径：
 
@@ -127,7 +134,7 @@ bash scripts/build-openharmony.sh
 后续（按优先级）：
 
 1. **真实模型复验**：给中枢配置可用模型 Key，复验流式回复、工具调用、子代理与提问 SSE；当前只验证到「未配置模型时的错误路径」与问题答复的 HTTP 落库。
-2. **运行验收**：DevEco 模拟器 / 鸿蒙 NEXT 真机跑通并截图；修正仅在运行时暴露的问题。
+2. **运行验收**：在 DevEco 26.0.1 + HarmonyOS 7 真机上配置华为自动签名，跑通安装与核心路径并截图；修正仅在真机暴露的问题。
 3. **同步数据面补齐**：文件冲突 mtime 策略、preference 合并、会话/看板/调研清单、distilled/evidence、重连游标与 scope-changed。
 4. **本地安全**：本机密码 / 生物识别（HarmonyOS 用户认证）、敏感令牌的安全存储。
 5. **编辑与阅读**：行内 Markdown 样式、代码高亮、图片资产展示（`/media`）、PDF/Office 预览、编辑器 AI。
