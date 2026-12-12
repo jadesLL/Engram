@@ -185,13 +185,23 @@ export class Repo {
 
   static async files(dir: string = '', section: string = ''): Promise<FileMeta[]> {
     if (Repo.isHub()) {
-      const payload = await Repo.hub().files(dir, section);
       const out: FileMeta[] = [];
-      for (const f of payload.files) {
-        out.push({
-          id: f.id === undefined ? f.path : f.id, path: f.path, name: f.name, ext: f.ext, size: f.size,
-          updated_at: f.updated_at
-        });
+      const seen = new Set<string>();
+      const sections: string[] = dir === '' && section === '' ? ['doc', 'chat', 'idea'] : [section];
+      for (const item of sections) {
+        try {
+          const payload = await Repo.hub().files(dir, item);
+          for (const f of payload.files) {
+            if (seen.has(f.path)) continue;
+            seen.add(f.path);
+            out.push({
+              id: f.id === undefined ? f.path : f.id, path: f.path, name: f.name, ext: f.ext, size: f.size,
+              updated_at: f.updated_at
+            });
+          }
+        } catch (e) {
+          // 单个分类失败不影响其他分类
+        }
       }
       return out;
     }

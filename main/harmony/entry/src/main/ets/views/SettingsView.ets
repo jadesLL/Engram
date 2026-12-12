@@ -79,6 +79,7 @@ export struct SettingsView {
   @State oldPassword: string = '';
   @State newPassword: string = '';
   @State pwdSaving: boolean = false;
+  @State settingsQuery: string = '';
 
   aboutToAppear(): void {
     void this.loadStats();
@@ -187,25 +188,71 @@ export struct SettingsView {
           .alignItems(HorizontalAlign.Start)
           .width('100%')
 
-          this.accountCard()
-          if (this.mode === 'member') {
-            this.syncCard()
-          }
-          if (this.mode !== 'local') {
-            this.agentCard()
-            this.peripheralCard()
-            this.moreCard()
-            this.updateCard()
-            if (this.remoteError !== '') {
-              Text(this.remoteError)
+          Row({ space: 7 }) {
+            AppIcon({ name: 'search', iconSize: 15, color: T.ink3(this.dark) })
+            TextInput({ placeholder: '搜索设置…', text: this.settingsQuery })
+              .fontSize(FS.small)
+              .fontColor(T.ink(this.dark))
+              .placeholderColor(T.ink3(this.dark))
+              .backgroundColor('rgba(0,0,0,0)')
+              .padding(0)
+              .layoutWeight(1)
+              .height(34)
+              .onChange((value: string): void => { this.settingsQuery = value; })
+            if (this.settingsQuery !== '') {
+              Text('×')
                 .fontSize(FS.caption)
-                .fontColor(T.danger(this.dark))
-                .width('100%')
+                .fontColor(T.ink3(this.dark))
+                .onClick((): void => { this.settingsQuery = ''; })
             }
           }
-          this.appearanceCard()
-          this.dataCard(this.statPages, this.statFiles, this.statInbox, this.statWords)
-          this.aboutCard(this.version)
+          .padding({ left: 11, right: 11 })
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .width('100%')
+
+          if (this.matches('连接 中枢 账号 账户 密码 成员 绑定 退出')) {
+            this.accountCard()
+          }
+          if (this.mode === 'member' && this.matches('同步 成员 对账 补推')) {
+            this.syncCard()
+          }
+          if (this.mode !== 'local' && this.matches('agent 模型 控制台 dsh 权限 自动化')) {
+            this.agentCard()
+          }
+          if (this.mode !== 'local' && this.matches('外设 语音 视频 识别 麦克风')) {
+            this.peripheralCard()
+          }
+          if (this.mode !== 'local' && this.matches('更多 同义词 看板 密码 筛选 搜索')) {
+            this.moreCard()
+          }
+          if (this.mode !== 'local' && this.matches('更新 版本 镜像 升级')) {
+            this.updateCard()
+          }
+          if (this.mode !== 'local' && this.matches('更新 版本 镜像 升级') && this.remoteError !== '') {
+            Text(this.remoteError)
+              .fontSize(FS.caption)
+              .fontColor(T.danger(this.dark))
+              .width('100%')
+          }
+          if (this.matches('外观 主题 浅色 深色 跟随系统')) {
+            this.appearanceCard()
+          }
+          if (this.matches('数据 页面 字数 原始资料 收集箱 统计')) {
+            this.dataCard(this.statPages, this.statFiles, this.statInbox, this.statWords)
+          }
+          if (this.matches('关于 版本 运行形态 数据模型')) {
+            this.aboutCard(this.version)
+          }
+          if (this.queryEmptyResult()) {
+            Text('没有匹配的设置项')
+              .fontSize(FS.small)
+              .fontColor(T.ink3(this.dark))
+              .padding({ top: 20, bottom: 20 })
+              .width('100%')
+              .textAlign(TextAlign.Center)
+          }
           Column().height(8)
         }
         .width('100%')
@@ -884,8 +931,33 @@ export struct SettingsView {
     }
   }
 
-  private boardLabel(days: number): string {
-    if (days < 0) return '未读取到配置';
+  private matches(keywords: string): boolean {
+    const query = this.settingsQuery.trim().toLowerCase();
+    if (query === '') return true;
+    return keywords.toLowerCase().includes(query);
+  }
+
+  private queryEmptyResult(): boolean {
+    const query = this.settingsQuery.trim();
+    if (query === '') return false;
+    const groups: string[] = [
+      '连接 中枢 账号 账户 密码 成员 绑定 退出',
+      '同步 成员 对账 补推',
+      'agent 模型 控制台 dsh 权限 自动化',
+      '外设 语音 视频 识别 麦克风',
+      '更多 同义词 看板 密码 筛选 搜索',
+      '更新 版本 镜像 升级',
+      '外观 主题 浅色 深色 跟随系统',
+      '数据 页面 字数 原始资料 收集箱 统计',
+      '关于 版本 运行形态 数据模型'
+    ];
+    for (const keywords of groups) {
+      if (this.matches(keywords)) return false;
+    }
+    return true;
+  }
+
+  private boardLabel(days: number): string {    if (days < 0) return '未读取到配置';
     if (days === 0) return '关闭自动提炼';
     return days.toString() + ' 天后自动重新提炼';
   }

@@ -11,6 +11,10 @@
     {
       "name": "EntryAbility_label",
       "value": "Engram"
+    },
+    {
+      "name": "microphone_reason",
+      "value": "用于把语音转写成编辑器正文"
     }
   ]
 }

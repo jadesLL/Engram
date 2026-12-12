@@ -1,3 +1,4 @@
+import { picker, fileIo as fs } from '@kit.CoreFileKit';
 import { AppIcon } from '../components/AppIcon';
 import { AppButton, Chip, LoadingRow, UI } from '../components/Ui';
 import { MarkdownView } from '../components/MarkdownView';
@@ -65,6 +66,12 @@ export struct ReaderView {
               .layoutWeight(1)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('导出')
+              .fontSize(FS.caption)
+              .fontWeight(600)
+              .fontColor(T.clayDeep(this.dark))
+              .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+              .onClick((): void => { void this.exportMarkdown(); })
             AppButton({
               label: '编辑',
               icon: 'edit',
@@ -228,6 +235,49 @@ export struct ReaderView {
       await this.load();
     } catch (e) {
       UI.toast(e instanceof Error ? e.message : '归档失败');
+    }
+  }
+
+  private buildMarkdown(): string {
+    if (this.detail === null) return '';
+    const meta = this.detail.meta;
+    const lines: string[] = [
+      '---',
+      'id: ' + meta.id,
+      '标题: "' + meta.title.replace(/"/g, '\\"') + '"',
+      '类型: ' + meta.type,
+      '标签: ' + JSON.stringify(meta.tags),
+      '创建日期: ' + meta.created_at,
+      '更新日期: ' + meta.updated_at,
+      '摘要: "' + meta.summary.replace(/"/g, '\\"') + '"',
+      '---',
+      '',
+      this.detail.content,
+      ''
+    ];
+    return lines.join('\n');
+  }
+
+  private async exportMarkdown(): Promise<void> {
+    if (this.detail === null) return;
+    const safe = this.detail.meta.title.replace(/[\\/:*?"<>|]/g, '-').trim();
+    const name = (safe === '' ? '页面' : safe) + '.md';
+    try {
+      const documentPicker = new picker.DocumentViewPicker(getContext(this));
+      const uris = await documentPicker.save({
+        newFileNames: [name],
+        fileSuffixChoices: ['Markdown|.md']
+      });
+      if (uris.length === 0) return;
+      const file = fs.openSync(uris[0], fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, this.buildMarkdown());
+      } finally {
+        fs.closeSync(file);
+      }
+      UI.toast('已导出 ' + name);
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '导出失败');
     }
   }
 

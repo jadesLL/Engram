@@ -254,6 +254,14 @@ export class HubClient {
     return JSON.parse(text) as SpeechAsrPayload;
   }
 
+  /** 上传 WAV 16k 单声道录音，返回转写文本；engine 为空表示自动选择。 */
+  async transcribeVoice(wav: ArrayBuffer, engine: string = ''): Promise<SpeechTranscribePayload> {
+    const fields = new Map<string, string>();
+    if (engine !== '') fields.set('engine', engine);
+    const text = await this.rawMultipart('/api/speech/transcribe', 'voice.wav', wav, fields);
+    return JSON.parse(text) as SpeechTranscribePayload;
+  }
+
   async saveSpeechAsrConfig(protocol: string, baseUrl: string, model: string, name: string,
     apiKey: string): Promise<SpeechAsrPayload> {
     const body: SpeechAsrBody = {
@@ -912,6 +920,12 @@ interface SpeechAsrBody {
   model: string;
   name: string;
   apiKey?: string;
+}
+
+export interface SpeechTranscribePayload {
+  text?: string;
+  engineLabel?: string;
+  warning?: string;
 }
 
 interface VideoConfigBody {

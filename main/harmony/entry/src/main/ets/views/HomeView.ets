@@ -52,6 +52,9 @@ export struct HomeView {
   @StorageProp('statWords') statWords: number = 0;
   @StorageLink('homeMode') homeMode: string = 'ai';
   @State pages: PageMeta[] = [];
+  @State topTags: string[] = [];
+  @State weekCounts: number[] = [0, 0, 0, 0, 0, 0, 0];
+  @State weekLabels: string[] = ['', '', '', '', '', '', ''];
   @State loading: boolean = true;
   @State error: string = '';
   @State weekly: number = 0;
@@ -98,6 +101,8 @@ export struct HomeView {
         if (Date.parse(page.updated_at) >= weekAgo) weekly += 1;
       }
       this.weekly = weekly;
+      this.computeTags(pages);
+      this.computeWeekHeat(pages);
     } catch (e) {
       this.error = e instanceof Error ? e.message : '加载失败';
     } finally {
@@ -109,8 +114,47 @@ export struct HomeView {
     }
   }
 
-  async loadAgentMeta(): Promise<void> {
-    try {
+  private computeTags(pages: PageMeta[]): void {
+    const counts = new Map<string, number>();
+    for (const page of pages) {
+      for (const tag of page.tags) {
+        if (tag.trim() === '') continue;
+        counts.set(tag, (counts.get(tag) || 0) + 1);
+      }
+    }
+    const names: string[] = [];
+    counts.forEach((count: number, tag: string): void => {
+      names.push(tag);
+    });
+    names.sort((a: string, b: string): number => {
+      const diff = (counts.get(b) || 0) - (counts.get(a) || 0);
+      return diff !== 0 ? diff : a.localeCompare(b, 'zh-Hans-CN');
+    });
+    this.topTags = names.slice(0, 12);
+  }
+
+  private computeWeekHeat(pages: PageMeta[]): void {
+    const counts: number[] = [0, 0, 0, 0, 0, 0, 0];
+    const labels: string[] = ['', '', '', '', '', '', ''];
+    const dayStart = new Date();
+    dayStart.setHours(0, 0, 0, 0);
+    const weekdays = ['日', '一', '二', '三', '四', '五', '六'];
+    for (let i = 0; i < 7; i++) {
+      const at = new Date(dayStart.getTime());
+      at.setDate(at.getDate() - (6 - i));
+      labels[i] = weekdays[at.getDay()];
+    }
+    for (const page of pages) {
+      const time = Date.parse(page.updated_at);
+      if (Number.isNaN(time)) continue;
+      const diff = Math.floor((dayStart.getTime() - new Date(time).setHours(0, 0, 0, 0)) / 86400000);
+      if (diff >= 0 && diff < 7) counts[6 - diff] += 1;
+    }
+    this.weekCounts = counts;
+    this.weekLabels = labels;
+  }
+
+  async loadAgentMeta(): Promise<void> {    try {
       const sessions = await Repo.session.hub.assistantSessions();
       const visible = sessions
         .filter((session: ChatSession): boolean =>
@@ -421,6 +465,32 @@ export struct HomeView {
 
       this.captureBar()
 
+      if (this.topTags.length > 0) {
+        Column({ space: 6 }) {
+          SectionLabel({ text: '标签' })
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.topTags, (tag: string) => {
+              Text('#' + tag)
+                .fontSize(FS.caption)
+                .fontColor(T.clayDeep(this.dark))
+                .backgroundColor(T.claySoft(this.dark))
+                .borderRadius(R.pill)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .margin({ right: 6, bottom: 6 })
+                .onClick((): void => {
+                  AppStorage.setOrCreate('searchQuery', tag);
+                  Nav.tab('search');
+                })
+            }, (tag: string): string => tag)
+          }
+          .width('100%')
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('100%')
+      }
+
+      this.weekHeat()
+
       Column({ space: 6 }) {
         Row() {
           SectionLabel({ text: '最近更新' })
@@ -487,6 +557,57 @@ export struct HomeView {
     .padding({ left: 12, right: 12, top: 10, bottom: 12 })
     .backgroundColor(T.pane(this.dark)).borderRadius(R.card)
     .border({ width: 1, color: T.rule(this.dark) })
+  }
+
+  @Builder
+  weekHeat(): void {
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        SectionLabel({ text: '近 7 天更新' })
+        Text(this.weekly.toString() + ' 页')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .layoutWeight(1)
+          .textAlign(TextAlign.End)
+      }
+      .width('100%')
+      Row({ space: 6 }) {
+        ForEach(this.weekCounts, (count: number, index: number) => {
+          Column({ space: 4 }) {
+            Column()
+              .width('100%')
+              .height(this.barHeight(count))
+              .backgroundColor(count > 0 ? T.clay(this.dark) : T.track(this.dark))
+              .borderRadius({ topLeft: 4, topRight: 4 })
+            Text(this.weekLabels[index])
+              .fontSize(9)
+              .fontColor(T.ink3(this.dark))
+            Text(count > 0 ? count.toString() : '')
+              .fontSize(9)
+              .fontColor(T.ink3(this.dark))
+          }
+          .layoutWeight(1)
+          .height(72)
+          .justifyContent(FlexAlign.End)
+        }, (count: number, index: number): string => index.toString() + ':' + count.toString())
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Bottom)
+    }
+    .width('100%')
+    .padding(12)
+    .backgroundColor(T.pane(this.dark))
+    .borderRadius(R.card)
+    .border({ width: 1, color: T.rule(this.dark) })
+  }
+
+  private barHeight(count: number): number {
+    let max = 1;
+    for (const value of this.weekCounts) {
+      if (value > max) max = value;
+    }
+    if (count <= 0) return 4;
+    return Math.max(6, Math.round(36 * count / max));
   }
 
   @Builder
