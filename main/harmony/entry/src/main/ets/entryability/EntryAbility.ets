@@ -5,6 +5,7 @@ import { LocalStore } from '../data/LocalStore';
 import { Session } from '../data/Session';
 import { Nav } from '../app/Nav';
 import { SyncService } from '../data/SyncService';
+import { WindowChrome } from '../theme/WindowChrome';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'Engram';
@@ -39,9 +40,11 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     // 手机/平板窗口默认带一条系统装饰标题栏，会和自绘顶栏叠成两条；应用自己管理顶栏。
     try {
-      windowStage.getMainWindowSync().setWindowDecorVisible(false);
+      const mainWindow = windowStage.getMainWindowSync();
+      mainWindow.setWindowDecorVisible(false);
+      WindowChrome.bind(mainWindow);
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'setWindowDecorVisible failed');
+      hilog.warn(DOMAIN, TAG, 'window chrome setup failed');
     }
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {

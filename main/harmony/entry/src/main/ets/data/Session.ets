@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
 import { HubClient } from './HubClient';
 import { Prefs } from './Prefs';
+import { WindowChrome } from '../theme/WindowChrome';
 
 /**
  * 会话与运行形态（local / hub / member）。
@@ -71,6 +72,7 @@ export class Session {
     this.dark = this.resolveDark();
     await Prefs.put('themeMode', mode);
     this.publish();
+    WindowChrome.apply(this.dark);
   }
 
   async applySystemDark(dark: boolean): Promise<void> {
@@ -78,6 +80,7 @@ export class Session {
     if (this.themeMode === 'auto') {
       this.dark = dark;
       this.publish();
+      WindowChrome.apply(this.dark);
     }
   }
 
