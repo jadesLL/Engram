@@ -20,6 +20,9 @@ cd main/harmony
 # 编译门禁：未签名 HAP
 bash scripts/build-harmony.sh
 
+# 无线调试/USB 覆盖安装 Debug 包（hdc install -r，保留全部已同步文件与同步游标）
+bash scripts/install-harmony-wireless.sh <手机IP>:<端口>
+
 # AGC 发布：签好名的 HAP + 可上传的 .app
 bash scripts/build-harmony-release.sh
 ```
