@@ -38,6 +38,8 @@ export struct ShellView {
   @StorageLink('navStack') navStackJson: string = '[{"route":"home","param":""}]';
   @StorageProp('dark') dark: boolean = false;
   @StorageProp('syncState') syncState: string = 'idle';
+  @StorageProp('cutoutLeft') cutoutLeft: number = 0;
+  @StorageProp('cutoutRight') cutoutRight: number = 0;
   @StorageProp('syncDetail') syncDetail: string = '';
   @State viewWidth: number = 0;
   @State showNewPage: boolean = false;
@@ -186,7 +188,10 @@ export struct ShellView {
     }
     .width('100%')
     .height(52)
-    .padding({ left: this.compact() ? 10 : 14, right: 10 })
+    .padding({
+      left: (this.compact() ? 10 : 14) + this.cutoutLeft,
+      right: 10 + this.cutoutRight
+    })
     .backgroundColor(T.canvas(this.dark))
     .border({ width: { bottom: 1 }, color: T.rule(this.dark) })
   }

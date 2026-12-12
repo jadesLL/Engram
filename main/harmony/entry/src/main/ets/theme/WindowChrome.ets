@@ -17,6 +17,7 @@ export class WindowChrome {
   static apply(dark: boolean): void {
     const win = WindowChrome.win;
     if (win === null) return;
+    WindowChrome.publishCutout(win);
     const canvas = T.canvas(dark);
     const ink = T.ink(dark);
     try {
@@ -36,5 +37,36 @@ export class WindowChrome {
     win.setWindowSystemBarProperties(props).catch((): void => {
       // 系统栏颜色失败时保留系统默认
     });
+  }
+
+  /** 把摄像头挖孔的安全区发布给壳层，避免顶栏按钮被挖孔盖住。 */
+  private static publishCutout(win: window.Window): void {
+    try {
+      const area = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+      if (!area.visible) {
+        AppStorage.setOrCreate('cutoutLeft', 0);
+        AppStorage.setOrCreate('cutoutRight', 0);
+        return;
+      }
+      let left = px2vp(area.leftRect.width);
+      let right = px2vp(area.rightRect.width);
+      // 顶部挖孔（Mate X 系列常见右侧前摄）通常落在 topRect 里，
+      // rightRect 是 0；按挖孔中心在屏幕的左右位置换成顶栏左/右让位。
+      const top = area.topRect;
+      if (top.width > 0 && top.height > 0) {
+        const winWidth = win.getWindowProperties().windowRect.width;
+        const center = top.left + top.width / 2;
+        if (center > winWidth * 0.6) {
+          right = Math.max(right, px2vp(winWidth - top.left));
+        } else if (center < winWidth * 0.4) {
+          left = Math.max(left, px2vp(top.left + top.width));
+        }
+      }
+      AppStorage.setOrCreate('cutoutLeft', left);
+      AppStorage.setOrCreate('cutoutRight', right);
+    } catch (e) {
+      AppStorage.setOrCreate('cutoutLeft', 0);
+      AppStorage.setOrCreate('cutoutRight', 0);
+    }
   }
 }
