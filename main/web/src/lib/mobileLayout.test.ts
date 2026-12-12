@@ -277,7 +277,7 @@ test('安卓端不订阅 Android 上不存在的 /api/events（SSE）', () => {
   const chat = readSrc('components/ChatDrawer.vue');
   assert.match(
     chat,
-    /capabilities\.value\.runtime !== 'android-local'[\s\S]{0,240}?openPageStream/,
+    /(?:capabilities\.value\.runtime !== 'android-local'|!isLocalShellRuntime\(capabilities\.value\.runtime\))[\s\S]{0,240}?openPageStream/,
     '对话抽屉又无条件订阅 /api/events 了：手机上会 404 重连并弹「实时同步连接断开」',
   );
 });
