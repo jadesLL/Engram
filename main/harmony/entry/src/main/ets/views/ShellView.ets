@@ -152,7 +152,7 @@ export struct ShellView {
         .borderRadius(7)
         .onClick((): void => { Nav.back(); })
       } else if (this.compact()) {
-        Image($r('app.media.brand_orbit')).width(24).height(24)
+        Image($r('app.media.app_icon')).width(24).height(24).borderRadius(6)
       }
 
       Text(this.titleOf(this.route()))
@@ -200,13 +200,11 @@ export struct ShellView {
   rail(): void {
     Column() {
       Row() {
-        Image($r('app.media.brand_orbit')).width(28).height(28)
+        Image($r('app.media.app_icon')).width(38).height(38).borderRadius(8)
       }
       .width(38).height(38)
       .justifyContent(FlexAlign.Center)
       .borderRadius(8)
-      .border({ width: 1, color: T.rule(this.dark) })
-      .backgroundColor(T.canvas(this.dark))
       .margin({ top: 6, bottom: 10 })
 
       ForEach(TABS, (tab: TabItem) => {
