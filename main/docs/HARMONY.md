@@ -7,7 +7,7 @@ Engram 的第四个运行壳，采用**原生壳 + ArkWeb 内容层**的混合�
 
 视觉令牌、信息架构与数据模型仍以 `main/web` + `main/server` 为唯一事实源。
 
-> 状态（2026-12-13）：ArkWeb 内容层原型打通——自定义 scheme `engram://app/` + `WebSchemeHandler` 静态资源与 `/api/*` 全部走 ArkTS 数据层（`Repo` / `LocalStore` / `HubClient`），阅读页（表格 / 双链 / 目录 / 字号）与 Vditor 编辑页已在 Mate X8 模拟器实测通过，页面保存（PUT）链路可用。设置 → 关于 →「实验：ArkWeb 阅读页」为当前入口；其余内容页与原生桥按 `HARMONY-SYNC-LEDGER.md` 逐步接入。
+> 状态（2026-12-13）：**启动默认整页网页应用**（原生只保留连接页、应用锁与系统集成；网页设置提供「切换到原生界面」，原生设置可切回）。ArkWeb 内容层原型打通——自定义 scheme `engram://app/` + `WebSchemeHandler` 静态资源与 `/api/*` 全部走 ArkTS 数据层（`Repo` / `LocalStore` / `HubClient`），阅读页（表格 / 双链 / 目录 / 字号）与 Vditor 编辑页已在 Mate X8 模拟器实测通过，页面保存（PUT）链路可用。设置 → 关于 →「实验：ArkWeb 阅读页」为当前入口；其余内容页与原生桥按 `HARMONY-SYNC-LEDGER.md` 逐步接入。
 
 > 状态（2026-12-12）：原生壳与核心页面已落地，完成 v1.5.24 / v1.5.25 能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱、Canvas 图谱、设置页、语音、并排 Agent）。构建基线为 **HarmonyOS 7 / API 26.0.1 + DevEco Studio 26.0.1**，真机分发走 **AGC 内部测试**。滞后清单见 [`HARMONY-SYNC-LEDGER.md`](./HARMONY-SYNC-LEDGER.md)。开发规则见 [`HARMONY-DEV-RULES.md`](./HARMONY-DEV-RULES.md)。
 

@@ -3,6 +3,8 @@ import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { WebAppScheme } from '../data/WebAppScheme';
 import { WebContentBack } from '../data/WebContentBack';
+import { picker } from '@kit.CoreFileKit';
+import { NativeShellBridge, PageExportBridge } from '../data/NativeBridge';
 import { T } from '../theme/Tokens';
 
 /**
@@ -16,11 +18,15 @@ export struct WebAppView {
   @State loading: boolean = true;
   @State failed: string = '';
   private controller: webview.WebviewController = new webview.WebviewController();
+  private exportBridge: PageExportBridge | null = null;
+  private shellBridge: NativeShellBridge = new NativeShellBridge();
   private scheme: WebAppScheme | null = null;
 
   aboutToAppear(): void {
     // scheme 必须在 Web 引擎初始化前注册；控制器的绑定要等组件挂载（onControllerAttached）
     WebAppScheme.customize();
+    const context = getContext(this) as common.UIAbilityContext;
+    this.exportBridge = new PageExportBridge(context);
   }
 
   aboutToDisappear(): void {
@@ -38,6 +44,12 @@ export struct WebAppView {
             this.scheme = new WebAppScheme(context);
             this.scheme.attach(this.controller);
             WebContentBack.attach(this.controller);
+            if (this.exportBridge !== null) {
+              this.controller.registerJavaScriptProxy(this.exportBridge, 'EngramPageExport',
+                ['saveImage', 'printPage']);
+            }
+            this.controller.registerJavaScriptProxy(this.shellBridge, '__engramNative',
+              ['useNativeShell', 'env']);
           }
         })
         .javaScriptAccess(true)
@@ -68,6 +80,10 @@ export struct WebAppView {
           } catch (e) {
             // 页面还没就绪时忽略
           }
+        })
+        .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
+          void this.pickFiles(event);
+          return true;
         })
         .onConsole((event: OnConsoleEvent): boolean => {
           if (event.message) {
@@ -112,6 +128,17 @@ export struct WebAppView {
     const path = this.path.trim();
     // hash 路由：自定义 scheme 下 history API 不可用，路由状态放在 # 后面
     return 'engram://app/index.html#' + (path === '' ? '/' : path);
+  }
+
+  /** 网页里的 <input type=file>（收集箱上传、编辑器插图）交给系统文件选择器 */
+  private async pickFiles(event: OnShowFileSelectorEvent): Promise<void> {
+    try {
+      const documentPicker = new picker.DocumentViewPicker(getContext(this));
+      const uris = await documentPicker.select({ maxSelectNumber: 20 });
+      event.result.handleFileList(uris);
+    } catch (e) {
+      event.result.handleFileList([]);
+    }
   }
 
   private isDark(): boolean {

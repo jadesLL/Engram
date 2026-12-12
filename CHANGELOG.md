@@ -27,6 +27,8 @@
 - [平台影响: C] 鸿蒙端阅读与编辑默认切到 ArkWeb 内容层（与安卓同一份网页），设置 → 关于新增「网页内容层」开关，关闭后回到原生阅读/编辑；原生壳层在网页内容下自动让位，不再出现双顶栏/双底栏。
 - [平台影响: C] 鸿蒙端系统返回键改为先退网页内容里的页面历史、再退原生导航栈；同时把返回处理挂到页面级 `onBackPress`，避免在网页阅读页按返回被系统直接退到后台。
 - [平台影响: C] 鸿蒙端搜索、知识图谱、收集箱、任务看板、客户调研也从原生 Tab 直接进入网页内容层（与阅读/编辑同一套页面）；首页、知识库、设置与 Agent 暂留原生，设置里的「网页内容层」开关可整体回退。
+- [平台影响: C] 鸿蒙端启动默认进入整页网页应用（与安卓同一份构建）：首页、知识库、收集箱、Agent、设置都由网页自己管，原生只保留连接页、应用锁与系统集成；网页「设置 → 本机应用」提供「切换到原生界面」，原生「设置 → 关于 → 网页内容层」可再切回。
+- [平台影响: C] 鸿蒙端补齐网页版缺的后端动作：收集箱拖拽/选择上传（multipart 直写本机库）、记想法写入收集箱、资料三分类、客户调研空态、Agent 未绑定态；导出长图走系统「另存为」面板，PDF 导出明确提示改用长图。
 - [平台影响: none] 修复鸿蒙工程 `build-profile.json5` 缺少产品 `signingConfig: "default"` 导致 DevEco Studio 26.0.1 自动生成的 `.sign/sign-config.json5` 不参与签名的缺陷；将 `.sign/` 加入 `main/harmony/.gitignore` 防止个人调试签名入库，并在 `build-harmony-release.sh` 传入 `-p enableSignTask=false` 避免发布打包混入本地调试签名。
 - [平台影响: none] 新增鸿蒙端无线调试覆盖安装脚本 `main/harmony/scripts/install-harmony-wireless.sh`，支持 `hdc tconn` 无线连接、读取设备 UDID、使用 DevEco 自动签名或仓库外 Debug 签名，并强制以 `hdc install -r` 覆盖安装以保留全部已同步文件、数据库与增量游标；同步补充 `main/docs/HARMONY.md` 与 `main/docs/HARMONY-DEV-RULES.md` 无线调试与保留数据说明。
 

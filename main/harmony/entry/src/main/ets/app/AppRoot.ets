@@ -3,6 +3,7 @@ import { AppButton, LoadingRow } from '../components/Ui';
 import { FS, S, T } from '../theme/Tokens';
 import { ConnectView } from '../views/ConnectView';
 import { ShellView } from '../views/ShellView';
+import { WebAppView } from '../views/WebAppView';
 import { AppLock } from '../data/AppLock';
 
 @Component
@@ -10,6 +11,7 @@ export struct AppRoot {
   @StorageProp('bootReady') bootReady: boolean = false;
   @StorageProp('bootError') bootError: string = '';
   @StorageProp('configured') configured: boolean = false;
+  @StorageLink('arkWebContent') arkWebContent: boolean = true;
   @StorageProp('dark') dark: boolean = false;
   @StorageProp('toast') toast: string = '';
   @StorageProp('appLocked') @Watch('onLocked') appLocked: boolean = false;
@@ -48,6 +50,9 @@ export struct AppRoot {
           this.lockView()
         } else if (!this.configured) {
           ConnectView()
+        } else if (this.arkWebContent) {
+          // 整页网页应用：与安卓同一份构建，底部导航/知识库/Agent/设置都由网页自己管
+          WebAppView({ path: '/' })
         } else {
           ShellView()
         }

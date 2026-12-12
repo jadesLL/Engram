@@ -154,7 +154,7 @@ test('能力位语义：手机专属/桌面专属能力位取值正确', () => {
   assert.match(kotlinSrc, /\.put\("syncRoles", JSONArray\(\)\.put\("none"\)\.put\("member"\)\)/, 'Android 端 syncRoles 只能是 none/member');
 });
 
-test('原生桥契约：Web 使用的每个 __engram* 桥都能在 Android 源码找到实现', () => {
+test('原生桥契约：Web 使用的每个 __engram* 桥都能在 Android / 鸿蒙源码找到实现', () => {
   const webFiles = walk(path.join(mainRoot, 'web', 'src')).filter((file) => !file.endsWith('.test.ts'));
   const bridgeNames = new Set<string>();
   for (const file of webFiles) {
@@ -164,8 +164,13 @@ test('原生桥契约：Web 使用的每个 __engram* 桥都能在 Android 源�
   assert.ok(bridgeNames.size >= 6, 'Web 端检测到的原生桥数量异常（预期至少 6 个）：' + sorted(bridgeNames).join(', '));
   const androidFiles = walk(path.join(mainRoot, 'mobile', 'android', 'app', 'src', 'main')).filter((file) => /\.(java|kt)$/.test(file));
   const androidText = androidFiles.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+  const harmonyFiles = walk(path.join(mainRoot, 'harmony', 'entry', 'src', 'main', 'ets')).filter((file) => file.endsWith('.ets'));
+  const harmonyText = harmonyFiles.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
   for (const name of sorted(bridgeNames)) {
-    assert.ok(androidText.includes(name), 'Web 使用了原生桥 ' + name + '，但 Android 源码里没有实现（缺桥会导致死按钮/异常）');
+    assert.ok(
+      androidText.includes(name) || harmonyText.includes(name),
+      'Web 使用了原生桥 ' + name + '，但 Android / 鸿蒙源码里都没有实现（缺桥会导致死按钮/异常）',
+    );
   }
 });
 
