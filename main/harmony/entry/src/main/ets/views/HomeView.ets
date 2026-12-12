@@ -5,8 +5,10 @@ import { SegmentedTabs, SheetOverlay, SegmentOption } from '../components/SheetO
 import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
 import { Prefs } from '../data/Prefs';
-import { AgentModelRoute, ChatModelOption, ChatSession, PageMeta } from '../data/Models';
+import { AgentModelRoute, ChatModelOption, ChatSession, InboxItem, PageMeta, TaskBoardAnswer, TaskBoardState, TaskGroup, TreeNode } from '../data/Models';
+import { SyncStatusPayload } from '../data/HubClient';
 import { Session } from '../data/Session';
+import { SyncService } from '../data/SyncService';
 import { FS, R, S, T } from '../theme/Tokens';
 
 interface AiPrompt {
@@ -48,16 +50,27 @@ interface HomeModuleDef {
 }
 
 const HOME_MODULES: HomeModuleDef[] = [
-  { key: 'ask', label: '提问' },
-  { key: 'capture', label: '记想法' },
-  { key: 'stats', label: '统计' },
+  { key: 'ask', label: '快速问答' },
+  { key: 'capture', label: '快速灵感机' },
+  { key: 'stats', label: '知识库概览' },
   { key: 'inbox', label: '收集箱' },
-  { key: 'weekly', label: '本周新增' },
-  { key: 'tasks', label: '任务看板' },
-  { key: 'heat', label: '近 7 天更新' },
-  { key: 'tags', label: '标签' },
+  { key: 'weekly', label: '本周动态' },
+  { key: 'tasks', label: '近期待办' },
+  { key: 'heat', label: '知识热力' },
+  { key: 'tags', label: '常用标签' },
   { key: 'recent', label: '最近更新' },
-  { key: 'shortcuts', label: '快捷入口' }
+  { key: 'shortcuts', label: '快捷入口' },
+  { key: 'notes', label: '近期灵感' },
+  { key: 'fresh', label: '本周新增' },
+  { key: 'sections', label: '分区导航' },
+  { key: 'roam', label: '随机漫游' },
+  { key: 'system', label: '运行状态' },
+  { key: 'sync', label: '多端同步状态' },
+  { key: 'ring', label: '库占比' },
+  { key: 'queue', label: '等待提炼' },
+  { key: 'board', label: '看板快照' },
+  { key: 'activity', label: '最近改动' },
+  { key: 'digest', label: 'Agent 摘要' }
 ];
 
 const DEFAULT_HOME_MODULES: string[] = [
@@ -98,6 +111,18 @@ export struct HomeView {
   @State boardModules: string[] = DEFAULT_HOME_MODULES;
   @State showModuleSheet: boolean = false;
   @State boardEdit: boolean = false;
+  @State allPages: PageMeta[] = [];
+  @State inboxItems: InboxItem[] = [];
+  @State treeRoots: TreeNode[] = [];
+  @State boardState: TaskBoardState | null = null;
+  @State syncPayload: SyncStatusPayload | null = null;
+  @StorageProp('syncState') syncState: string = 'idle';
+  @StorageProp('syncDetail') syncDetail: string = '';
+  @StorageProp('syncLastAt') syncLastAt: string = '';
+  @StorageProp('syncPending') syncPending: number = 0;
+  @State syncingNow: boolean = false;
+  @State roamIndex: number = 0;
+  @State dragModuleKey: string = '';
 
   aboutToAppear(): void {
     void this.load();
@@ -115,12 +140,35 @@ export struct HomeView {
     this.error = '';
     try {
       const pages = await Repo.listPages('');
+      this.allPages = pages;
       this.pages = pages.slice(0, 8);
       const stats = await Repo.stats();
       AppStorage.setOrCreate('statPages', stats.pages);
       AppStorage.setOrCreate('statFiles', stats.files);
       AppStorage.setOrCreate('statInbox', stats.inbox);
       AppStorage.setOrCreate('statWords', stats.words);
+      try {
+        this.inboxItems = (await Repo.inbox()).slice(0, 40);
+      } catch (e) {
+        this.inboxItems = [];
+      }
+      try {
+        this.treeRoots = await Repo.tree();
+      } catch (e) {
+        this.treeRoots = [];
+      }
+      if (!Session.instance.isLocal()) {
+        try {
+          this.boardState = await Repo.session.hub.tasksBoard();
+        } catch (e) {
+          this.boardState = null;
+        }
+        try {
+          this.syncPayload = await Repo.session.hub.syncStatus();
+        } catch (e) {
+          this.syncPayload = null;
+        }
+      }
       const weekAgo = Date.now() - 7 * 86400000;
       let weekly = 0;
       for (const page of pages) {
@@ -550,6 +598,28 @@ export struct HomeView {
       this.moduleContent(key)
     }
     .width('100%')
+    .draggable(this.boardEdit)
+    .onDragStart((): DragItemInfo => {
+      this.dragModuleKey = key;
+      const info: DragItemInfo = {};
+      return info;
+    })
+    .onDrop((event: DragEvent): void => {
+      this.dropModule(key);
+    })
+  }
+
+  /** 编辑态拖动模块：把拖起来的模块插到目标模块的位置。 */
+  private dropModule(targetKey: string): void {
+    const sourceKey = this.dragModuleKey;
+    this.dragModuleKey = '';
+    if (sourceKey === '' || sourceKey === targetKey) return;
+    const next = this.boardModules.filter((item: string): boolean => item !== sourceKey);
+    const targetIndex = next.indexOf(targetKey);
+    if (targetIndex < 0) return;
+    next.splice(targetIndex, 0, sourceKey);
+    this.boardModules = next;
+    void this.persistModules();
   }
 
   @Builder
@@ -717,7 +787,508 @@ export struct HomeView {
         .width('100%')
       }
       .alignItems(HorizontalAlign.Start).width('100%')
+    } else if (key === 'notes') {
+      this.notesModule()
+    } else if (key === 'fresh') {
+      this.freshModule()
+    } else if (key === 'sections') {
+      this.sectionsModule()
+    } else if (key === 'roam') {
+      this.roamModule()
+    } else if (key === 'system') {
+      this.systemModule()
+    } else if (key === 'sync') {
+      this.syncModule()
+    } else if (key === 'ring') {
+      this.ringModule()
+    } else if (key === 'queue') {
+      this.queueModule()
+    } else if (key === 'board') {
+      this.boardModule()
+    } else if (key === 'activity') {
+      this.activityModule()
+    } else if (key === 'digest') {
+      this.digestModule()
     }
+  }
+
+  @Builder
+  notesModule(): void {
+    Column({ space: 6 }) {
+      Row() {
+        SectionLabel({ text: '近期灵感' })
+        Blank()
+        Text('收集箱').fontSize(FS.small).fontColor(T.ink3(this.dark))
+          .onClick((): void => Nav.tab('inbox'))
+      }
+      .width('100%')
+      if (this.recentIdeas().length === 0) {
+        Text('还没有记下的灵感，点上方「记下一条」开始。')
+          .fontSize(FS.caption).fontColor(T.ink3(this.dark)).width('100%')
+      } else {
+        Column() {
+          ForEach(this.recentIdeas(), (item: InboxItem, index: number) => {
+            Column() {
+              Row({ space: 9 }) {
+                AppIcon({ name: 'note', iconSize: 16, color: T.clayDeep(this.dark), weight: 1.7 })
+                Column({ space: 2 }) {
+                  Text(item.name).fontSize(FS.small).fontWeight(550).fontColor(T.ink(this.dark))
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                  Text(this.relative(item.updated_at)).fontSize(FS.caption).fontColor(T.ink3(this.dark))
+                }
+                .layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }
+              .width('100%').padding({ left: 12, right: 10, top: 8, bottom: 8 })
+              .onClick((): void => {
+                if (this.canPreview(item)) Nav.go('reader-file', item.path);
+                else Nav.tab('inbox');
+              })
+              if (index < this.recentIdeas().length - 1) {
+                Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 36 })
+              }
+            }
+          }, (item: InboxItem): string => item.path)
+        }
+        .backgroundColor(T.pane(this.dark)).borderRadius(R.card)
+        .border({ width: 1, color: T.rule(this.dark) }).width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  freshModule(): void {
+    Column({ space: 6 }) {
+      Row() {
+        SectionLabel({ text: '本周新增' })
+        Blank()
+        Text(this.freshPages().length.toString() + ' 个页面').fontSize(FS.caption).fontColor(T.ink3(this.dark))
+      }
+      .width('100%')
+      if (this.freshPages().length === 0) {
+        Text('过去 7 天还没有新页面。').fontSize(FS.caption).fontColor(T.ink3(this.dark)).width('100%')
+      } else {
+        Column() {
+          ForEach(this.freshPages().slice(0, 4), (page: PageMeta, index: number) => {
+            Column() {
+              Row({ space: 9 }) {
+                Column().width(6).height(6).borderRadius(3).backgroundColor(T.badgeColor(page.type, this.dark))
+                Text(page.title).fontSize(FS.small).fontWeight(550).fontColor(T.ink(this.dark))
+                  .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(this.relative(page.updated_at)).fontSize(FS.caption).fontColor(T.ink3(this.dark))
+              }
+              .width('100%').padding({ left: 12, right: 10, top: 8, bottom: 8 })
+              .onClick((): void => Nav.openPage(page.id))
+              if (index < Math.min(4, this.freshPages().length) - 1) {
+                Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 27 })
+              }
+            }
+          }, (page: PageMeta): string => page.id)
+        }
+        .backgroundColor(T.pane(this.dark)).borderRadius(R.card)
+        .border({ width: 1, color: T.rule(this.dark) }).width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  sectionsModule(): void {
+    Column({ space: 6 }) {
+      SectionLabel({ text: '分区导航' })
+      Column() {
+        ForEach(this.treeRoots, (node: TreeNode, index: number) => {
+          Column() {
+            Row({ space: 9 }) {
+              AppIcon({ name: 'folder', iconSize: 16, color: T.ink2(this.dark), weight: 1.7 })
+              Text(node.name).fontSize(FS.small).fontWeight(550).fontColor(T.ink(this.dark))
+                .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(node.count.toString()).fontSize(FS.caption).fontColor(T.ink3(this.dark))
+            }
+            .width('100%').padding({ left: 12, right: 10, top: 8, bottom: 8 })
+            .onClick((): void => Nav.tab('library'))
+            if (index < this.treeRoots.length - 1) {
+              Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 27 })
+            }
+          }
+        }, (node: TreeNode): string => node.path)
+      }
+      .backgroundColor(T.pane(this.dark)).borderRadius(R.card)
+      .border({ width: 1, color: T.rule(this.dark) }).width('100%')
+    }
+    .alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  roamModule(): void {
+    Column({ space: 6 }) {
+      SectionLabel({ text: '随机漫游' })
+      if (this.allPages.length === 0) {
+        Text('知识库还没有页面。').fontSize(FS.caption).fontColor(T.ink3(this.dark)).width('100%')
+      } else {
+        Row({ space: 10 }) {
+          AppIcon({ name: 'refresh', iconSize: 19, color: T.clayDeep(this.dark), weight: 1.6 })
+          Column({ space: 2 }) {
+            Text(this.roamPage().title).fontSize(FS.body).fontWeight(600).fontColor(T.ink(this.dark))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            Text(this.roamPage().path).fontSize(FS.caption).fontColor(T.ink3(this.dark))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          }
+          .alignItems(HorizontalAlign.Start).layoutWeight(1)
+          Text('换一篇').fontSize(FS.caption).fontColor(T.clayDeep(this.dark))
+            .onClick((): void => { this.roamIndex += 1; })
+        }
+        .width('100%').padding(12)
+        .backgroundColor(T.pane(this.dark)).borderRadius(R.card)
+        .border({ width: 1, color: T.rule(this.dark) })
+        .onClick((): void => Nav.openPage(this.roamPage().id))
+      }
+    }
+    .alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  systemModule(): void {
+    Column({ space: 6 }) {
+      SectionLabel({ text: '运行状态' })
+      Column({ space: 7 }) {
+        Row({ space: 8 }) {
+          Column().width(7).height(7).borderRadius(4)
+            .backgroundColor(this.syncState === 'error' ? T.danger(this.dark) : T.pine(this.dark))
+          Text(this.syncStateText()).fontSize(FS.small).fontWeight(600).fontColor(T.ink(this.dark))
+            .layoutWeight(1)
+          Text(this.modeLabel()).fontSize(FS.caption).fontColor(T.ink3(this.dark))
+        }
+        .width('100%')
+        Text(this.syncDetail === '' ? (this.modeLabel() + ' · 本机内容已就绪') : this.syncDetail)
+          .fontSize(FS.caption).fontColor(T.ink3(this.dark)).maxLines(2).width('100%')
+        Row({ space: 10 }) {
+          Text(this.statPages.toString() + ' 页面').fontSize(FS.caption).fontColor(T.ink2(this.dark))
+          Text(this.statFiles.toString() + ' 文件').fontSize(FS.caption).fontColor(T.ink2(this.dark))
+          Text(this.statInbox.toString() + ' 待整理').fontSize(FS.caption).fontColor(T.ink2(this.dark))
+          Blank()
+          Text('设置').fontSize(FS.caption).fontColor(T.clayDeep(this.dark))
+            .onClick((): void => Nav.tab('settings'))
+        }
+        .width('100%')
+      }
+      .width('100%').padding(12)
+      .backgroundColor(T.pane(this.dark)).borderRadius(R.card)
+      .border({ width: 1, color: T.rule(this.dark) })
+    }
+    .alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  syncModule(): void {
+    Column({ space: 6 }) {
+      Row() {
+        SectionLabel({ text: '多端同步状态' })
+        Blank()
+        if (Session.instance.isMember()) {
+          Text(this.syncingNow ? '同步中…' : '立即同步')
+            .fontSize(FS.caption).fontColor(T.clayDeep(this.dark))
+            .onClick((): void => { void this.syncNow(); })
+        }
+      }
+      .width('100%')
+      Column({ space: 7 }) {
+        if (!Session.instance.isMember()) {
+          Text(Session.instance.isHub() ? '中枢直连，不需要成员同步。' : '本机模式：绑定中枢后开始多端同步。')
+            .fontSize(FS.small).fontColor(T.ink2(this.dark)).width('100%')
+        } else {
+          Row({ space: 8 }) {
+            AppIcon({ name: 'sync', iconSize: 16, color: this.syncState === 'error' ? T.danger(this.dark) : T.clay(this.dark), weight: 1.7 })
+            Text(this.syncStateText()).fontSize(FS.small).fontWeight(600).fontColor(T.ink(this.dark))
+              .layoutWeight(1)
+            Text(this.syncPending.toString() + ' 项待推').fontSize(FS.caption).fontColor(T.ink3(this.dark))
+          }
+          .width('100%')
+          Text(this.syncPayloadText())
+            .fontSize(FS.caption).fontColor(T.ink3(this.dark)).maxLines(2).width('100%')
+          Text(this.syncLastAt === '' ? '尚未同步' : '上次同步 ' + this.relative(this.syncLastAt))
+            .fontSize(10).fontColor(T.ink3(this.dark)).width('100%')
+        }
+      }
+      .width('100%').padding(12)
+      .backgroundColor(T.pane(this.dark)).borderRadius(R.card)
+      .border({ width: 1, color: T.rule(this.dark) })
+    }
+    .alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  ringModule(): void {
+    Column({ space: 8 }) {
+      Row() {
+        SectionLabel({ text: '库占比' })
+        Blank()
+        Text(this.statPages.toString() + ' 页').fontSize(FS.caption).fontColor(T.ink3(this.dark))
+      }
+      .width('100%')
+      Row() {
+        Column().height(10).layoutWeight(Math.max(1, this.conceptCount()))
+          .backgroundColor(T.badgeColor('concept', this.dark))
+        Column().height(10).layoutWeight(Math.max(1, this.entityCount()))
+          .backgroundColor(T.badgeColor('entity', this.dark))
+        Column().height(10).layoutWeight(Math.max(1, this.statFiles))
+          .backgroundColor(T.badgeColor('raw', this.dark))
+      }
+      .width('100%').height(10).borderRadius(5).clip(true)
+      Row({ space: 12 }) {
+        this.legendDot('概念 ' + this.conceptCount().toString(), T.badgeColor('concept', this.dark))
+        this.legendDot('实体 ' + this.entityCount().toString(), T.badgeColor('entity', this.dark))
+        this.legendDot('资料 ' + this.statFiles.toString(), T.badgeColor('raw', this.dark))
+      }
+      .width('100%')
+    }
+    .alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  legendDot(label: string, color: string): void {
+    Row({ space: 5 }) {
+      Column().width(7).height(7).borderRadius(4).backgroundColor(color)
+      Text(label).fontSize(FS.caption).fontColor(T.ink2(this.dark))
+    }
+  }
+
+  @Builder
+  queueModule(): void {
+    Column({ space: 6 }) {
+      Row() {
+        SectionLabel({ text: '等待提炼' })
+        Blank()
+        Text(this.pendingItems().length.toString() + ' 项').fontSize(FS.caption).fontColor(T.ink3(this.dark))
+      }
+      .width('100%')
+      if (this.pendingItems().length === 0) {
+        Text('收集箱里没有待提炼的资料。').fontSize(FS.caption).fontColor(T.ink3(this.dark)).width('100%')
+      } else {
+        Column() {
+          ForEach(this.pendingItems().slice(0, 3), (item: InboxItem, index: number) => {
+            Column() {
+              Row({ space: 9 }) {
+                AppIcon({ name: this.iconOfInbox(item), iconSize: 16, color: T.ink2(this.dark), weight: 1.6 })
+                Text(item.name).fontSize(FS.small).fontColor(T.ink(this.dark)).layoutWeight(1)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text('待整理').fontSize(10).fontColor(T.clayDeep(this.dark))
+              }
+              .width('100%').padding({ left: 12, right: 10, top: 8, bottom: 8 })
+              .onClick((): void => Nav.tab('inbox'))
+              if (index < Math.min(3, this.pendingItems().length) - 1) {
+                Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 36 })
+              }
+            }
+          }, (item: InboxItem): string => item.path)
+        }
+        .backgroundColor(T.pane(this.dark)).borderRadius(R.card)
+        .border({ width: 1, color: T.rule(this.dark) }).width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  boardModule(): void {
+    Column({ space: 6 }) {
+      Row() {
+        SectionLabel({ text: '看板快照' })
+        Blank()
+        Text('打开看板').fontSize(FS.caption).fontColor(T.clayDeep(this.dark))
+          .onClick((): void => Nav.go('tasks'))
+      }
+      .width('100%')
+      if (this.boardGroups().length === 0) {
+        Text(Session.instance.isLocal() ? '任务看板由中枢 Agent 提炼，本机模式暂不可用。' :
+          '看板还没有提炼结果，点「打开看板」生成。')
+          .fontSize(FS.caption).fontColor(T.ink3(this.dark)).width('100%')
+      } else {
+        Row({ space: 8 }) {
+          ForEach(this.boardGroups().slice(0, 3), (group: TaskGroup) => {
+            Column({ space: 3 }) {
+              Text(group.cards.length.toString()).fontSize(20).fontWeight(650).fontColor(T.ink(this.dark))
+              Text(group.title).fontSize(FS.caption).fontColor(T.ink3(this.dark))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            }
+            .alignItems(HorizontalAlign.Start).layoutWeight(1).padding(10)
+            .backgroundColor(T.pane(this.dark)).borderRadius(R.card)
+            .border({ width: 1, color: T.rule(this.dark) })
+          }, (group: TaskGroup): string => group.title)
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  activityModule(): void {
+    Column({ space: 6 }) {
+      Row() {
+        SectionLabel({ text: '最近改动' })
+        Blank()
+        Text('全部').fontSize(FS.small).fontColor(T.ink3(this.dark))
+          .onClick((): void => Nav.tab('library'))
+      }
+      .width('100%')
+      Column() {
+        ForEach(this.sortedPages().slice(0, 5), (page: PageMeta, index: number) => {
+          Column() {
+            Row({ space: 9 }) {
+              Column().width(6).height(6).borderRadius(3).backgroundColor(T.badgeColor(page.type, this.dark))
+              Text(page.title).fontSize(FS.small).fontColor(T.ink(this.dark)).layoutWeight(1)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.relative(page.updated_at)).fontSize(FS.caption).fontColor(T.ink3(this.dark))
+            }
+            .width('100%').padding({ left: 12, right: 10, top: 8, bottom: 8 })
+            .onClick((): void => Nav.openPage(page.id))
+            if (index < Math.min(5, this.allPages.length) - 1) {
+              Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 27 })
+            }
+          }
+        }, (page: PageMeta): string => page.id)
+      }
+      .backgroundColor(T.pane(this.dark)).borderRadius(R.card)
+      .border({ width: 1, color: T.rule(this.dark) }).width('100%')
+    }
+    .alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  digestModule(): void {
+    Column({ space: 8 }) {
+      SectionLabel({ text: 'Agent 摘要' })
+      Row({ space: 10 }) {
+        AppIcon({ name: 'sparkles', iconSize: 19, color: T.clayDeep(this.dark), weight: 1.6 })
+        Column({ space: 3 }) {
+          Text('让 Agent 用一句话说清最近值得看什么').fontSize(FS.small).fontWeight(550)
+            .fontColor(T.ink(this.dark))
+          Text('最近 ' + this.weekly.toString() + ' 个页面有更新').fontSize(FS.caption).fontColor(T.ink3(this.dark))
+        }
+        .alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Text('总结').fontSize(FS.caption).fontWeight(650).fontColor(T.clayDeep(this.dark))
+          .onClick((): void => { this.summarizeRecent(); })
+      }
+      .width('100%').padding(12)
+      .backgroundColor(T.pane(this.dark)).borderRadius(R.card)
+      .border({ width: 1, color: T.rule(this.dark) })
+    }
+    .alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  private recentIdeas(): InboxItem[] {
+    const out: InboxItem[] = [];
+    for (const item of this.inboxItems) {
+      if (item.kind === 'idea' || item.category === '灵感' || item.path.indexOf('灵感') >= 0) out.push(item);
+    }
+    if (out.length > 0) return out.slice(0, 4);
+    return this.inboxItems.slice(0, 4);
+  }
+
+  private freshPages(): PageMeta[] {
+    const weekAgo = Date.now() - 7 * 86400000;
+    return this.allPages.filter((page: PageMeta): boolean => Date.parse(page.updated_at) >= weekAgo);
+  }
+
+  private sortedPages(): PageMeta[] {
+    return this.allPages.slice(0).sort((a: PageMeta, b: PageMeta): number =>
+      Date.parse(b.updated_at) - Date.parse(a.updated_at));
+  }
+
+  private roamPage(): PageMeta {
+    const index = Math.abs(this.roamIndex) % this.allPages.length;
+    return this.allPages[index];
+  }
+
+  private conceptCount(): number {
+    return this.allPages.filter((page: PageMeta): boolean => page.type === 'concept').length;
+  }
+
+  private entityCount(): number {
+    return this.allPages.filter((page: PageMeta): boolean =>
+      page.type === 'entity' || page.type === 'person' || page.type === 'customer').length;
+  }
+
+  private pendingItems(): InboxItem[] {
+    return this.inboxItems.filter((item: InboxItem): boolean =>
+      item.status === undefined || item.status === '' || item.status === 'pending');
+  }
+
+  private iconOfInbox(item: InboxItem): string {
+    if (item.video !== undefined && item.video !== null) return 'link';
+    if (item.ext === 'md' || item.ext === 'txt') return 'doc';
+    return 'file';
+  }
+
+  private canPreview(item: InboxItem): boolean {
+    const ext = item.ext;
+    return ext === 'md' || ext === 'markdown' || ext === 'txt' || ext === 'png' || ext === 'jpg' ||
+      ext === 'jpeg' || ext === 'gif' || ext === 'webp' || ext === 'svg' || ext === 'pdf';
+  }
+
+  private syncStateText(): string {
+    if (this.syncState === 'syncing') return '正在同步';
+    if (this.syncState === 'error') return '同步失败';
+    if (this.syncState === 'ok' || this.syncState === 'done') return '已同步';
+    return '等待同步';
+  }
+
+  private syncPayloadText(): string {
+    if (this.syncPayload !== null) {
+      if (this.syncPayload.error !== undefined && this.syncPayload.error !== '') return this.syncPayload.error;
+      const parts: string[] = [];
+      if (this.syncPayload.connected === true) parts.push('通道已连接');
+      if (this.syncPayload.linkChannel !== undefined && this.syncPayload.linkChannel !== '') {
+        parts.push(this.syncPayload.linkChannel);
+      }
+      if (this.syncPayload.linkLatencyMs !== undefined && this.syncPayload.linkLatencyMs > 0) {
+        parts.push(this.syncPayload.linkLatencyMs.toString() + 'ms');
+      }
+      if (parts.length > 0) return parts.join(' · ');
+    }
+    return this.syncDetail === '' ? '还没有同步记录。' : this.syncDetail;
+  }
+
+  /** 看板答案是 Agent 输出的 JSON/Markdown，按 TaskBoardAnswer 解析出分组。 */
+  private boardGroups(): TaskGroup[] {
+    if (this.boardState === null || this.boardState.answer === '') return [];
+    try {
+      const parsed = JSON.parse(this.boardState.answer) as TaskBoardAnswer;
+      if (parsed.groups === undefined || parsed.groups === null) return [];
+      return parsed.groups;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  private modeLabel(): string {
+    if (Session.instance.isHub()) return '中枢直连';
+    if (Session.instance.isMember()) return '成员同步';
+    return '仅本机';
+  }
+
+  private async syncNow(): Promise<void> {
+    if (this.syncingNow) return;
+    this.syncingNow = true;
+    try {
+      await SyncService.syncNow(undefined, false);
+      UI.toast('同步完成');
+      await this.load();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '同步失败');
+    } finally {
+      this.syncingNow = false;
+    }
+  }
+
+  private summarizeRecent(): void {
+    const titles: string[] = [];
+    for (const page of this.sortedPages().slice(0, 5)) titles.push(page.title);
+    const draft = titles.length === 0 ? '用一句话总结这个知识库最近值得看什么。' :
+      '用一句话总结最近值得看什么。最近改动的页面：' + titles.join('、') + '。';
+    AppStorage.setOrCreate('agentDraft', draft);
+    Nav.tab('agent');
   }
 
   @Builder

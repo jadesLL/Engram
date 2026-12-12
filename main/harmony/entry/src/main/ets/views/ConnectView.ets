@@ -1,8 +1,12 @@
+import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { Nav } from '../app/Nav';
 import { AppButton, AppInput, Chip, UI } from '../components/Ui';
 import { AppIcon } from '../components/AppIcon';
 import { Session } from '../data/Session';
 import { SyncService } from '../data/SyncService';
+import { parseInviteLink } from '../data/AppLinks';
 import { FS, R, S, T } from '../theme/Tokens';
 
 enum ConnectMode {
@@ -21,9 +25,64 @@ export struct ConnectView {
   @State busy: boolean = false;
   @State error: string = '';
   @StorageProp('dark') dark: boolean = false;
+  @StorageProp('pendingJoin') @Watch('onPendingJoin') pendingJoin: string = '';
+  @State scanning: boolean = false;
 
   aboutToAppear(): void {
     this.hubUrl = AppStorage.get<string>('hubUrl') ?? '';
+    this.consumeJoin(this.pendingJoin);
+  }
+
+  onPendingJoin(): void {
+    this.consumeJoin(this.pendingJoin);
+  }
+
+  /** 深链/扫码/粘贴都汇到一处：解析成功就切到成员绑定并填好两栏。 */
+  private consumeJoin(raw: string): void {
+    if (raw === '') return;
+    const invite = parseInviteLink(raw);
+    if (invite === null) {
+      this.error = '这不是有效的 Engram 邀请链接，应为 engram://join?hub=…&token=…';
+      AppStorage.setOrCreate('pendingJoin', '');
+      return;
+    }
+    this.mode = ConnectMode.Member;
+    this.hubUrl = invite.hubUrl;
+    this.token = invite.token;
+    this.error = '';
+    UI.toast(invite.name === '' ? '已识别邀请链接，确认后绑定' : '已识别「' + invite.name + '」的邀请链接');
+    AppStorage.setOrCreate('pendingJoin', '');
+  }
+
+  private async scanJoin(): Promise<void> {
+    if (this.scanning) return;
+    this.scanning = true;
+    this.error = '';
+    try {
+      const result = await scanBarcode.startScanForResult(getContext(this) as common.Context, {
+        scanTypes: [scanCore.ScanType.QR_CODE]
+      });
+      if (result.originalValue !== '') this.consumeJoin(result.originalValue);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : '扫码未完成';
+      if (message.toLowerCase().indexOf('cancel') < 0) this.error = '扫码失败：' + message;
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  private async pasteJoin(): Promise<void> {
+    try {
+      const data = await pasteboard.getSystemPasteboard().getData();
+      const text = data.getPrimaryText();
+      if (text === '') {
+        this.error = '剪贴板里没有文本';
+        return;
+      }
+      this.consumeJoin(text);
+    } catch (e) {
+      this.error = '读取剪贴板失败';
+    }
   }
 
   build() {
@@ -128,6 +187,22 @@ export struct ConnectView {
               password: true,
               onChange: (value: string): void => { this.token = value; }
             })
+            Row({ space: 8 }) {
+              AppButton({
+                label: this.scanning ? '扫码中…' : '扫码绑定',
+                icon: 'scan',
+                kind: 'secondary',
+                disabled: this.scanning,
+                onTap: (): void => { void this.scanJoin(); }
+              })
+              AppButton({
+                label: '粘贴邀请链接',
+                icon: 'link',
+                kind: 'secondary',
+                onTap: (): void => { void this.pasteJoin(); }
+              })
+            }
+            .width('100%')
             AppButton({
               label: '绑定并开始同步',
               kind: 'primary',

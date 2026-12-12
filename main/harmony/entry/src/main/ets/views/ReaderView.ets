@@ -1,4 +1,5 @@
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { AppIcon } from '../components/AppIcon';
 import { AppButton, Chip, LoadingRow, UI } from '../components/Ui';
 import { MarkdownView } from '../components/MarkdownView';
@@ -8,7 +9,7 @@ import { Repo } from '../data/Repo';
 import { Prefs } from '../data/Prefs';
 import { RelatedPageItem } from '../data/HubClient';
 import { Session } from '../data/Session';
-import { PageDetail } from '../data/Models';
+import { PageAsset, PageDetail } from '../data/Models';
 import { FS, R, S, T } from '../theme/Tokens';
 
 interface ReaderSection {
@@ -16,6 +17,13 @@ interface ReaderSection {
   level: number;
   text: string;
   index: number;
+}
+
+interface AssetItem {
+  asset: PageAsset;
+  uri: string;
+  pixelMap: image.PixelMap | null;
+  failed: boolean;
 }
 
 @Component
@@ -28,12 +36,24 @@ export struct ReaderView {
   @State related: RelatedPageItem[] = [];
   @State showOutline: boolean = false;
   @State showStyle: boolean = false;
+  @State showAssets: boolean = false;
+  @State assetCount: number = 0;
+  @State assetsLoading: boolean = false;
+  @State assetError: string = '';
+  @State assets: AssetItem[] = [];
   @State readScale: number = 1;
   @State readWidth: number = 760;
   private scroller: Scroller = new Scroller();
 
   aboutToAppear(): void {
     void this.load();
+  }
+
+  aboutToDisappear(): void {
+    for (const item of this.assets) {
+      if (item.pixelMap !== null) item.pixelMap.release();
+    }
+    this.assets = [];
   }
 
   async load(): Promise<void> {
@@ -51,6 +71,12 @@ export struct ReaderView {
         } catch (e) {
           this.related = [];
         }
+      }
+      try {
+        const payload = await Repo.pageAssets(this.pageId);
+        this.assetCount = payload.assets.length;
+      } catch (e) {
+        this.assetCount = 0;
       }
     } catch (e) {
       this.error = e instanceof Error ? e.message : '页面加载失败';
@@ -78,6 +104,9 @@ export struct ReaderView {
       }
       if (this.showStyle) {
         this.styleSheet()
+      }
+      if (this.showAssets) {
+        this.assetSheet()
       }
     }
     .width('100%')
@@ -149,6 +178,12 @@ export struct ReaderView {
             .fontColor(T.clayDeep(this.dark))
             .padding({ left: 5, right: 5, top: 4, bottom: 4 })
             .onClick((): void => { this.showStyle = true; })
+          Text(this.assetCount > 0 ? '图片 ' + this.assetCount.toString() : '图片')
+            .fontSize(FS.caption)
+            .fontWeight(600)
+            .fontColor(T.clayDeep(this.dark))
+            .padding({ left: 5, right: 5, top: 4, bottom: 4 })
+            .onClick((): void => { void this.openAssets(); })
           Text('导出')
             .fontSize(FS.caption)
             .fontWeight(600)
@@ -367,6 +402,122 @@ export struct ReaderView {
       }
       .width('100%')
     }
+  }
+
+  @Builder
+  assetSheet(): void {
+    SheetOverlay({
+      title: '页面图片',
+      onClose: (): void => { this.showAssets = false; }
+    }) {
+      Column({ space: 10 }) {
+        Text(this.assetCount === 0 ? '这页还没有引用图片。在编辑页粘贴或拖入图片后会出现在这里。' :
+          this.assetCount.toString() + ' 张图片 · 与正文里的 /media 引用同一份资产')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(18)
+          .width('100%')
+        if (this.assetsLoading) {
+          LoadingRow({ text: '正在从中枢取图…' })
+        }
+        if (this.assetError !== '') {
+          Text(this.assetError).fontSize(FS.small).fontColor(T.danger(this.dark)).width('100%')
+        }
+        ForEach(this.assets, (item: AssetItem) => {
+          Column({ space: 7 }) {
+            if (item.pixelMap !== null) {
+              Image(item.pixelMap)
+                .width('100%')
+                .constraintSize({ maxHeight: 300 })
+                .objectFit(ImageFit.Contain)
+                .borderRadius(8)
+                .backgroundColor(T.track(this.dark))
+            } else if (item.uri !== '') {
+              Image(item.uri)
+                .width('100%')
+                .constraintSize({ maxHeight: 300 })
+                .objectFit(ImageFit.Contain)
+                .borderRadius(8)
+                .backgroundColor(T.track(this.dark))
+            } else {
+              Row({ space: 6 }) {
+                AppIcon({ name: 'file', iconSize: 16, color: T.ink3(this.dark) })
+                Text(item.failed ? '这张图暂时取不到（可能是 SVG 或已从磁盘删除）' : '图片加载中…')
+                  .fontSize(FS.caption).fontColor(T.ink3(this.dark))
+              }
+              .width('100%').height(74).justifyContent(FlexAlign.Center)
+              .backgroundColor(T.track(this.dark)).borderRadius(8)
+            }
+            Row({ space: 8 }) {
+              Text(item.asset.name)
+                .fontSize(FS.caption)
+                .fontColor(T.ink2(this.dark))
+                .layoutWeight(1)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.sizeLabel(item.asset.size))
+                .fontSize(10).fontColor(T.ink3(this.dark))
+              if (!item.asset.referenced) {
+                Text('未引用').fontSize(10).fontColor(T.clayDeep(this.dark))
+              }
+            }
+            .width('100%')
+          }
+          .padding(8)
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.card)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .width('100%')
+        }, (item: AssetItem): string => item.asset.name)
+        if (this.assetCount > 0 && !this.assetsLoading && this.assets.length === 0) {
+          Text('没有可显示的图片文件')
+            .fontSize(FS.small).fontColor(T.ink3(this.dark)).width('100%')
+        }
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private async openAssets(): Promise<void> {
+    this.showAssets = true;
+    if (this.assetsLoading || this.assets.length > 0) return;
+    this.assetsLoading = true;
+    this.assetError = '';
+    try {
+      const payload = await Repo.pageAssets(this.pageId);
+      this.assetCount = payload.assets.length;
+      const items: AssetItem[] = [];
+      for (const asset of payload.assets) {
+        const item: AssetItem = { asset: asset, uri: '', pixelMap: null, failed: false };
+        if (Session.instance.isLocal()) {
+          item.uri = asset.url;
+        } else if (!asset.name.toLowerCase().endsWith('.svg') && asset.size <= 12 * 1024 * 1024) {
+          try {
+            const data = await Repo.session.hub.binary(asset.url);
+            const source = image.createImageSource(data);
+            item.pixelMap = await source.createPixelMap();
+            source.release();
+          } catch (e) {
+            item.failed = true;
+          }
+        } else {
+          item.failed = true;
+        }
+        items.push(item);
+        this.assets = items.slice(0);
+      }
+    } catch (e) {
+      this.assetError = e instanceof Error ? e.message : '图片资产加载失败';
+    } finally {
+      this.assetsLoading = false;
+    }
+  }
+
+  private sizeLabel(size: number): string {
+    if (size >= 1024 * 1024) return (size / (1024 * 1024)).toFixed(1) + ' MB';
+    if (size >= 1024) return (size / 1024).toFixed(0) + ' KB';
+    return size.toString() + ' B';
   }
 
   @Builder

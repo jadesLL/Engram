@@ -50,6 +50,8 @@ export struct CustomerResearchView {
   @State rulesError: string = '';
   @State rulesWorkflow: string = '';
   @State rulesTitles: string[] = [];
+  @State showEvidence: boolean = false;
+  @State evidenceTask: ResearchTask | null = null;
   private timer: number = -1;
 
   aboutToAppear(): void {
@@ -162,6 +164,9 @@ export struct CustomerResearchView {
       }
       if (this.showRules) {
         this.rulesSheet()
+      }
+      if (this.showEvidence) {
+        this.evidenceSheet()
       }
     }
     .width('100%')
@@ -493,6 +498,16 @@ export struct CustomerResearchView {
           .fontSize(FS.caption)
           .fontColor(T.ink3(this.dark))
       }
+      if (task.verdict !== undefined && task.verdict !== null) {
+        Text('查看核验证据与尝试记录')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(this.verdictColor(task))
+          .onClick((): void => {
+            this.evidenceTask = task;
+            this.showEvidence = true;
+          })
+      }
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
@@ -646,6 +661,72 @@ export struct CustomerResearchView {
       }
       .width('100%')
     }
+  }
+
+  @Builder
+  evidenceSheet(): void {
+    SheetOverlay({
+      title: '核验证据',
+      onClose: (): void => { this.showEvidence = false; }
+    }) {
+      if (this.evidenceTask === null || this.evidenceTask.verdict === undefined || this.evidenceTask.verdict === null) {
+        Text('这条调研没有核验记录。').fontSize(FS.small).fontColor(T.ink3(this.dark)).width('100%')
+      } else {
+        Column({ space: 10 }) {
+          Text(this.evidenceTask.customer)
+            .fontSize(FS.bodyLg).fontWeight(650).fontColor(T.ink(this.dark)).width('100%')
+          this.dataRow('核验状态', this.verdictTitle(this.evidenceTask))
+          this.dataRow('检索模式', this.evidenceTask.verdict.mode === 'web' ? '公开资料 + 知识库' :
+            (this.evidenceTask.verdict.mode === 'knowledge' ? '仅知识库' : this.evidenceTask.verdict.mode))
+          if (this.evidenceTask.verdict.method !== '') {
+            this.dataRow('核验方式', this.evidenceTask.verdict.method)
+          }
+          if (this.evidenceTask.verdict.fullName !== undefined && this.evidenceTask.verdict.fullName !== '') {
+            this.dataRow('核定主体', this.evidenceTask.verdict.fullName)
+          }
+          this.dataRow('来源数量', '公开 ' + this.evidenceTask.verdict.webSources.toString() +
+            ' · 知识库 ' + this.evidenceTask.verdict.kbSources.toString())
+          if (this.evidenceTask.verdict.reason !== '') {
+            Column({ space: 4 }) {
+              Text('结论理由').fontSize(FS.caption).fontWeight(650).fontColor(T.ink3(this.dark))
+              Text(this.evidenceTask.verdict.reason)
+                .fontSize(FS.small).fontColor(T.ink2(this.dark)).lineHeight(19).width('100%')
+            }
+            .alignItems(HorizontalAlign.Start).width('100%')
+          }
+          if (this.evidenceTask.verdict.attempts.length > 0) {
+            Column({ space: 5 }) {
+              Text('核验尝试').fontSize(FS.caption).fontWeight(650).fontColor(T.ink3(this.dark))
+              ForEach(this.evidenceTask.verdict.attempts, (attempt: string, index: number) => {
+                Row({ space: 7 }) {
+                  Text((index + 1).toString() + '.').fontSize(FS.caption).fontColor(T.ink3(this.dark))
+                  Text(attempt).fontSize(FS.caption).fontColor(T.ink2(this.dark)).layoutWeight(1)
+                }
+                .width('100%').alignItems(VerticalAlign.Top)
+              }, (attempt: string, index: number): string => index.toString() + ':' + attempt)
+            }
+            .alignItems(HorizontalAlign.Start).width('100%')
+          }
+          if (this.evidenceTask.path !== '') {
+            Text('报告：' + this.evidenceTask.path)
+              .fontSize(FS.caption).fontColor(T.ink3(this.dark)).width('100%')
+          }
+          Column().height(6)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('100%')
+      }
+    }
+  }
+
+  @Builder
+  dataRow(label: string, value: string): void {
+    Row({ space: 10 }) {
+      Text(label).fontSize(FS.caption).fontColor(T.ink3(this.dark)).width(72)
+      Text(value).fontSize(FS.small).fontColor(T.ink(this.dark)).layoutWeight(1)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
   }
 
   @Builder

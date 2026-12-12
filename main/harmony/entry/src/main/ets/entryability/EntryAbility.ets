@@ -6,6 +6,9 @@ import { Session } from '../data/Session';
 import { Nav } from '../app/Nav';
 import { SyncService } from '../data/SyncService';
 import { WindowChrome } from '../theme/WindowChrome';
+import { Notify } from '../data/Notify';
+import { AppLock } from '../data/AppLock';
+import { handleIncomingWant } from '../data/AppLinks';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'Engram';
@@ -15,9 +18,19 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('bootReady', false);
     AppStorage.setOrCreate('bootError', '');
     AppStorage.setOrCreate('navStack', '[{"route":"home","param":""}]');
+    AppStorage.setOrCreate('appForeground', true);
     const dark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     AppStorage.setOrCreate('systemDark', dark);
+    Notify.init(this.context);
+    handleIncomingWant(want);
     this.boot();
+  }
+
+  /** 应用已在运行时点通知、扫码/邀请链接或系统分享进来，走增量处理而不是重开进程。 */
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    handleIncomingWant(want);
+    AppStorage.setOrCreate('pendingVersion', Date.now());
+    void Notify.clear();
   }
 
   private async boot(): Promise<void> {
@@ -25,6 +38,11 @@ export default class EntryAbility extends UIAbility {
       const startedAt = Date.now();
       await LocalStore.instance.init(this.context);
       await Session.instance.init(this.context);
+      await AppLock.init();
+      if (AppLock.isEnabled() && Session.instance.configured) {
+        // 冷启动先上锁；凭证不可用时锁屏上仍有系统验证入口和关闭说明。
+        AppStorage.setOrCreate('appLocked', true);
+      }
       const hasContent = await LocalStore.instance.hasIndexedContent();
       let scanned: Promise<void> = Promise.resolve();
       if (!hasContent) {
@@ -79,10 +97,24 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    AppStorage.setOrCreate('appForeground', true);
+    void Notify.clear();
+    if (AppLock.isEnabled() && Session.instance.configured) {
+      const last = AppStorage.get<number>('lastBackgroundAt');
+      if (last !== undefined && Date.now() - last > 60000) {
+        // 后台超过 1 分钟回前台重新验证，避免切走一下就被锁。
+        AppLock.lock();
+      }
+    }
     if (Session.instance.isMember()) {
       // 回前台只做节流的增量对账；全量快照留给手动「立即同步」。
       void SyncService.syncNow(undefined, true);
     }
+  }
+
+  onBackground(): void {
+    AppStorage.setOrCreate('appForeground', false);
+    AppStorage.setOrCreate('lastBackgroundAt', Date.now());
   }
 
   /** 系统返回：先退导航栈，根层交还系统（回桌面/上一个 Ability）。 */

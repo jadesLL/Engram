@@ -2,7 +2,7 @@ import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
-import { FileMeta, InboxItem, LocalStats, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncOutboxItem, TreeNode } from './Models';
+import { FileMeta, InboxItem, LocalStats, PageAsset, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncOutboxItem, TreeNode } from './Models';
 
 interface ParsedPage {
   fields: Map<string, string>;
@@ -1057,6 +1057,42 @@ export class LocalStore {
 
   filePath(rel: string): string {
     return this.brain + '/' + rel;
+  }
+
+  /** 本地页面图片资产：assets/<pageId>/<name>，与中枢 /api/assets/:parentId 同口径。 */
+  listAssets(parentId: string): PageAsset[] {
+    const dir = this.brain + '/assets/' + parentId;
+    const out: PageAsset[] = [];
+    if (!fs.accessSync(dir)) return out;
+    try {
+      const names = fs.listFileSync(dir);
+      for (const name of names) {
+        const full = dir + '/' + name;
+        let stat: fs.Stat | null = null;
+        try {
+          stat = fs.statSync(full);
+        } catch (e) {
+          stat = null;
+        }
+        if (stat === null || !stat.isFile()) continue;
+        const dot = name.lastIndexOf('.');
+        const ext = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
+        out.push({
+          parentId: parentId,
+          name: name,
+          url: 'file://' + full,
+          path: 'assets/' + parentId + '/' + name,
+          ext: ext,
+          mime: '',
+          size: stat.size,
+          updatedAt: new Date(stat.mtime * 1000).toISOString(),
+          referenced: true
+        });
+      }
+    } catch (e) {
+      return out;
+    }
+    return out;
   }
 
   readFileText(rel: string): string {

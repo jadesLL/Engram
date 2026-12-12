@@ -5,6 +5,7 @@ import { SheetOverlay } from '../components/SheetOverlay';
 import { MarkdownView } from '../components/MarkdownView';
 import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
+import { Notify } from '../data/Notify';
 import { SessionPatchBody } from '../data/HubClient';
 import {
   AgentModelRoute, AgentRunInfo, ChatModelOption, ChatQuestion, ChatQuestionOption, ChatSession, SessionGroup, SessionPolicy
@@ -183,6 +184,7 @@ export struct AgentView {
   @State batchBusy: boolean = false;
   @State batchDeleteArmed: boolean = false;
   @State showBatchGroup: boolean = false;
+  @State dragSessionId: string = '';
   private stream: http.HttpRequest | null = null;
   private pollTimer: number = -1;
   private consumedInitial: boolean = false;
@@ -662,6 +664,15 @@ export struct AgentView {
                         } else {
                           void this.openSession(session);
                         }
+                      })
+                      .draggable(!this.batchMode)
+                      .onDragStart((): DragItemInfo => {
+                        this.dragSessionId = session.id;
+                        const info: DragItemInfo = {};
+                        return info;
+                      })
+                      .onDrop((event: DragEvent): void => {
+                        this.dropOnSession(session);
                       })
                       if (index < section.sessions.length - 1) {
                         Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 40 })
@@ -1812,7 +1823,13 @@ export struct AgentView {
     this.messages = snapshot.messages;
     this.toolCalls = snapshot.toolCalls === undefined ? [] : snapshot.toolCalls;
     this.subagents = snapshot.subagents === undefined ? [] : snapshot.subagents;
-    this.questions = snapshot.questions === undefined ? [] : snapshot.questions;
+    const incoming: ChatQuestion[] = snapshot.questions === undefined ? [] : snapshot.questions;
+    for (const question of incoming) {
+      if (question.status !== 'pending') continue;
+      const known = this.questions.find((item: ChatQuestion): boolean => item.id === question.id);
+      if (known === undefined) void Notify.question(question);
+    }
+    this.questions = incoming;
     if (this.active !== null) this.mergeSession(this.active);
   }
 
@@ -2026,11 +2043,14 @@ export struct AgentView {
 
   private upsertQuestion(question: ChatQuestion): void {
     const next: ChatQuestion[] = [];
+    let known = false;
     for (const item of this.questions) {
       if (item.id !== question.id) next.push(item);
+      else known = true;
     }
     if (question.status === 'pending') next.push(question);
     this.questions = next;
+    if (!known && question.status === 'pending') void Notify.question(question);
   }
 
   private async attachActiveRun(): Promise<void> {
@@ -2199,6 +2219,46 @@ export struct AgentView {
       if (group.id === session.groupId) return group.name;
     }
     return '未分组';
+  }
+
+  private dropOnSession(target: ChatSession): void {
+    const sourceId = this.dragSessionId;
+    this.dragSessionId = '';
+    if (sourceId === '' || sourceId === target.id) return;
+    const source = this.sessions.find((item: ChatSession): boolean => item.id === sourceId);
+    if (source === undefined) return;
+    const groupId = target.groupId === undefined || target.groupId === null ? '' : target.groupId;
+    const sourceGroup = source.groupId === undefined || source.groupId === null ? '' : source.groupId;
+    if (sourceGroup !== groupId) {
+      UI.toast('只能在同一分组内拖动排序');
+      return;
+    }
+    const peers: ChatSession[] = this.sessions.filter((item: ChatSession): boolean => {
+      if (item.archived === true) return false;
+      if (item.systemKey !== undefined && item.systemKey !== null && item.systemKey !== '') return false;
+      const itemGroup = item.groupId === undefined || item.groupId === null ? '' : item.groupId;
+      return itemGroup === groupId;
+    });
+    const from = peers.findIndex((item: ChatSession): boolean => item.id === sourceId);
+    const to = peers.findIndex((item: ChatSession): boolean => item.id === target.id);
+    if (from < 0 || to < 0) return;
+    const next = peers.slice(0);
+    const moved = next.splice(from, 1)[0];
+    next.splice(to, 0, moved);
+    const ids: string[] = [];
+    for (const item of next) ids.push(item.id);
+    void this.persistSessionOrder(ids, groupId);
+  }
+
+  private async persistSessionOrder(ids: string[], groupId: string): Promise<void> {
+    try {
+      const result = await Repo.session.hub.reorderSessions(ids, groupId);
+      this.sessions = result.sessions;
+      this.groups = result.sessionGroups;
+      UI.toast('顺序已更新');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '排序失败');
+    }
   }
 
   private async moveSessionOrder(session: ChatSession, delta: number): Promise<void> {

@@ -52,12 +52,63 @@ export struct ShellView {
   @StorageProp('cutoutRight') cutoutRight: number = 0;
   @StorageProp('syncDetail') syncDetail: string = '';
   @StorageLink('editorAgentDock') @Watch('onAgentDock') agentDock: boolean = false;
+  @StorageProp('pendingRoute') @Watch('onPendingRoute') pendingRoute: string = '';
+  @StorageProp('pendingShare') @Watch('onPendingShare') pendingShare: string = '';
+  @StorageProp('pendingJoin') @Watch('onPendingJoin') pendingJoin: string = '';
   @State viewWidth: number = 0;
   @State showNewPage: boolean = false;
   @State treeVersion: number = 0;
   @State showCommand: boolean = false;
   @State commandQuery: string = '';
   @State commandPages: PageMeta[] = [];
+
+  aboutToAppear(): void {
+    this.consumeRoute(this.pendingRoute);
+    this.consumeShare(this.pendingShare);
+    this.consumeJoin(this.pendingJoin);
+  }
+
+  onPendingRoute(): void {
+    this.consumeRoute(this.pendingRoute);
+  }
+
+  onPendingShare(): void {
+    this.consumeShare(this.pendingShare);
+  }
+
+  onPendingJoin(): void {
+    this.consumeJoin(this.pendingJoin);
+  }
+
+  /** 已配置的设备收到成员邀请：确认后回到连接页，由 ConnectView 预填并绑定。 */
+  private consumeJoin(raw: string): void {
+    if (raw === '') return;
+    AlertDialog.show({
+      title: '收到成员邀请',
+      message: '要切换到这条邀请的成员绑定吗？当前连接会被替换，本机内容与收集箱不会删除。',
+      primaryButton: {
+        value: '稍后',
+        action: (): void => { AppStorage.setOrCreate('pendingJoin', ''); }
+      },
+      secondaryButton: {
+        value: '去绑定',
+        action: (): void => { void Session.instance.requestConnect(); }
+      }
+    });
+  }
+
+  /** 通知点击 / 深链指定的落地页。 */
+  private consumeRoute(route: string): void {
+    if (route === '') return;
+    AppStorage.setOrCreate('pendingRoute', '');
+    Nav.tab(route);
+  }
+
+  /** 系统分享进来的链接/文本：切到收集箱，由 InboxView 打开收链接面板或直接落成文本稿。 */
+  private consumeShare(payload: string): void {
+    if (payload === '') return;
+    Nav.tab('inbox');
+  }
 
   private compact(): boolean {
     return this.viewWidth < BP.medium;

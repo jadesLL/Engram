@@ -1,6 +1,6 @@
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
-import { AgentModelRoute, AgentRunInfo, AgentStatus, AuthStatus, Capabilities, ConsoleModels, ConsoleStatus, ChatModelsPayload, ChatQuestion, ChatSession, ExistingReport, GraphPayload, ActiveRunsPayload, InboxAdoptResult, InboxAgentTaskResult, InboxConvertResult, InboxDerived, InboxListPayload, PageDetail, PageMeta, ResearchRules, ResearchTask, SearchHit, SessionGroup, SessionPolicy, SessionArrangeResult, SessionsOverview, SpeechAsrPayload, SpeechStatus, TaskBoardState, VideoSettings, UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload } from './Models';
+import { AgentModelRoute, AgentRunInfo, AgentStatus, AuthStatus, Capabilities, ConsoleModels, ConsolePluginsPayload, ConsolePresetsPayload, ConsoleStatus, ChatModelsPayload, ChatQuestion, ChatSession, ExistingReport, GraphPayload, ActiveRunsPayload, InboxAdoptResult, InboxAgentTaskResult, InboxConvertResult, InboxDerived, InboxListPayload, PageAssetsPayload, PageDetail, PageMeta, ResearchRules, ResearchTask, SearchHit, SessionGroup, SessionPolicy, SessionArrangeResult, SessionsOverview, SpeechAsrPayload, SpeechStatus, SyncInvitePayload, SyncPeersPayload, TaskBoardState, VideoSettings, UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload } from './Models';
 
 const PATCH_METHOD: http.RequestMethod = 'PATCH' as http.RequestMethod;
 
@@ -287,6 +287,40 @@ export class HubClient {
     return JSON.parse(text) as ConsoleModels;
   }
 
+  async consolePlugins(): Promise<ConsolePluginsPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/agent-console/plugins');
+    return JSON.parse(text) as ConsolePluginsPayload;
+  }
+
+  async toggleConsolePlugin(kind: string, id: string, enabled: boolean): Promise<ConsolePluginsPayload> {
+    const body: ConsolePluginToggleBody = { kind: kind, id: id, enabled: enabled };
+    const text = await this.json(PATCH_METHOD, '/api/agent-console/plugins/toggle', body);
+    return JSON.parse(text) as ConsolePluginsPayload;
+  }
+
+  async consolePresets(): Promise<ConsolePresetsPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/agent-console/presets');
+    return JSON.parse(text) as ConsolePresetsPayload;
+  }
+
+  async saveConsolePresetDefault(id: string, revision: number): Promise<ConsolePresetsPayload> {
+    const body: ConsolePresetDefaultBody = { id: id, expectedRevision: revision };
+    const text = await this.json(http.RequestMethod.PUT, '/api/agent-console/presets/default', body);
+    return JSON.parse(text) as ConsolePresetsPayload;
+  }
+
+  async syncPeers(): Promise<SyncPeersPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/sync/peers');
+    return JSON.parse(text) as SyncPeersPayload;
+  }
+
+  async syncInvite(peerId: string): Promise<SyncInvitePayload> {
+    const body: SyncInviteBody = { origin: this.baseUrl };
+    const text = await this.json(http.RequestMethod.POST,
+      '/api/sync/peers/' + encodeURIComponent(peerId) + '/invite', body);
+    return JSON.parse(text) as SyncInvitePayload;
+  }
+
   async speechStatus(): Promise<SpeechStatus> {
     const text = await this.json(http.RequestMethod.GET, '/api/speech/status');
     return JSON.parse(text) as SpeechStatus;
@@ -350,6 +384,12 @@ export class HubClient {
   async page(id: string): Promise<PageDetail> {
     const text = await this.json(http.RequestMethod.GET, '/api/pages/' + encodeURIComponent(id));
     return JSON.parse(text) as PageDetail;
+  }
+
+  async pageAssets(id: string): Promise<PageAssetsPayload> {
+    const text = await this.json(http.RequestMethod.GET,
+      '/api/assets/' + encodeURIComponent(id));
+    return JSON.parse(text) as PageAssetsPayload;
   }
 
   async related(id: string): Promise<RelatedPayload> {
@@ -888,6 +928,21 @@ interface ConsoleProviderBody {
   apiKey: string;
   models: ConsoleProviderModelBody[];
   expectedRevision: number;
+}
+
+interface ConsolePluginToggleBody {
+  kind: string;
+  id: string;
+  enabled: boolean;
+}
+
+interface ConsolePresetDefaultBody {
+  id: string;
+  expectedRevision: number;
+}
+
+interface SyncInviteBody {
+  origin: string;
 }
 
 interface PageSaveBody {

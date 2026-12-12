@@ -1,5 +1,8 @@
 import { bundleManager } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
+import { generateBarcode, scanCore } from '@kit.ScanKit';
 import { AppIcon } from '../components/AppIcon';
 import { AppButton, EngramPanel, LoadingRow, SectionLabel, UI } from '../components/Ui';
 import { SheetOverlay } from '../components/SheetOverlay';
@@ -7,9 +10,14 @@ import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
 import { Session } from '../data/Session';
 import { SyncService } from '../data/SyncService';
+import { Notify } from '../data/Notify';
+import { AppLock } from '../data/AppLock';
+import { Prefs } from '../data/Prefs';
 import {
-  AgentStatus, ConsoleCustomProvider, ConsoleModelOption, ConsoleModels, ConsoleStatus, FeatureFlags,
-  SpeechAsrPayload, SpeechProtocol, SpeechStatus, UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload
+  AgentStatus, ConsoleCustomProvider, ConsoleModelOption, ConsoleModels, ConsolePluginEntry,
+  ConsolePluginsPayload, ConsolePreset, ConsolePresetsPayload, ConsoleStatus, FeatureFlags,
+  SpeechAsrPayload, SpeechProtocol, SpeechStatus, SyncInvitePayload, SyncPeer, UpdateCheckPayload,
+  UpdateStatePayload, VideoConfigPayload
 } from '../data/Models';
 import { BoardConfigPayload, RestoreResult, SyncLogEntry, TrashItem } from '../data/HubClient';
 import { FS, R, S, T } from '../theme/Tokens';
@@ -52,6 +60,9 @@ export struct SettingsView {
   @State agentStatus: AgentStatus | null = null;
   @State consoleStatus: ConsoleStatus | null = null;
   @State consoleModels: ConsoleModels | null = null;
+  @State consolePlugins: ConsolePluginsPayload | null = null;
+  @State consolePresets: ConsolePresetsPayload | null = null;
+  @State consolePluginBusy: string = '';
   @State speech: SpeechStatus | null = null;
   @State speechPayload: SpeechAsrPayload | null = null;
   @State video: VideoConfigPayload | null = null;
@@ -115,11 +126,45 @@ export struct SettingsView {
   @State backupName: string = '';
   @State backupMessage: string = '';
   @State backupError: string = '';
+  @State notifyOn: boolean = true;
+  @State lockOn: boolean = false;
+  @State showInvite: boolean = false;
+  @State inviteLoading: boolean = false;
+  @State inviteError: string = '';
+  @State invitePeers: SyncPeer[] = [];
+  @State invitePeerId: string = '';
+  @State inviteLink: string = '';
+  @State inviteQr: image.PixelMap | null = null;
 
   aboutToAppear(): void {
     void this.loadStats();
     this.loadVersion();
     void this.loadRemote();
+    void this.loadLocalToggles();
+  }
+
+  private async loadLocalToggles(): Promise<void> {
+    this.notifyOn = await Prefs.getBool('notifyAgentQuestion', true);
+    this.lockOn = await Prefs.getBool('appLock', false);
+  }
+
+  private async toggleNotify(on: boolean): Promise<void> {
+    this.notifyOn = on;
+    await Notify.setEnabled(on);
+    if (on) UI.toast('已开启；应用在后台收到 Agent 提问时会发通知');
+  }
+
+  private async toggleLock(on: boolean): Promise<void> {
+    if (on) {
+      const ok = await AppLock.enable();
+      this.lockOn = AppLock.isEnabled();
+      if (!ok) UI.toast('未完成系统验证，或设备还没有录入 PIN/指纹/人脸');
+      else UI.toast('应用锁已开启');
+    } else {
+      await AppLock.disable();
+      this.lockOn = false;
+      UI.toast('应用锁已关闭');
+    }
   }
 
   loadVersion(): void {
@@ -323,6 +368,9 @@ export struct SettingsView {
       }
       if (this.showProviderEdit) {
         this.providerSheet()
+      }
+      if (this.showInvite) {
+        this.inviteSheet()
       }
     }
     .width('100%')
@@ -601,7 +649,15 @@ export struct SettingsView {
             (): void => { this.showBoard = true; })
           this.moreRow('sync', '同步日志', '查看最近的推送、对账与失败记录',
             (): void => { void this.openSyncLog(); })
+          this.switchRow('agent', 'Agent 提问通知',
+            this.notifyOn ? '应用在后台时，Agent 需要你拍板会发系统通知' : '关闭后只在应用内显示提问',
+            this.notifyOn, (on: boolean): void => { void this.toggleNotify(on); })
+          this.switchRow('lock', '应用锁',
+            this.lockOn ? '启动或后台超过 1 分钟回来需系统验证' : '用系统 PIN / 指纹 / 人脸保护本机知识库',
+            this.lockOn, (on: boolean): void => { void this.toggleLock(on); })
           if (this.mode === 'hub') {
+            this.moreRow('scan', '成员邀请二维码', '给成员设备生成扫码绑定二维码',
+              (): void => { void this.openInvite(); })
             this.moreRow('server', 'Agent 控制台', '默认模型、提供商与 API Key',
               (): void => { void this.openConsole(); })
             this.moreRow('download', '备份与恢复', '导出整库 zip；恢复需重启中枢',
@@ -622,8 +678,7 @@ export struct SettingsView {
   }
 
   @Builder
-  moreRow(icon: string, label: string, detail: string, action: () => void): void {
-    Row({ space: 10 }) {
+  moreRow(icon: string, label: string, detail: string, action: () => void): void {    Row({ space: 10 }) {
       Row() {
         AppIcon({ name: icon, iconSize: 17, color: T.ink2(this.dark), weight: 1.7 })
       }
@@ -649,6 +704,37 @@ export struct SettingsView {
     .width('100%')
     .padding({ top: 8, bottom: 8 })
     .onClick((): void => action())
+  }
+
+  @Builder
+  switchRow(icon: string, label: string, detail: string, value: boolean,
+    onChange: (on: boolean) => void): void {
+    Row({ space: 10 }) {
+      Row() {
+        AppIcon({ name: icon, iconSize: 17, color: T.ink2(this.dark), weight: 1.7 })
+      }
+      .width(32).height(32)
+      .borderRadius(7)
+      .backgroundColor(T.track(this.dark))
+      .justifyContent(FlexAlign.Center)
+      Column({ space: 2 }) {
+        Text(label)
+          .fontSize(FS.body)
+          .fontWeight(600)
+          .fontColor(T.ink(this.dark))
+        Text(detail)
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .maxLines(2)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      Toggle({ type: ToggleType.Switch, isOn: value })
+        .selectedColor(T.clay(this.dark))
+        .onChange((on: boolean): void => onChange(on))
+    }
+    .width('100%')
+    .padding({ top: 8, bottom: 8 })
   }
 
   @Builder
@@ -1395,6 +1481,108 @@ export struct SettingsView {
             .padding({ top: 7, bottom: 7 })
             .border({ width: { bottom: 1 }, color: T.rule(this.dark) })
           }, (provider: ConsoleCustomProvider): string => provider.id)
+
+          if (this.consolePresets !== null && this.consolePresets.presets.length > 0) {
+            Divider().color(T.rule(this.dark)).strokeWidth(1)
+            Text('Agent 预设')
+              .fontSize(FS.caption)
+              .fontWeight(650)
+              .fontColor(T.ink3(this.dark))
+              .width('100%')
+            ForEach(this.consolePresets.presets, (preset: ConsolePreset) => {
+              Row({ space: 8 }) {
+                Row() {
+                  if (this.consolePresets !== null && this.consolePresets.selected === preset.id) {
+                    AppIcon({ name: 'check', iconSize: 11, color: T.onAction(this.dark), weight: 2.2 })
+                  }
+                }
+                .width(20).height(20)
+                .borderRadius(10)
+                .justifyContent(FlexAlign.Center)
+                .border({
+                  width: 1.5,
+                  color: this.consolePresets !== null && this.consolePresets.selected === preset.id
+                    ? T.action(this.dark) : T.rule2(this.dark)
+                })
+                .backgroundColor(this.consolePresets !== null && this.consolePresets.selected === preset.id
+                  ? T.action(this.dark) : 'rgba(0,0,0,0)')
+                Column({ space: 2 }) {
+                  Row({ space: 6 }) {
+                    Text(preset.title)
+                      .fontSize(FS.small)
+                      .fontWeight(600)
+                      .fontColor(T.ink(this.dark))
+                    if (preset.tag !== undefined && preset.tag !== '') {
+                      Text(preset.tag)
+                        .fontSize(10)
+                        .fontColor(T.clayDeep(this.dark))
+                    }
+                    if (preset.broken !== undefined && preset.broken !== '') {
+                      Text('不可用')
+                        .fontSize(10)
+                        .fontColor(T.danger(this.dark))
+                    }
+                  }
+                  Text(preset.description)
+                    .fontSize(10)
+                    .fontColor(T.ink3(this.dark))
+                    .maxLines(2)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+              }
+              .width('100%')
+              .padding({ top: 7, bottom: 7 })
+              .onClick((): void => { void this.pickConsolePreset(preset); })
+            }, (preset: ConsolePreset): string => preset.id)
+          }
+
+          if (this.consolePlugins !== null) {
+            Divider().color(T.rule(this.dark)).strokeWidth(1)
+            Row({ space: 6 }) {
+              Text('插件')
+                .fontSize(FS.caption)
+                .fontWeight(650)
+                .fontColor(T.ink3(this.dark))
+                .layoutWeight(1)
+              Text(this.consolePlugins.inventory.length.toString() + ' 个')
+                .fontSize(10)
+                .fontColor(T.ink3(this.dark))
+            }
+            .width('100%')
+            ForEach(this.consolePlugins.inventory, (entry: ConsolePluginEntry) => {
+              Row({ space: 8 }) {
+                AppIcon({ name: 'server', iconSize: 16, color: T.ink2(this.dark), weight: 1.6 })
+                Column({ space: 2 }) {
+                  Text(entry.title)
+                    .fontSize(FS.small)
+                    .fontWeight(600)
+                    .fontColor(T.ink(this.dark))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                  Text(entry.status + (entry.description !== '' ? ' · ' + entry.description : ''))
+                    .fontSize(10)
+                    .fontColor(T.ink3(this.dark))
+                    .maxLines(2)
+                    .width('100%')
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+                if (this.consolePluginBusy === entry.entryId) {
+                  LoadingProgress().width(16).height(16).color(T.clay(this.dark))
+                } else {
+                  Toggle({ type: ToggleType.Switch, isOn: entry.enabled })
+                    .selectedColor(T.clay(this.dark))
+                    .enabled(this.consolePlugins !== null && this.consolePlugins.writable === true)
+                    .onChange((): void => { void this.toggleConsolePlugin(entry); })
+                }
+              }
+              .width('100%')
+              .padding({ top: 7, bottom: 7 })
+              .border({ width: { bottom: 1 }, color: T.rule(this.dark) })
+            }, (entry: ConsolePluginEntry): string => entry.entryId)
+          }
         }
         if (this.consoleError !== '') {
           Text(this.consoleError)
@@ -1405,6 +1593,142 @@ export struct SettingsView {
         Column().height(8)
       }
       .width('100%')
+    }
+  }
+
+  @Builder
+  inviteSheet(): void {
+    SheetOverlay({
+      title: '成员邀请二维码',
+      onClose: (): void => {
+        if (this.inviteQr !== null) {
+          this.inviteQr.release();
+          this.inviteQr = null;
+        }
+        this.showInvite = false;
+      }
+    }) {
+      Column({ space: 10 }) {
+        Text('选择一台成员设备，生成带绑定令牌的二维码。对方打开 Engram → 成员绑定 → 扫码绑定即可。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(18)
+          .width('100%')
+        if (this.inviteLoading) {
+          LoadingRow({ text: '正在读取成员…' })
+        }
+        if (this.inviteError !== '') {
+          Text(this.inviteError).fontSize(FS.small).fontColor(T.danger(this.dark)).width('100%')
+        }
+        if (this.invitePeers.length === 0 && !this.inviteLoading) {
+          Text('还没有成员设备。请先在桌面/Docker 中枢的「多端同步」里添加成员。')
+            .fontSize(FS.small).fontColor(T.ink3(this.dark)).width('100%')
+        }
+        ForEach(this.invitePeers, (peer: SyncPeer) => {
+          Row({ space: 8 }) {
+            AppIcon({ name: 'server', iconSize: 16, color: T.ink2(this.dark), weight: 1.6 })
+            Column({ space: 2 }) {
+              Text(peer.name).fontSize(FS.small).fontWeight(600).fontColor(T.ink(this.dark))
+              Text(peer.online ? '在线' : '离线 · ' +
+                (peer.last_seen_at === null || peer.last_seen_at === '' ? '从未连接' : peer.last_seen_at))
+                .fontSize(10).fontColor(peer.online ? T.pine(this.dark) : T.ink3(this.dark))
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            Text(this.invitePeerId === peer.id ? '刷新二维码' : '生成二维码')
+              .fontSize(FS.caption)
+              .fontColor(T.clayDeep(this.dark))
+              .onClick((): void => { void this.makeInvite(peer); })
+          }
+          .width('100%')
+          .padding({ top: 7, bottom: 7 })
+          .border({ width: { bottom: 1 }, color: T.rule(this.dark) })
+        }, (peer: SyncPeer): string => peer.id)
+        if (this.inviteQr !== null) {
+          Column({ space: 8 }) {
+            Image(this.inviteQr)
+              .width(220).height(220)
+              .objectFit(ImageFit.Contain)
+              .backgroundColor('#FFFFFF')
+              .borderRadius(8)
+            Text('二维码含绑定令牌，请只发给这台设备。')
+              .fontSize(10).fontColor(T.ink3(this.dark))
+            Row({ space: 8 }) {
+              AppButton({
+                label: '复制邀请链接',
+                icon: 'link',
+                kind: 'secondary',
+                onTap: (): void => { void this.copyInvite(); }
+              })
+              AppButton({
+                label: '刷新',
+                icon: 'refresh',
+                kind: 'secondary',
+                onTap: (): void => {
+                  const peer = this.invitePeers.find((item: SyncPeer): boolean => item.id === this.invitePeerId);
+                  if (peer !== undefined) void this.makeInvite(peer);
+                }
+              })
+            }
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding({ top: 6 })
+        }
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private async openInvite(): Promise<void> {
+    this.showInvite = true;
+    this.inviteLoading = true;
+    this.inviteError = '';
+    this.invitePeerId = '';
+    this.inviteLink = '';
+    if (this.inviteQr !== null) {
+      this.inviteQr.release();
+      this.inviteQr = null;
+    }
+    try {
+      const payload = await Repo.hub().syncPeers();
+      this.invitePeers = payload.peers;
+    } catch (e) {
+      this.inviteError = e instanceof Error ? e.message : '成员列表读取失败';
+    } finally {
+      this.inviteLoading = false;
+    }
+  }
+
+  private async makeInvite(peer: SyncPeer): Promise<void> {
+    if (this.invitePeerId === peer.id && this.inviteQr !== null) return;
+    this.inviteError = '';
+    try {
+      const payload: SyncInvitePayload = await Repo.hub().syncInvite(peer.id);
+      this.invitePeerId = peer.id;
+      this.inviteLink = payload.link;
+      if (this.inviteQr !== null) {
+        this.inviteQr.release();
+        this.inviteQr = null;
+      }
+      this.inviteQr = await generateBarcode.createBarcode(payload.qrText, {
+        scanType: scanCore.ScanType.QR_CODE,
+        width: 520,
+        height: 520
+      });
+    } catch (e) {
+      this.inviteError = e instanceof Error ? e.message : '二维码生成失败';
+    }
+  }
+
+  private async copyInvite(): Promise<void> {
+    if (this.inviteLink === '') return;
+    try {
+      await pasteboard.getSystemPasteboard().setData(pasteboard.createPlainTextData(this.inviteLink));
+      UI.toast('邀请链接已复制');
+    } catch (e) {
+      UI.toast('复制失败');
     }
   }
 
@@ -1500,6 +1824,50 @@ export struct SettingsView {
       await this.reloadConsoleModels();
     } else if (this.consoleModels.official !== null) {
       this.consoleBaseUrl = this.consoleModels.official.baseURL.value;
+    }
+    await this.reloadConsoleExtras();
+  }
+
+  private async reloadConsoleExtras(): Promise<void> {
+    if (this.consolePlugins === null) {
+      try {
+        this.consolePlugins = await Repo.hub().consolePlugins();
+      } catch (e) {
+        this.consolePlugins = null;
+      }
+    }
+    if (this.consolePresets === null) {
+      try {
+        this.consolePresets = await Repo.hub().consolePresets();
+      } catch (e) {
+        this.consolePresets = null;
+      }
+    }
+  }
+
+  private async toggleConsolePlugin(entry: ConsolePluginEntry): Promise<void> {
+    if (this.consolePluginBusy !== '' || this.consolePlugins === null || this.consolePlugins.writable !== true) return;
+    this.consolePluginBusy = entry.entryId;
+    const next = !entry.enabled;
+    try {
+      this.consolePlugins = await Repo.hub().toggleConsolePlugin('bundle', entry.entryId, next);
+      UI.toast(entry.title + (next ? ' 已启用' : ' 已停用'));
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '插件开关失败');
+    } finally {
+      this.consolePluginBusy = '';
+    }
+  }
+
+  private async pickConsolePreset(preset: ConsolePreset): Promise<void> {
+    if (this.consolePresets === null || this.consolePresets.writable !== true) return;
+    if (this.consolePresets.selected === preset.id) return;
+    try {
+      this.consolePresets = await Repo.hub().saveConsolePresetDefault(
+        preset.id, this.consolePresets.revision);
+      UI.toast('新任务默认使用「' + preset.title + '」');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '预设保存失败');
     }
   }
 

@@ -114,6 +114,8 @@ export class IconPath {
         return 'M4 12 A8 8 0 1 0 6.3 6.3 M4 4 L4 9 L9 9 M12 8 L12 12 L15 14';
       case 'lock':
         return 'M6 11 L18 11 L18 21 L6 21 Z M9 11 L9 7 C9 5.3 10.3 4 12 4 C13.7 4 15 5.3 15 7 L15 11 M12 15 L12 17';
+      case 'scan':
+        return 'M4 9 L4 4 L9 4 M15 4 L20 4 L20 9 M20 15 L20 20 L15 20 M9 20 L4 20 L4 15 M4 12 L20 12';
       case 'cloud':
         return 'M7 18 A4 4 0 0 1 7 10 A5.5 5.5 0 0 1 17.6 10.2 A3.9 3.9 0 0 1 17 18 Z';
       case 'inbox-arrow':

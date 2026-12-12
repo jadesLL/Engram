@@ -5,6 +5,7 @@ import { SheetOverlay } from '../components/SheetOverlay';
 import { MarkdownView } from '../components/MarkdownView';
 import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
+import { SharedPayload } from '../data/AppLinks';
 import {
   InboxAgentTaskResult, InboxConvertResult, InboxCounts, InboxDerived, InboxItem
 } from '../data/Models';
@@ -49,10 +50,49 @@ export struct InboxView {
   @State selectedPaths: string[] = [];
   @State batchBusy: boolean = false;
   @State batchDeleteArmed: boolean = false;
+  @StorageProp('pendingShare') @Watch('onPendingShare') pendingShare: string = '';
   private timer: number = -1;
 
   aboutToAppear(): void {
     void this.load();
+    this.consumeShare(this.pendingShare);
+  }
+
+  onPendingShare(): void {
+    this.consumeShare(this.pendingShare);
+  }
+
+  /** 系统分享：有链接就先开「收链接」确认，纯文本直接落成一条收集箱稿件。 */
+  private consumeShare(raw: string): void {
+    if (raw === '') return;
+    AppStorage.setOrCreate('pendingShare', '');
+    try {
+      const payload = JSON.parse(raw) as SharedPayload;
+      if (payload.url !== '') {
+        this.urlInput = payload.url;
+        this.showUrlSheet = true;
+        return;
+      }
+      if (payload.text !== '') void this.saveSharedText(payload);
+    } catch (e) {
+      UI.toast('分享内容解析失败');
+    }
+  }
+
+  private async saveSharedText(payload: SharedPayload): Promise<void> {
+    const title = payload.title !== '' ? payload.title : '分享文本';
+    const stamp = new Date();
+    const name = title.replace(/[\\/:*?"<>|]/g, '-').substring(0, 40) + '-' +
+      stamp.getFullYear().toString() + ('0' + (stamp.getMonth() + 1).toString()).slice(-2) +
+      ('0' + stamp.getDate().toString()).slice(-2) + '.md';
+    try {
+      await Repo.saveInboxText(name, payload.text);
+      UI.toast('已从分享收进收集箱');
+      Nav.tab('inbox');
+      await this.load();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '分享内容保存失败');
+    }
   }
 
   aboutToDisappear(): void {
@@ -319,6 +359,18 @@ export struct InboxView {
                       this.openMenu(item);
                     }
                   })
+                  .gesture(
+                    PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
+                      .onActionEnd((event: GestureEvent): void => {
+                        if (this.batchMode) return;
+                        // 左滑打开整理菜单，右滑直接执行主操作（转换 / 入库）。
+                        if (event.offsetX < -60) {
+                          this.openMenu(item);
+                        } else if (event.offsetX > 60 && this.primaryLabel(item) !== '') {
+                          void this.doPrimary(item);
+                        }
+                      })
+                  )
                   if (index < this.visibleItems().length - 1) {
                     Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 40 })
                   }

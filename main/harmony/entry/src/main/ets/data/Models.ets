@@ -273,11 +273,59 @@ export interface SyncOutboxItem {
   created_at: string;
 }
 
+export interface SyncPeer {
+  id: string;
+  name: string;
+  node_label: string;
+  online: boolean;
+  last_seen_at: string | null;
+  last_seq: number;
+  created_at: string;
+  token: string;
+}
+
+export interface SyncPeersPayload {
+  peers: SyncPeer[];
+}
+
+export interface SyncInvitePayload {
+  ok: boolean;
+  link: string;
+  qrText: string;
+  hubUrl: string;
+  name: string;
+}
+
 export interface PageLinkRow {
   id: string;
   title: string;
   path: string;
   content: string;
+}
+
+/** 页面引用的图片资产（中枢 `/api/assets/:parentId` 与本地 assets 目录同口径）。 */
+export interface PageAsset {
+  parentId: string;
+  name: string;
+  url: string;
+  path: string;
+  ext: string;
+  mime: string;
+  size: number;
+  updatedAt: string;
+  referenced: boolean;
+  sourceUrl?: string;
+}
+
+export interface AssetParent {
+  id: string;
+  title: string;
+}
+
+export interface PageAssetsPayload {
+  parent: AssetParent;
+  assets: PageAsset[];
+  remoteImages: string[];
 }
 
 export interface TaskCard {
@@ -523,6 +571,60 @@ export interface ConsoleModels {
   official: ConsoleOfficial | null;
   customProviders?: ConsoleCustomProvider[];
   apiProtocols?: string[];
+}
+
+export interface ConsolePluginField {
+  key: string;
+  label: string;
+  hint: string;
+  type: string;
+  value?: string | number | boolean;
+  configured?: boolean;
+  ref?: string;
+  placeholder?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+export interface ConsolePluginCard {
+  key: string;
+  title: string;
+  description: string;
+  icon: string;
+  fields: ConsolePluginField[];
+  revisions?: Record<string, number>;
+}
+
+export interface ConsolePluginEntry {
+  entryId: string;
+  title: string;
+  description: string;
+  module: string;
+  enabled: boolean;
+  status: string;
+  scope: string;
+}
+
+export interface ConsolePluginsPayload {
+  writable: boolean;
+  cards: ConsolePluginCard[];
+  inventory: ConsolePluginEntry[];
+}
+
+export interface ConsolePreset {
+  id: string;
+  title: string;
+  description: string;
+  tag?: string;
+  broken?: string;
+}
+
+export interface ConsolePresetsPayload {
+  writable: boolean;
+  selected: string;
+  revision: number;
+  presets: ConsolePreset[];
 }
 
 export interface SpeechProtocol {
