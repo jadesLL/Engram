@@ -1,5 +1,5 @@
 import { http } from '@kit.NetworkKit';
-import { HubClient, FileMetaLite, FilePreviewPayload } from './HubClient';
+import { HubClient, FileMetaLite, FilePreviewPayload, PageSaveResult } from './HubClient';
 import { LocalStore } from './LocalStore';
 import { Session } from './Session';
 import {
@@ -141,7 +141,7 @@ export class Repo {
   }
 
   static async savePage(id: string, title: string, content: string, tags: string[] | null = null,
-    type: string = '', baseContent: string = ''): Promise<PageMeta> {
+    type: string = '', baseContent: string = ''): Promise<PageSaveResult> {
     if (Repo.isHub()) return await Repo.hub().savePage(id, title, content, tags, type, baseContent);
     const before = await Repo.local.pageById(id);
     const meta = await Repo.local.savePage(id, title, content, tags, type, baseContent);
@@ -151,7 +151,7 @@ export class Repo {
       }
       await Repo.local.enqueue('page', meta.path);
     }
-    return meta;
+    return { meta: meta };
   }
 
   static async deletePage(id: string): Promise<void> {

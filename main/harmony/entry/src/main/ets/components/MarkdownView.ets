@@ -121,6 +121,7 @@ export class MarkdownParser {
 @Component
 export struct MarkdownView {
   @Prop content: string = '';
+  @Prop textScale: number = 1;
   @StorageProp('dark') dark: boolean = false;
 
   build() {
@@ -128,16 +129,16 @@ export struct MarkdownView {
       ForEach(MarkdownParser.parse(this.content), (block: MdBlock, index: number) => {
         if (block.kind === 'h1') {
           Text(MarkdownParser.inline(block.text))
-            .fontSize(26).fontWeight(650).fontColor(T.ink(this.dark))
-            .lineHeight(34).width('100%').margin({ top: index === 0 ? 0 : 12 })
+            .fontSize(26 * this.textScale).fontWeight(650).fontColor(T.ink(this.dark))
+            .lineHeight(34 * this.textScale).width('100%').margin({ top: index === 0 ? 0 : 12 })
         } else if (block.kind === 'h2') {
           Text(MarkdownParser.inline(block.text))
-            .fontSize(21).fontWeight(650).fontColor(T.ink(this.dark))
-            .lineHeight(29).width('100%').margin({ top: index === 0 ? 0 : 12 })
+            .fontSize(21 * this.textScale).fontWeight(650).fontColor(T.ink(this.dark))
+            .lineHeight(29 * this.textScale).width('100%').margin({ top: index === 0 ? 0 : 12 })
         } else if (block.kind === 'h3' || block.kind === 'h4' || block.kind === 'h5' || block.kind === 'h6') {
           Text(MarkdownParser.inline(block.text))
-            .fontSize(17).fontWeight(650).fontColor(T.ink(this.dark))
-            .lineHeight(24).width('100%').margin({ top: index === 0 ? 0 : 8 })
+            .fontSize(17 * this.textScale).fontWeight(650).fontColor(T.ink(this.dark))
+            .lineHeight(24 * this.textScale).width('100%').margin({ top: index === 0 ? 0 : 8 })
         } else if (block.kind === 'code') {
           Column({ space: 4 }) {
             if (block.lang !== '') {
@@ -145,8 +146,8 @@ export struct MarkdownView {
                 .fontSize(FS.caption).fontColor(T.ink3(this.dark)).letterSpacing(0.8)
             }
             Text(block.text)
-              .fontSize(12.5).fontColor(T.ink(this.dark)).fontFamily('monospace')
-              .lineHeight(20).width('100%').textAlign(TextAlign.Start)
+              .fontSize(12.5 * this.textScale).fontColor(T.ink(this.dark)).fontFamily('monospace')
+              .lineHeight(20 * this.textScale).width('100%').textAlign(TextAlign.Start)
           }
           .alignItems(HorizontalAlign.Start)
           .padding(S.md)
@@ -157,7 +158,7 @@ export struct MarkdownView {
           Row({ space: 10 }) {
             Column().width(2).height('100%').backgroundColor(T.rule2(this.dark)).borderRadius(1)
             Text(MarkdownParser.inline(block.text))
-              .fontSize(FS.body).fontColor(T.ink2(this.dark)).lineHeight(23)
+              .fontSize(FS.body * this.textScale).fontColor(T.ink2(this.dark)).lineHeight(23 * this.textScale)
               .layoutWeight(1)
           }
           .alignItems(VerticalAlign.Top)
@@ -165,18 +166,18 @@ export struct MarkdownView {
           .width('100%')
         } else if (block.kind === 'bullet') {
           Row({ space: 8 }) {
-            Text('•').fontSize(FS.body).fontColor(T.ink3(this.dark))
+            Text('•').fontSize(FS.body * this.textScale).fontColor(T.ink3(this.dark))
             Text(MarkdownParser.inline(block.text))
-              .fontSize(FS.body).fontColor(T.ink(this.dark)).lineHeight(23).layoutWeight(1)
+              .fontSize(FS.body * this.textScale).fontColor(T.ink(this.dark)).lineHeight(23 * this.textScale).layoutWeight(1)
           }
           .alignItems(VerticalAlign.Top)
           .padding({ left: 4 + block.level * 14 })
           .width('100%')
         } else if (block.kind === 'ordered') {
           Row({ space: 8 }) {
-            Text(block.lang + '.').fontSize(FS.body).fontColor(T.ink3(this.dark))
+            Text(block.lang + '.').fontSize(FS.body * this.textScale).fontColor(T.ink3(this.dark))
             Text(MarkdownParser.inline(block.text))
-              .fontSize(FS.body).fontColor(T.ink(this.dark)).lineHeight(23).layoutWeight(1)
+              .fontSize(FS.body * this.textScale).fontColor(T.ink(this.dark)).lineHeight(23 * this.textScale).layoutWeight(1)
           }
           .alignItems(VerticalAlign.Top)
           .padding({ left: 4 })
@@ -192,15 +193,15 @@ export struct MarkdownView {
           .padding({ top: 2, bottom: 2 })
         } else if (block.kind === 'table') {
           Text(block.text)
-            .fontSize(12.5).fontColor(T.ink2(this.dark)).fontFamily('monospace')
-            .lineHeight(20).width('100%')
+            .fontSize(12.5 * this.textScale).fontColor(T.ink2(this.dark)).fontFamily('monospace')
+            .lineHeight(20 * this.textScale).width('100%')
         } else if (block.kind === 'hr') {
           Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ top: 6, bottom: 6 })
         } else {
           Text(MarkdownParser.inline(block.text))
-            .fontSize(FS.bodyLg)
+            .fontSize(FS.bodyLg * this.textScale)
             .fontColor(T.ink(this.dark))
-            .lineHeight(26)
+            .lineHeight(26 * this.textScale)
             .width('100%')
         }
       }, (block: MdBlock, index: number): string => index.toString() + block.kind)

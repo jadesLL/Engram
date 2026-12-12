@@ -10,7 +10,7 @@ import {
   AgentStatus, ConsoleModels, ConsoleStatus, FeatureFlags, SpeechAsrPayload, SpeechProtocol, SpeechStatus,
   UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload
 } from '../data/Models';
-import { BoardConfigPayload } from '../data/HubClient';
+import { BoardConfigPayload, SyncLogEntry, TrashItem } from '../data/HubClient';
 import { FS, R, S, T } from '../theme/Tokens';
 
 interface ThemeOption {
@@ -80,6 +80,21 @@ export struct SettingsView {
   @State newPassword: string = '';
   @State pwdSaving: boolean = false;
   @State settingsQuery: string = '';
+  @State showSyncLog: boolean = false;
+  @State syncLogLoading: boolean = false;
+  @State syncLogError: string = '';
+  @State syncLogEntries: SyncLogEntry[] = [];
+  @State syncLogTotal: number = 0;
+  @State syncLogLevel: string = '';
+  @State showTrash: boolean = false;
+  @State trashLoading: boolean = false;
+  @State trashBusy: boolean = false;
+  @State trashError: string = '';
+  @State trashItems: TrashItem[] = [];
+  @State trashCount: number = 0;
+  @State trashSize: number = 0;
+  @State trashDeleteId: string = '';
+  @State trashEmptyArmed: boolean = false;
 
   aboutToAppear(): void {
     void this.loadStats();
@@ -273,6 +288,12 @@ export struct SettingsView {
       }
       if (this.showPassword) {
         this.passwordSheet()
+      }
+      if (this.showSyncLog) {
+        this.syncLogSheet()
+      }
+      if (this.showTrash) {
+        this.trashSheet()
       }
     }
     .width('100%')
@@ -549,6 +570,12 @@ export struct SettingsView {
             (): void => { this.showSynonyms = true; })
           this.moreRow('list', '任务看板自动提炼', this.boardLabel(this.boardAutoDays),
             (): void => { this.showBoard = true; })
+          this.moreRow('sync', '同步日志', '查看最近的推送、对账与失败记录',
+            (): void => { void this.openSyncLog(); })
+          if (this.mode === 'hub') {
+            this.moreRow('trash', '回收站', '恢复或永久删除已删除的页面与文件',
+              (): void => { void this.openTrash(); })
+          }
           if (this.mode === 'hub') {
             this.moreRow('lock', '修改中枢密码', '密码修改后其他设备需要重新登录',
               (): void => { this.showPassword = true; })
@@ -1010,6 +1037,311 @@ export struct SettingsView {
     } finally {
       this.pwdSaving = false;
     }
+  }
+
+  @Builder
+  trashSheet(): void {
+    SheetOverlay({
+      title: '回收站',
+      onClose: (): void => {
+        if (!this.trashBusy) this.showTrash = false;
+      }
+    }) {
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          Text(this.trashCount.toString() + ' 项 · ' + this.formatSize(this.trashSize))
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .layoutWeight(1)
+          if (this.trashBusy) {
+            LoadingProgress().width(14).height(14).color(T.clay(this.dark))
+          } else {
+            Text('刷新')
+              .fontSize(FS.caption)
+              .fontColor(T.clayDeep(this.dark))
+              .onClick((): void => { void this.loadTrash(); })
+          }
+        }
+        .width('100%')
+        if (this.trashError !== '') {
+          Text(this.trashError)
+            .fontSize(FS.caption)
+            .fontColor(T.danger(this.dark))
+            .width('100%')
+        } else if (this.trashItems.length === 0) {
+          Text('回收站是空的。删除页面或文件后会先放到这里。')
+            .fontSize(FS.small)
+            .fontColor(T.ink3(this.dark))
+            .padding({ top: 14, bottom: 14 })
+            .width('100%')
+        } else {
+          ForEach(this.trashItems, (item: TrashItem) => {
+            Row({ space: 8 }) {
+              AppIcon({ name: 'trash', iconSize: 16, color: T.ink3(this.dark), weight: 1.6 })
+              Column({ space: 2 }) {
+                Text(item.name)
+                  .fontSize(FS.small)
+                  .fontWeight(550)
+                  .fontColor(T.ink(this.dark))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                Text((item.path === undefined || item.path === '' ? item.originalPath : item.path) +
+                  ' · ' + this.formatSize(item.size === undefined ? 0 : item.size))
+                  .fontSize(10)
+                  .fontColor(T.ink3(this.dark))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+              Text('恢复')
+                .fontSize(FS.caption)
+                .fontWeight(600)
+                .fontColor(T.clayDeep(this.dark))
+                .onClick((): void => { void this.restoreTrash(item); })
+              Text(this.trashDeleteId === item.id ? '确认删除' : '删除')
+                .fontSize(FS.caption)
+                .fontWeight(600)
+                .fontColor(T.danger(this.dark))
+                .onClick((): void => { void this.deleteTrash(item); })
+            }
+            .width('100%')
+            .padding({ top: 8, bottom: 8 })
+            .border({ width: { bottom: 1 }, color: T.rule(this.dark) })
+          }, (item: TrashItem): string => item.id)
+          Row() {
+            AppButton({
+              label: this.trashEmptyArmed ? '确认清空回收站' : '清空回收站',
+              kind: 'danger',
+              disabled: this.trashBusy,
+              onTap: (): void => { void this.emptyTrash(); }
+            })
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.End)
+          .margin({ top: 6 })
+        }
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private async openTrash(): Promise<void> {
+    this.showTrash = true;
+    await this.loadTrash();
+  }
+
+  private async loadTrash(): Promise<void> {
+    this.trashLoading = true;
+    this.trashError = '';
+    try {
+      const payload = await Repo.hub().trashList();
+      this.trashItems = payload.items === undefined ? [] : payload.items;
+      this.trashCount = payload.count === undefined ? this.trashItems.length : payload.count;
+      this.trashSize = payload.totalSize === undefined ? 0 : payload.totalSize;
+      this.trashDeleteId = '';
+    } catch (e) {
+      this.trashError = e instanceof Error ? e.message : '回收站加载失败';
+    } finally {
+      this.trashLoading = false;
+    }
+  }
+
+  private async restoreTrash(item: TrashItem): Promise<void> {
+    if (this.trashBusy) return;
+    this.trashBusy = true;
+    try {
+      await Repo.hub().trashRestore([item.id]);
+      UI.toast('已恢复「' + item.name + '」');
+      await this.loadTrash();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '恢复失败');
+    } finally {
+      this.trashBusy = false;
+    }
+  }
+
+  private async deleteTrash(item: TrashItem): Promise<void> {
+    if (this.trashBusy) return;
+    if (this.trashDeleteId !== item.id) {
+      this.trashDeleteId = item.id;
+      return;
+    }
+    this.trashBusy = true;
+    try {
+      await Repo.hub().trashDelete([item.id]);
+      UI.toast('已永久删除「' + item.name + '」');
+      await this.loadTrash();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '删除失败');
+    } finally {
+      this.trashBusy = false;
+    }
+  }
+
+  private async emptyTrash(): Promise<void> {
+    if (this.trashBusy) return;
+    if (!this.trashEmptyArmed) {
+      this.trashEmptyArmed = true;
+      return;
+    }
+    this.trashBusy = true;
+    try {
+      await Repo.hub().trashEmpty();
+      this.trashEmptyArmed = false;
+      UI.toast('回收站已清空');
+      await this.loadTrash();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '清空失败');
+    } finally {
+      this.trashBusy = false;
+    }
+  }
+
+  private formatSize(bytes: number): string {
+    if (bytes <= 0) return '0 B';
+    if (bytes < 1024) return bytes.toString() + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  @Builder
+  syncLogSheet(): void {
+    SheetOverlay({
+      title: '同步日志',
+      onClose: (): void => { this.showSyncLog = false; }
+    }) {
+      Column({ space: 8 }) {
+        Row({ space: 6 }) {
+          this.syncLevelChip('', '全部')
+          this.syncLevelChip('info', '信息')
+          this.syncLevelChip('warn', '警告')
+          this.syncLevelChip('error', '错误')
+          Blank()
+          if (this.syncLogLoading) {
+            LoadingProgress().width(14).height(14).color(T.clay(this.dark))
+          } else {
+            Text('刷新')
+              .fontSize(FS.caption)
+              .fontColor(T.clayDeep(this.dark))
+              .onClick((): void => { void this.loadSyncLog(); })
+          }
+        }
+        .width('100%')
+        Text(this.syncLogTotal.toString() + ' 条记录')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .width('100%')
+        if (this.syncLogError !== '') {
+          Text(this.syncLogError)
+            .fontSize(FS.caption)
+            .fontColor(T.danger(this.dark))
+            .width('100%')
+        } else if (this.syncLogEntries.length === 0) {
+          Text('还没有同步记录。成员端推送、对账或失败时才会写日志。')
+            .fontSize(FS.small)
+            .fontColor(T.ink3(this.dark))
+            .padding({ top: 12, bottom: 12 })
+            .width('100%')
+        } else {
+          ForEach(this.syncLogEntries, (entry: SyncLogEntry) => {
+            Column({ space: 3 }) {
+              Row({ space: 6 }) {
+                Text(this.logTime(entry.ts))
+                  .fontSize(10)
+                  .fontColor(T.ink3(this.dark))
+                  .fontFamily('monospace')
+                Text(this.logLevelLabel(entry.level))
+                  .fontSize(9)
+                  .fontColor(entry.level === 'error' ? T.danger(this.dark)
+                    : (entry.level === 'warn' ? T.warn(this.dark) : T.pine(this.dark)))
+                  .backgroundColor(entry.level === 'error' ? T.dangerSoft(this.dark)
+                    : (entry.level === 'warn' ? T.warnSoft(this.dark) : T.pineSoft(this.dark)))
+                  .borderRadius(R.pill)
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                if (entry.peer !== undefined && entry.peer !== '') {
+                  Text(entry.peer)
+                    .fontSize(9)
+                    .fontColor(T.ink3(this.dark))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                }
+              }
+              .width('100%')
+              Text(entry.detail === undefined || entry.detail === '' ? entry.event : entry.detail)
+                .fontSize(FS.small)
+                .fontColor(T.ink2(this.dark))
+                .lineHeight(18)
+                .width('100%')
+              if (entry.outcome !== undefined && entry.outcome !== '') {
+                Text(entry.outcome)
+                  .fontSize(9)
+                  .fontColor(T.ink3(this.dark))
+              }
+            }
+            .alignItems(HorizontalAlign.Start)
+            .width('100%')
+            .padding({ top: 7, bottom: 7 })
+            .border({ width: { bottom: 1 }, color: T.rule(this.dark) })
+          }, (entry: SyncLogEntry): string => entry.id.toString())
+        }
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  syncLevelChip(level: string, label: string): void {
+    Text(label)
+      .fontSize(FS.caption)
+      .fontWeight(this.syncLogLevel === level ? 650 : 500)
+      .fontColor(this.syncLogLevel === level ? T.ink(this.dark) : T.ink3(this.dark))
+      .backgroundColor(this.syncLogLevel === level ? T.pane(this.dark) : T.track(this.dark))
+      .borderRadius(R.pill)
+      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+      .onClick((): void => {
+        this.syncLogLevel = level;
+        void this.loadSyncLog();
+      })
+  }
+
+  private async openSyncLog(): Promise<void> {
+    this.showSyncLog = true;
+    await this.loadSyncLog();
+  }
+
+  private async loadSyncLog(): Promise<void> {
+    if (this.mode === 'local') {
+      this.syncLogError = '本机模式没有同步日志';
+      return;
+    }
+    this.syncLogLoading = true;
+    this.syncLogError = '';
+    try {
+      const payload = await Repo.hub().syncLog(this.syncLogLevel, 100);
+      this.syncLogEntries = payload.entries === undefined ? [] : payload.entries;
+      this.syncLogTotal = payload.total === undefined ? this.syncLogEntries.length : payload.total;
+    } catch (e) {
+      this.syncLogError = e instanceof Error ? e.message : '同步日志加载失败';
+    } finally {
+      this.syncLogLoading = false;
+    }
+  }
+
+  private logTime(ts: string): string {
+    if (ts.length >= 19) return ts.substring(5, 10) + ' ' + ts.substring(11, 19);
+    return ts;
+  }
+
+  private logLevelLabel(level: string): string {
+    if (level === 'error') return '错误';
+    if (level === 'warn') return '警告';
+    return '信息';
   }
 
   @Builder

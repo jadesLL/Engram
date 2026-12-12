@@ -579,16 +579,24 @@ export struct EditorView {
     }
     this.saving = true;
     try {
-      const meta = await Repo.savePage(this.pageId, this.title, this.content,
+      const result = await Repo.savePage(this.pageId, this.title, this.content,
         this.tags, this.pageType, this.savedContent);
-      this.title = meta.title;
-      this.savedTitle = meta.title;
+      this.title = result.meta.title;
+      if (result.content !== undefined && result.content !== this.content) {
+        this.content = result.content;
+      }
+      this.savedTitle = result.meta.title;
       this.savedContent = this.content;
       this.savedType = this.pageType;
       this.savedTagsJson = JSON.stringify(this.tags);
       this.dirty = false;
       AppStorage.setOrCreate('editorDirty', false);
-      if (manual) UI.toast('已保存');
+      if (result.mergeApplied === true) {
+        this.aiStatus = '检测到其他端的修改，已自动合并到正文，请检查。';
+        UI.toast('已自动合并其他端的修改');
+      } else if (manual) {
+        UI.toast('已保存');
+      }
     } catch (e) {
       if (manual) UI.toast(e instanceof Error ? e.message : '保存失败');
       else this.aiStatus = '自动保存失败：' + (e instanceof Error ? e.message : '请稍后重试');

@@ -323,14 +323,13 @@ export class HubClient {
   }
 
   async savePage(id: string, title: string, content: string, tags: string[] | null = null,
-    type: string = '', baseContent: string = ''): Promise<PageMeta> {
+    type: string = '', baseContent: string = ''): Promise<PageSaveResult> {
     const body: PageSaveBody = { title: title, content: content };
     if (tags !== null) body.tags = tags;
     if (type !== '') body.type = type;
     if (baseContent !== '') body.baseContent = baseContent;
     const text = await this.json(http.RequestMethod.PUT, '/api/pages/' + encodeURIComponent(id), body);
-    const parsed = JSON.parse(text) as MetaPayload;
-    return parsed.meta;
+    return JSON.parse(text) as PageSaveResult;
   }
 
   async deletePage(id: string): Promise<void> {
@@ -341,6 +340,37 @@ export class HubClient {
     const action = archive ? 'archive' : 'unarchive';
     await this.json(http.RequestMethod.POST,
       '/api/pages/' + encodeURIComponent(id) + '/' + action, null);
+  }
+
+  async syncLog(level: string = '', limit: number = 100): Promise<SyncLogPayload> {
+    let query = '?limit=' + limit.toString();
+    if (level !== '') query += '&level=' + encodeURIComponent(level);
+    const text = await this.json(http.RequestMethod.GET, '/api/sync/log' + query);
+    return JSON.parse(text) as SyncLogPayload;
+  }
+
+  async syncStatus(): Promise<SyncStatusPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/sync/status');
+    return JSON.parse(text) as SyncStatusPayload;
+  }
+
+  async trashList(): Promise<TrashListPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/trash');
+    return JSON.parse(text) as TrashListPayload;
+  }
+
+  async trashRestore(ids: string[]): Promise<void> {
+    const body: TrashIdsBody = { ids: ids };
+    await this.json(http.RequestMethod.POST, '/api/trash/restore', body);
+  }
+
+  async trashDelete(ids: string[]): Promise<void> {
+    const body: TrashIdsBody = { ids: ids };
+    await this.json(http.RequestMethod.DELETE, '/api/trash', body);
+  }
+
+  async trashEmpty(): Promise<void> {
+    await this.json(http.RequestMethod.DELETE, '/api/trash/all');
   }
 
   async search(query: string): Promise<SearchHit[]> {
@@ -575,6 +605,12 @@ export class HubClient {
     await this.json(http.RequestMethod.POST, '/api/customer-research/delete', body);
   }
 
+  async researchSaveRules(workflow: string, titles: string[]): Promise<ResearchRules> {
+    const body: ResearchRulesBody = { workflow: workflow, titles: titles };
+    const text = await this.json(http.RequestMethod.PUT, '/api/customer-research/rules', body);
+    return JSON.parse(text) as ResearchRules;
+  }
+
   async graph(scope: string, id: string, depth: number, limit: number): Promise<GraphPayload> {
     let path = '/api/graph?scope=' + encodeURIComponent(scope);
     if (id !== '') path += '&id=' + encodeURIComponent(id) + '&depth=' + depth.toString();
@@ -684,6 +720,66 @@ interface PageCreateBody {
   dir: string;
   title: string;
   type: string;
+}
+
+export interface PageSaveResult {
+  meta: PageMeta;
+  content?: string;
+  mergeApplied?: boolean;
+  mergeConflicts?: number;
+  unchanged?: boolean;
+}
+
+export interface SyncLogEntry {
+  id: number;
+  ts: string;
+  level: string;
+  event: string;
+  detail?: string;
+  peer?: string;
+  outcome?: string;
+  contents?: string[];
+}
+
+export interface SyncLogPayload {
+  entries?: SyncLogEntry[];
+  total?: number;
+  hasMore?: boolean;
+}
+
+export interface SyncStatusPayload {
+  role?: string;
+  enabled?: boolean;
+  connected?: boolean;
+  hubUrl?: string;
+  pendingOutbox?: number;
+  lastSyncAt?: string;
+  cursor?: number;
+  linkChannel?: string;
+  linkLatencyMs?: number;
+  peerName?: string;
+  error?: string;
+}
+
+export interface TrashItem {
+  id: string;
+  name: string;
+  path?: string;
+  originalPath?: string;
+  size?: number;
+  deletedAt?: string;
+  kind?: string;
+  pageId?: string;
+}
+
+export interface TrashListPayload {
+  items?: TrashItem[];
+  count?: number;
+  totalSize?: number;
+}
+
+interface TrashIdsBody {
+  ids: string[];
 }
 
 interface PageSaveBody {
@@ -866,6 +962,11 @@ interface ResearchTaskIdBody {
 
 interface ResearchDeleteBody {
   taskIds: string[];
+}
+
+interface ResearchRulesBody {
+  workflow: string;
+  titles: string[];
 }
 
 interface InboxConvertBody {
