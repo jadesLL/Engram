@@ -26,8 +26,8 @@ export const VOICE_FAB_POSITION_KEY = 'engram.voice-fab-position';
 /** 指针移动超过这个距离才算拖动，否则仍是一次点击（触摸屏手指抖动也不会误拖） */
 export const VOICE_FAB_DRAG_THRESHOLD = 4;
 
-/** 把落位收敛到编辑区里：编辑区比按钮还窄时贴左上，不出现负坐标 */
-export function clampVoiceFabPosition(
+/** 按浮点坐标把落位收敛到编辑区里：拖动过程中避免整数取整带来的初始跳变或高分屏阶梯感 */
+export function clampRawVoiceFabPosition(
   position: VoiceFabPoint,
   area: VoiceFabSize,
   fab: VoiceFabSize,
@@ -36,8 +36,47 @@ export function clampVoiceFabPosition(
   const maxLeft = Math.max(pad, area.width - fab.width - pad);
   const maxTop = Math.max(pad, area.height - fab.height - pad);
   return {
-    left: Math.round(Math.min(Math.max(position.left, pad), maxLeft)),
-    top: Math.round(Math.min(Math.max(position.top, pad), maxTop)),
+    left: Math.min(Math.max(position.left, pad), maxLeft),
+    top: Math.min(Math.max(position.top, pad), maxTop),
+  };
+}
+
+/** 把落位收敛到编辑区里：编辑区比按钮还窄时贴左上，不出现负坐标 */
+export function clampVoiceFabPosition(
+  position: VoiceFabPoint,
+  area: VoiceFabSize,
+  fab: VoiceFabSize,
+  pad = VOICE_FAB_EDGE_PAD
+): VoiceFabPoint {
+  const clamped = clampRawVoiceFabPosition(position, area, fab, pad);
+  return {
+    left: Math.round(clamped.left),
+    top: Math.round(clamped.top),
+  };
+}
+
+/**
+ * 拖动期间用 GPU translate3d 偏移定位，避免每帧修改 left/top 触发布局重排与整页重绘：
+ * 返回相对于按钮当前 CSS 布局框（layoutOrigin）的位移量。
+ */
+export function voiceFabDragTransform(
+  origin: VoiceFabPoint,
+  layoutOrigin: VoiceFabPoint,
+  deltaX: number,
+  deltaY: number,
+  area: VoiceFabSize,
+  fab: VoiceFabSize,
+  pad = VOICE_FAB_EDGE_PAD
+): { x: number; y: number } {
+  const target = clampRawVoiceFabPosition(
+    { left: origin.left + deltaX, top: origin.top + deltaY },
+    area,
+    fab,
+    pad
+  );
+  return {
+    x: target.left - layoutOrigin.left,
+    y: target.top - layoutOrigin.top,
   };
 }
 

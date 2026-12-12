@@ -282,10 +282,12 @@
       :class="{ 'is-parked': voiceFabPos, 'is-dragging': voiceFabDragging }"
       :style="voiceFabStyle"
       @pointerdown="onVoiceFabPointerDown"
+      @lostpointercapture="onVoiceFabLostCapture"
       @mousedown.prevent
       @contextmenu.prevent.stop="onVoiceFabContextMenu"
     >
       <button
+        ref="voiceFabBtnEl"
         type="button"
         class="voice-fab"
         :class="{ live: voiceStage === 'recording', busy: voiceStage === 'transcribing' }"
@@ -575,6 +577,7 @@ import { registerBackHandler } from '../lib/androidBack';
 import { BP_MOBILE } from '../lib/layoutBreakpoints';
 import { notify, pushToast } from '../lib/notify';
 import { useTouchPointer } from '../lib/pointer';
+import { hideTooltip } from '../lib/tooltip';
 import { useRouter } from 'vue-router';
 import {
   VoiceRecorder,
@@ -608,11 +611,13 @@ import {
   type VoiceShortcut,
 } from '../lib/voiceInput';
 import {
+  clampRawVoiceFabPosition,
   clampVoiceFabPosition,
   isVoiceFabDrag,
   loadVoiceFabPosition,
   saveVoiceFabPosition,
   voiceFabAreaVisible,
+  voiceFabDragTransform,
   type VoiceFabPoint,
 } from '../lib/voiceFabDrag';
 import EditorImageResizer from './EditorImageResizer.vue';
@@ -3430,6 +3435,7 @@ const voiceMenuOpen = ref(false);
 const voiceMenuPos = ref({ top: 0, left: 0 });
 const voiceMenuEl = ref<HTMLElement | null>(null);
 const voiceFabEl = ref<HTMLElement | null>(null);
+const voiceFabBtnEl = ref<HTMLElement | null>(null);
 /* 快捷键是本机偏好（和设备/引擎一样只存 localStorage）：默认 Ctrl+Shift+Space，
    右键麦克风 → 菜单里点「快捷键」按下新组合即可改键；改键过程独立于录音状态。 */
 const voiceShortcut = ref<VoiceShortcut>(loadVoiceShortcut());
@@ -3443,11 +3449,12 @@ const voiceFabLabel = computed(() =>
     ? '停止语音输入'
     : `语音输入（${voiceShortcutLabel.value}，${voiceTouch.value ? '长按' : '右键'}设置）`
 );
-const voiceFabTooltip = computed(() =>
-  voiceStage.value === 'recording'
+const voiceFabTooltip = computed(() => {
+  if (voiceFabDragging.value) return '';
+  return voiceStage.value === 'recording'
     ? `停止（${voiceShortcutLabel.value}）`
-    : `语音输入（${voiceShortcutLabel.value}）· ${voiceTouch.value ? '长按' : '右键'}设置`
-);
+    : `语音输入（${voiceShortcutLabel.value}）· ${voiceTouch.value ? '长按' : '右键'}设置`;
+});
 /* 悬浮麦克风可拖动：位置以编辑区左上角为原点，拖到边上就收回来（不进侧栏、不盖状态栏外的 chrome），
    位置按设备记在 localStorage；拖动与点击用位移阈值区分，拖完那一次 click 会被吞掉。 */
 const voiceFabPos = ref<VoiceFabPoint | null>(loadVoiceFabPosition());
@@ -3459,9 +3466,18 @@ let voiceFabDrag: {
   pointerId: number;
   startX: number;
   startY: number;
+  lastX: number;
+  lastY: number;
+  layoutOrigin: VoiceFabPoint;
   origin: VoiceFabPoint;
+  area: { width: number; height: number };
+  fab: { width: number; height: number };
   moved: boolean;
+  captured: boolean;
+  bodyUserSelect: string;
+  bodyCursor: string;
 } | null = null;
+let voiceFabDragRaf = 0;
 let voiceFabClickBlocked = false;
 /* 触屏没有右键：长按 500ms 打开配置菜单（与桌面右键同一入口），长按后的 click 要吞掉 */
 let voiceFabLongPressTimer: number | null = null;
@@ -3475,41 +3491,69 @@ function voiceFabAreaSize(): { width: number; height: number } | null {
 
 /** 把落位收回编辑区：窗口变窄、右侧 Agent 卡片改正文宽度、切全屏后都跑一遍 */
 function clampVoiceFabIntoArea(): void {
-  if (!voiceFabPos.value) return;
   const area = voiceFabAreaSize();
   const fabRect = voiceFabEl.value?.getBoundingClientRect();
-  if (!area || !fabRect) return;
-  // 阅读模式 / 切页过渡时编辑区是 0 大小：这时收敛会把记住的位置挤到左上角，直接跳过
-  if (!voiceFabAreaVisible(area)) return;
+  if (!area || !fabRect || !voiceFabAreaVisible(area)) return;
+  if (voiceFabDrag?.moved) {
+    voiceFabDrag.area = area;
+    voiceFabDrag.fab = { width: fabRect.width, height: fabRect.height };
+    if (!voiceFabDragRaf) voiceFabDragRaf = requestAnimationFrame(flushVoiceFabDragFrame);
+    return;
+  }
+  if (!voiceFabPos.value) return;
   const next = clampVoiceFabPosition(voiceFabPos.value, area, { width: fabRect.width, height: fabRect.height });
   if (next.left !== voiceFabPos.value.left || next.top !== voiceFabPos.value.top) voiceFabPos.value = next;
 }
 
-function onVoiceFabPointerDown(event: PointerEvent): void {
-  if (event.button !== 0) return;
-  const areaRect = wrapEl.value?.getBoundingClientRect();
-  const fabRect = voiceFabEl.value?.getBoundingClientRect();
-  if (!areaRect || !fabRect) return;
-  // 还没拖过时按钮是 CSS 的「右下角」定位：先把当前位置换算成编辑区坐标记下来，
-  // 真的开始拖动（过阈值）才切到 left/top——单纯点一下不会把默认位钉住
-  const origin = clampVoiceFabPosition(
-    { left: fabRect.left - areaRect.left, top: fabRect.top - areaRect.top },
-    { width: areaRect.width, height: areaRect.height },
-    { width: fabRect.width, height: fabRect.height }
+function flushVoiceFabDragFrame(): void {
+  voiceFabDragRaf = 0;
+  const drag = voiceFabDrag;
+  const fabEl = voiceFabEl.value;
+  if (!drag || !drag.moved || !fabEl) return;
+  const offset = voiceFabDragTransform(
+    drag.origin,
+    drag.layoutOrigin,
+    drag.lastX - drag.startX,
+    drag.lastY - drag.startY,
+    drag.area,
+    drag.fab
   );
+  fabEl.style.transform = `translate3d(${offset.x}px, ${offset.y}px, 0)`;
+}
+
+function onVoiceFabPointerDown(event: PointerEvent): void {
+  if (event.button !== 0 || voiceFabDrag) return;
+  const areaRect = wrapEl.value?.getBoundingClientRect();
+  const fabEl = voiceFabEl.value;
+  if (!areaRect || !fabEl) return;
+  if (fabEl.style.transform) fabEl.style.transform = '';
+  const fabRect = fabEl.getBoundingClientRect();
+  // 按下即收起悬停提示（同时取消未触发的延时），避免拖动期间 AppTooltip 每帧全 DOM 扫描避让
+  hideTooltip(voiceFabBtnEl.value ?? undefined);
+  const area = { width: areaRect.width, height: areaRect.height };
+  const fab = { width: fabRect.width, height: fabRect.height };
+  const layoutOrigin = { left: fabRect.left - areaRect.left, top: fabRect.top - areaRect.top };
+  const origin = clampRawVoiceFabPosition(layoutOrigin, area, fab);
   voiceFabDrag = {
     pointerId: event.pointerId,
     startX: event.clientX,
     startY: event.clientY,
+    lastX: event.clientX,
+    lastY: event.clientY,
+    layoutOrigin,
     origin,
+    area,
+    fab,
     moved: false,
+    captured: false,
+    bodyUserSelect: '',
+    bodyCursor: '',
   };
   voiceFabClickBlocked = false;
   voiceFabSuppressClick = false;
   // 手指/触控笔长按 = 打开配置（桌面的右键在触屏上没有）；鼠标不装长按
   if (event.pointerType !== 'mouse') startVoiceFabLongPress();
-  // 不用 setPointerCapture：capture 会把拖动后的 click 改派到父级，麦克风按钮自身的点击就丢了。
-  // 改成 window 上监听 move/up，拖出编辑区也能跟手，点击目标仍是原来那颗按钮。
+  // 按下时不 setPointerCapture（否则短点时的 click 目标会改派给父级）；跨过拖动阈值后再捕获指针
   bindVoiceFabDragListeners();
 }
 
@@ -3525,9 +3569,7 @@ function startVoiceFabLongPress(): void {
   voiceFabLongPressTimer = window.setTimeout(() => {
     voiceFabLongPressTimer = null;
     // 长按已进入配置：把拖动状态清掉，并吞掉随后那一次 click（否则松手就变成开始录音）
-    voiceFabDrag = null;
-    unbindVoiceFabDragListeners();
-    voiceFabDragging.value = false;
+    finishVoiceFabDrag(false);
     voiceFabSuppressClick = true;
     if (!voiceMenuOpen.value) void openVoiceMenu();
   }, 500);
@@ -3548,43 +3590,90 @@ function unbindVoiceFabDragListeners(): void {
 function onVoiceFabPointerMove(event: PointerEvent): void {
   const drag = voiceFabDrag;
   if (!drag || event.pointerId !== drag.pointerId) return;
-  const dx = event.clientX - drag.startX;
-  const dy = event.clientY - drag.startY;
+  drag.lastX = event.clientX;
+  drag.lastY = event.clientY;
+  const dx = drag.lastX - drag.startX;
+  const dy = drag.lastY - drag.startY;
   if (!drag.moved) {
     if (!isVoiceFabDrag(dx, dy)) return;
     drag.moved = true;
     clearVoiceFabLongPress();
     voiceFabDragging.value = true;
-    // 切到 left/top 定位的那一刻位置不变，只是后续按拖动量算
-    voiceFabPos.value = drag.origin;
     // 菜单贴着旧位置弹着，拖动时先收起，松手后再点开
     closeVoiceMenu();
+    hideTooltip(voiceFabBtnEl.value ?? undefined);
+    drag.bodyUserSelect = document.body.style.userSelect;
+    drag.bodyCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'grabbing';
+    try {
+      voiceFabEl.value?.setPointerCapture(drag.pointerId);
+      drag.captured = true;
+    } catch { /* 拿不到指针捕获仍靠 window 监听跟手 */ }
   }
   event.preventDefault();
-  const area = voiceFabAreaSize();
-  const fabRect = voiceFabEl.value?.getBoundingClientRect();
-  if (!area || !fabRect) return;
-  voiceFabPos.value = clampVoiceFabPosition(
-    { left: drag.origin.left + dx, top: drag.origin.top + dy },
-    area,
-    { width: fabRect.width, height: fabRect.height }
-  );
+  // 合并高频 pointermove 到 rAF，仅更新 GPU translate3d，拖动期间不触发 Vue 重渲染与 DOM 重排
+  if (!voiceFabDragRaf) voiceFabDragRaf = requestAnimationFrame(flushVoiceFabDragFrame);
 }
 
-function onVoiceFabPointerUp(event: PointerEvent): void {
+function finishVoiceFabDrag(commit: boolean): void {
   clearVoiceFabLongPress();
+  if (voiceFabDragRaf) {
+    cancelAnimationFrame(voiceFabDragRaf);
+    voiceFabDragRaf = 0;
+  }
   const drag = voiceFabDrag;
-  if (!drag || event.pointerId !== drag.pointerId) return;
+  if (!drag) {
+    unbindVoiceFabDragListeners();
+    return;
+  }
   voiceFabDrag = null;
   voiceFabDragging.value = false;
   unbindVoiceFabDragListeners();
+  if (drag.captured) {
+    try {
+      if (voiceFabEl.value?.hasPointerCapture(drag.pointerId)) {
+        voiceFabEl.value.releasePointerCapture(drag.pointerId);
+      }
+    } catch { /* 指针已结束时忽略 */ }
+  }
+  if (drag.moved) {
+    document.body.style.userSelect = drag.bodyUserSelect;
+    document.body.style.cursor = drag.bodyCursor;
+  }
+  if (voiceFabEl.value) voiceFabEl.value.style.transform = '';
   if (!drag.moved) return;
+  if (commit) {
+    const finalPos = clampVoiceFabPosition(
+      {
+        left: drag.origin.left + (drag.lastX - drag.startX),
+        top: drag.origin.top + (drag.lastY - drag.startY),
+      },
+      drag.area,
+      drag.fab
+    );
+    voiceFabPos.value = finalPos;
+    saveVoiceFabPosition(finalPos);
+  }
   // 拖动结束的 pointerup 之后浏览器还会补一次 click：吞掉它，别让「拖一下」变成「开始录音」
   voiceFabClickBlocked = true;
   window.setTimeout(() => {
     voiceFabClickBlocked = false;
   }, 0);
-  if (voiceFabPos.value) saveVoiceFabPosition(voiceFabPos.value);
+}
+
+function onVoiceFabPointerUp(event: PointerEvent): void {
+  const drag = voiceFabDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  drag.lastX = event.clientX;
+  drag.lastY = event.clientY;
+  finishVoiceFabDrag(true);
+}
+
+function onVoiceFabLostCapture(event: PointerEvent): void {
+  const drag = voiceFabDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  finishVoiceFabDrag(true);
 }
 
 /** 悬浮麦克风本体：拖动刚结束 / 长按开过菜单时忽略那一次 click，其余照旧 */
@@ -5455,8 +5544,7 @@ onUnmounted(() => {
   unregisterInsertBack?.();
   unregisterInsertBack = null;
   unbindVoiceShortcuts();
-  unbindVoiceFabDragListeners();
-  clearVoiceFabLongPress();
+  finishVoiceFabDrag(false);
   voiceFabResizeObserver?.disconnect();
   voiceFabResizeObserver = null;
   voiceRecorder.cancel();
@@ -6324,9 +6412,12 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   right: auto;
   bottom: auto;
 }
-.voice-fab-wrap.is-dragging { cursor: grabbing; }
-.voice-fab { cursor: grab; }
-.voice-fab-wrap.is-dragging .voice-fab { cursor: grabbing; }
+.voice-fab-wrap.is-dragging {
+  cursor: grabbing;
+  will-change: transform;
+}
+.voice-fab { cursor: grab; touch-action: none; }
+.voice-fab-wrap.is-dragging .voice-fab { cursor: grabbing; pointer-events: none; }
 .voice-fab {
   width: 38px;
   height: 38px;
