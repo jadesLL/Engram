@@ -898,7 +898,7 @@ export struct SettingsView {
       EngramPanel({ pad: 14 }) {
         Column({ space: 8 }) {
           this.dataRow('版本', version === '' ? '开发版' : version)
-          this.dataRow('运行形态', 'HarmonyOS NEXT · ArkUI 原生')
+          this.dataRow('运行形态', this.arkWebContent ? 'HarmonyOS NEXT · ArkTS 壳 + ArkWeb 内容层' : 'HarmonyOS NEXT · ArkUI 原生')
           this.dataRow('数据模型', 'Markdown 事实源 + SQLite 索引')
           this.switchRow('book', '网页内容层',
             this.arkWebContent ? '阅读与编辑使用网页版（与安卓一致）' : '使用原生阅读与编辑',

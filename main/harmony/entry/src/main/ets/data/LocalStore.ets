@@ -420,6 +420,19 @@ export class LocalStore {
     return this.readText(this.brain + '/' + path);
   }
 
+  /** 读原始字节（图片 / PDF 预览与下载用）。 */
+  readFileBuffer(rel: string): ArrayBuffer {
+    const file = fs.openSync(this.brain + '/' + rel, fs.OpenMode.READ_ONLY);
+    try {
+      const stat = fs.statSync(file.fd);
+      const buffer = new ArrayBuffer(stat.size);
+      fs.readSync(file.fd, buffer);
+      return buffer;
+    } finally {
+      fs.closeSync(file);
+    }
+  }
+
   /** 收集箱条目移入 .trash 并从索引移除（本机模式删除原件）。 */
   async deleteInboxFile(rel: string): Promise<void> {
     if (!rel.startsWith('收集箱/')) throw new Error('只能删除收集箱内的文件');

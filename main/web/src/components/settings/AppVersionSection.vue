@@ -42,6 +42,15 @@
         </button>
       </div>
     </div>
+    <div v-if="nativeShellAvailable" class="setting-row">
+      <div class="setting-copy">
+        <strong>原生界面</strong>
+        <span>切换到鸿蒙原生壳；网页内容层之后可在原生「设置 → 关于 → 网页内容层」重新打开。</span>
+      </div>
+      <div class="setting-actions">
+        <button class="btn" type="button" @click="useNativeShell">切换到原生界面</button>
+      </div>
+    </div>
     <div v-if="downloadPercent !== null" class="update-progress">
       <div class="update-progress-bar" :style="{ width: downloadPercent + '%' }" />
     </div>
@@ -152,6 +161,8 @@ const versionNote = computed(() => {
 type UpdateMode = 'source' | 'installer' | 'prebuilt' | 'android' | 'server' | 'browser' | 'market' | 'unknown';
 
 const updateMode = ref<UpdateMode>('unknown');
+const nativeShellAvailable = computed(() =>
+  Boolean((window as unknown as { __engramNative?: { useNativeShell?: () => boolean } }).__engramNative?.useNativeShell));
 const updateChecking = ref(false);
 const updateApplying = ref(false);
 const updateResult = ref<any>(null);
@@ -249,6 +260,10 @@ const updateActionLabel = computed(() => {
   if (updateMode.value === 'server') return '打开服务器更新';
   return '检查更新';
 });
+
+function useNativeShell(): void {
+  (window as unknown as { __engramNative?: { useNativeShell?: () => boolean } }).__engramNative?.useNativeShell?.();
+}
 
 function desktopApi(): any {
   return (window as any).wikiDesktop;

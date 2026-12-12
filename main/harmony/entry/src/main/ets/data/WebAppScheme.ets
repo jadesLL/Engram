@@ -21,6 +21,8 @@ const SCHEME = 'engram';
 interface ReplyBody {
   status: number;
   text: string;
+  bytes?: ArrayBuffer;
+  mime?: string;
 }
 
 interface AuthStatusPayload {
@@ -263,6 +265,91 @@ interface SyncLogBody {
   hasMore: boolean;
 }
 
+interface FileSectionItem {
+  key: string;
+  dir: string;
+  label: string;
+  hint: string;
+}
+
+interface FileSectionsPayload {
+  sections: FileSectionItem[];
+  defaultDir: string;
+}
+
+interface CustomerRulesPayload {
+  workflow: string;
+  titles: string[];
+}
+
+interface CustomerResearchPayload {
+  tasks: string[];
+  rules: CustomerRulesPayload;
+}
+
+interface PermissionPayload {
+  mode: string;
+  options: string[];
+}
+
+interface AssistantStatusPayload {
+  running: boolean;
+  modelConfigured: boolean;
+  permission: PermissionPayload;
+  dshVersion: string;
+  profile: string;
+}
+
+interface AssistantSessionsPayload {
+  sessions: string[];
+  sessionPolicy: SessionPolicyBody;
+  sessionGroups: string[];
+}
+
+interface SessionPolicyBody {
+  autoArchiveDays: number;
+}
+
+interface AssistantModelsPayload {
+  default: null;
+  options: string[];
+}
+
+interface ActiveRunsPayload {
+  runs: string[];
+}
+
+interface IdeaBody {
+  content?: string;
+  title?: string;
+}
+
+interface IdeaReply {
+  ok: boolean;
+  path: string;
+  title: string;
+}
+
+interface MultiPartFile {
+  name: string;
+  data: ArrayBuffer;
+}
+
+interface InboxUploaded {
+  path: string;
+  name: string;
+}
+
+interface InboxSkipped {
+  name: string;
+  reason: string;
+}
+
+interface InboxUploadReply {
+  saved: InboxUploaded[];
+  skipped: InboxSkipped[];
+}
+
 const MIME: Record<string, string> = {
   'html': 'text/html',
   'js': 'text/javascript',
@@ -363,8 +450,19 @@ export class WebAppScheme {
     console.info('[webapp] ' + method + ' ' + path);
     try {
       if (path.startsWith('/api/')) {
+        if (method === 'POST' && path === '/api/inbox/upload') {
+          const bytes = await WebAppScheme.readBodyBytes(request);
+          const reply = await this.handleUpload(WebAppScheme.headerOf(request, 'content-type'), bytes);
+          this.sendText(output, reply.text, reply.status, 'application/json');
+          return;
+        }
         const bodyText = await WebAppScheme.readBody(request);
         const reply = await this.handleApi(method, path, search, bodyText);
+        if (reply.bytes !== undefined) {
+          this.sendBytes(output, reply.bytes, reply.mime === undefined ? 'application/octet-stream' : reply.mime,
+            reply.status);
+          return;
+        }
         this.sendText(output, reply.text, reply.status, 'application/json');
         return;
       }
@@ -375,31 +473,94 @@ export class WebAppScheme {
     }
   }
 
-  private static async readBody(request: webview.WebSchemeHandlerRequest): Promise<string> {
+  private static async readBodyBytes(request: webview.WebSchemeHandlerRequest): Promise<Uint8Array> {
     const stream = request.getHttpBodyStream();
-    if (stream === null) return '';
+    if (stream === null) return new Uint8Array(0);
     try {
       await stream.initialize();
       const chunks: Uint8Array[] = [];
       let total = 0;
-      for (let i = 0; i < 64; i++) {
+      for (let i = 0; i < 256; i++) {
         const read = await stream.read(65536);
         if (read.byteLength === 0) break;
         chunks.push(new Uint8Array(read));
         total += read.byteLength;
-        if (total > 8 * 1024 * 1024) break;
+        if (total > 64 * 1024 * 1024) break;
       }
-      if (chunks.length === 0) return '';
+      if (chunks.length === 0) return new Uint8Array(0);
       const merged = new Uint8Array(total);
       let offset = 0;
       for (const chunk of chunks) {
         merged.set(chunk, offset);
         offset += chunk.byteLength;
       }
-      return new util.TextDecoder('utf-8').decodeToString(merged);
+      return merged;
     } catch (e) {
-      return '';
+      return new Uint8Array(0);
     }
+  }
+
+  private static async readBody(request: webview.WebSchemeHandlerRequest): Promise<string> {
+    const bytes = await WebAppScheme.readBodyBytes(request);
+    if (bytes.byteLength === 0) return '';
+    return new util.TextDecoder('utf-8').decodeToString(bytes);
+  }
+
+  private static headerOf(request: webview.WebSchemeHandlerRequest, name: string): string {
+    try {
+      for (const header of request.getHeader()) {
+        if (header.headerKey.toLowerCase() === name.toLowerCase()) return header.headerValue;
+      }
+    } catch (e) {
+      // 忽略
+    }
+    return '';
+  }
+
+  private static indexOfBytes(hay: Uint8Array, needle: Uint8Array, from: number): number {
+    if (needle.length === 0) return -1;
+    for (let i = from; i + needle.length <= hay.length; i++) {
+      let hit = true;
+      for (let j = 0; j < needle.length; j++) {
+        if (hay[i + j] !== needle[j]) {
+          hit = false;
+          break;
+        }
+      }
+      if (hit) return i;
+    }
+    return -1;
+  }
+
+  private static bytesOf(text: string): Uint8Array {
+    return new util.TextEncoder().encodeInto(text);
+  }
+
+  /** 解析 multipart/form-data：只取文件 part（filename），字段 part 忽略 */
+  private static parseMultipart(bytes: Uint8Array, boundary: string): MultiPartFile[] {
+    const out: MultiPartFile[] = [];
+    const delimiter = WebAppScheme.bytesOf('--' + boundary);
+    let cursor = WebAppScheme.indexOfBytes(bytes, delimiter, 0);
+    while (cursor >= 0) {
+      let start = cursor + delimiter.length;
+      if (start + 1 < bytes.length && bytes[start] === 13 && bytes[start + 1] === 10) start += 2;
+      const headerEnd = WebAppScheme.indexOfBytes(bytes, WebAppScheme.bytesOf('\r\n\r\n'), start);
+      if (headerEnd < 0) break;
+      const headerText = new util.TextDecoder('utf-8').decodeToString(bytes.slice(start, headerEnd));
+      let bodyStart = headerEnd + 4;
+      const next = WebAppScheme.indexOfBytes(bytes, delimiter, bodyStart);
+      if (next < 0) break;
+      let bodyEnd = next;
+      if (bodyEnd >= 2 && bytes[bodyEnd - 2] === 13 && bytes[bodyEnd - 1] === 10) bodyEnd -= 2;
+      const nameMatch = /filename="([^"]*)"/i.exec(headerText);
+      if (nameMatch !== null && nameMatch[1] !== '') {
+        const file = new Uint8Array(bodyEnd - bodyStart);
+        file.set(bytes.subarray(bodyStart, bodyEnd));
+        out.push({ name: nameMatch[1], data: file.buffer as ArrayBuffer });
+      }
+      cursor = next;
+    }
+    return out;
   }
 
   private sendStatic(output: webview.WebResourceHandler, path: string): void {
@@ -501,10 +662,6 @@ export class WebAppScheme {
       const payload: FilesPayload = { files: files };
       return WebAppScheme.json(200, payload);
     }
-    if (method === 'GET' && path === '/api/files/sections') {
-      const payload: SectionsPayload = { sections: [] };
-      return WebAppScheme.json(200, payload);
-    }
     if (method === 'GET' && path === '/api/runtime/capabilities') {
       return WebAppScheme.json(200, this.capabilities());
     }
@@ -527,8 +684,7 @@ export class WebAppScheme {
       return WebAppScheme.json(200, payload);
     }
     if (method === 'POST' && (path === '/api/inbox/convert' || path === '/api/inbox/adopt' ||
-      path === '/api/inbox/agent-task' || path === '/api/inbox/fetch-url' ||
-      path === '/api/inbox/upload')) {
+      path === '/api/inbox/agent-task' || path === '/api/inbox/fetch-url')) {
       return WebAppScheme.unsupported('本机模式暂不支持该收集箱动作（需要中枢 Agent）');
     }
     if (method === 'GET' && path === '/api/tasks/board') {
@@ -628,8 +784,72 @@ export class WebAppScheme {
       return await this.createPage(bodyText);
     }
     if (method === 'GET' && path === '/api/files/preview') {
-      const payload: PreviewPayload = { kind: 'text', ext: '', text: '' };
+      const filePath = query.get('path') === null ? '' : (query.get('path') as string);
+      const preview = await Repo.filePreview(filePath);
+      return WebAppScheme.json(200, preview);
+    }
+    if (method === 'GET' && (path === '/api/files/raw' || path === '/api/files/download')) {
+      const filePath = query.get('path') === null ? '' : (query.get('path') as string);
+      if (filePath === '') {
+        const payload: ErrorPayload = { error: '缺少 path' };
+        return WebAppScheme.json(400, payload);
+      }
+      try {
+        const bytes = LocalStore.instance.readFileBuffer(filePath);
+        return WebAppScheme.binary(200, bytes, WebAppScheme.mimeOfFile(filePath));
+      } catch (e) {
+        const payload: ErrorPayload = { error: '文件不存在' };
+        return WebAppScheme.json(404, payload);
+      }
+    }
+    if (method === 'GET' && path === '/api/files/sections') {
+      const payload: FileSectionsPayload = {
+        sections: [
+          { key: 'doc', dir: '原始资料/文档', label: '文档', hint: '报告、方案、合同等正式材料' },
+          { key: 'chat', dir: '原始资料/对话', label: '对话', hint: '会议、聊天与访谈记录' },
+          { key: 'idea', dir: '原始资料/灵感碎片', label: '灵感碎片', hint: '随手记的想法与片段' }
+        ],
+        defaultDir: '原始资料'
+      };
       return WebAppScheme.json(200, payload);
+    }
+    if (method === 'POST' && path === '/api/ideas') {
+      return await this.saveIdea(bodyText);
+    }
+    if (method === 'GET' && path === '/api/customer-research') {
+      const payload: CustomerResearchPayload = { tasks: [], rules: { workflow: '', titles: [] } };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'PUT' && path === '/api/customer-research/rules') {
+      const payload: CustomerRulesPayload = { workflow: '', titles: [] };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'GET' && path === '/api/assistant/status') {
+      const payload: AssistantStatusPayload = {
+        running: false,
+        modelConfigured: false,
+        permission: { mode: 'auto', options: [] },
+        dshVersion: '',
+        profile: ''
+      };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'GET' && path === '/api/assistant/sessions') {
+      const payload: AssistantSessionsPayload = {
+        sessions: [], sessionPolicy: { autoArchiveDays: 0 }, sessionGroups: []
+      };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'GET' && path === '/api/assistant/models') {
+      const payload: AssistantModelsPayload = { default: null, options: [] };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'GET' && path === '/api/assistant/runs/active') {
+      const payload: ActiveRunsPayload = { runs: [] };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'POST' && path.startsWith('/api/assistant/')) {
+      return WebAppScheme.unsupported('本机模式未绑定中枢：先在设置 → 多端同步绑定中枢后再使用内置 Agent');
     }
     const notFound: ErrorPayload = { error: '本机 ArkWeb 原型尚未实现：' + method + ' ' + path };
     return WebAppScheme.json(404, notFound);
@@ -670,6 +890,65 @@ export class WebAppScheme {
       return WebAppScheme.json(200, meta);
     } catch (e) {
       const payload: ErrorPayload = { error: e instanceof Error ? e.message : '新建失败' };
+      return WebAppScheme.json(500, payload);
+    }
+  }
+
+  private static binary(status: number, bytes: ArrayBuffer, mime: string): ReplyBody {
+    const reply: ReplyBody = { status: status, text: '', bytes: bytes, mime: mime };
+    return reply;
+  }
+
+  private static mimeOfFile(path: string): string {
+    const dot = path.lastIndexOf('.');
+    const ext = dot < 0 ? '' : path.substring(dot + 1).toLowerCase();
+    const found = MIME[ext];
+    return found === undefined ? 'application/octet-stream' : found;
+  }
+
+  private async handleUpload(contentType: string, bytes: Uint8Array): Promise<ReplyBody> {
+    const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
+    const boundary = match === null ? '' : (match[1] !== undefined && match[1] !== ''
+      ? match[1] : (match[2] === undefined ? '' : match[2])).trim();
+    if (boundary === '') {
+      const payload: ErrorPayload = { error: '缺少 multipart boundary' };
+      return WebAppScheme.json(400, payload);
+    }
+    const files = WebAppScheme.parseMultipart(bytes, boundary);
+    const saved: InboxUploaded[] = [];
+    const skipped: InboxSkipped[] = [];
+    for (const file of files) {
+      try {
+        const rel = await LocalStore.instance.importInboxFile(file.name, file.data);
+        const item: InboxUploaded = { path: rel, name: file.name };
+        saved.push(item);
+      } catch (e) {
+        const item: InboxSkipped = {
+          name: file.name,
+          reason: e instanceof Error ? e.message : '写入失败'
+        };
+        skipped.push(item);
+      }
+    }
+    const payload: InboxUploadReply = { saved: saved, skipped: skipped };
+    return WebAppScheme.json(200, payload);
+  }
+
+  /** 记想法：本机写进收集箱（与原生「记想法」同一落点） */
+  private async saveIdea(bodyText: string): Promise<ReplyBody> {
+    try {
+      const body = JSON.parse(bodyText) as IdeaBody;
+      const content = body.content === undefined ? '' : String(body.content).trim();
+      if (content === '') {
+        const payload: ErrorPayload = { error: '想法内容不能为空' };
+        return WebAppScheme.json(400, payload);
+      }
+      const rel = await LocalStore.instance.saveInboxText('想法', content);
+      const name = rel.substring(rel.lastIndexOf('/') + 1);
+      const payload: IdeaReply = { ok: true, path: rel, title: name.replace(/\.md$/, '') };
+      return WebAppScheme.json(200, payload);
+    } catch (e) {
+      const payload: ErrorPayload = { error: e instanceof Error ? e.message : '保存失败' };
       return WebAppScheme.json(500, payload);
     }
   }
