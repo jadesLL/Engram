@@ -248,6 +248,40 @@ interface InboxDeleteBody {
   path?: string;
 }
 
+interface AssetDeleteBody {
+  parentId?: string;
+  name?: string;
+}
+
+interface PageAssetsReply {
+  parent: AssetParentBody;
+  assets: PageAssetReply[];
+  remoteImages: string[];
+}
+
+interface AssetParentBody {
+  id: string;
+  title: string;
+}
+
+interface PageAssetReply {
+  parentId: string;
+  name: string;
+  url: string;
+  path: string;
+  ext: string;
+  mime: string;
+  size: number;
+  updatedAt: string;
+  referenced: boolean;
+}
+
+interface AssetUploadReply {
+  saved: PageAssetReply[];
+  errors: string[];
+  appended: boolean;
+}
+
 interface SettingsPatchBody {
   theme?: string;
   editor_mode?: string;
@@ -336,8 +370,9 @@ interface IdeaReply {
   title: string;
 }
 
-interface MultiPartFile {
-  name: string;
+interface MultiPartPart {
+  field: string;
+  filename: string;
   data: ArrayBuffer;
 }
 
@@ -449,14 +484,36 @@ export class WebAppScheme {
     try {
       method = request.getRequestMethod().toUpperCase();
       const parsed = new url.URL(request.getRequestUrl());
-      path = parsed.pathname === '' ? '/' : parsed.pathname;
+      const rawPath = parsed.pathname === '' ? '/' : parsed.pathname;
+      try {
+        path = decodeURIComponent(rawPath);
+      } catch (e) {
+        path = rawPath;
+      }
       search = parsed.search;
     } catch (e) {
       // URL 解析失败按根路径处理，交给 SPA 回退
     }
     console.info('[webapp] ' + method + ' ' + path);
     try {
+      if (path.startsWith('/media/')) {
+        const rel = 'assets/' + path.substring('/media/'.length);
+        try {
+          const bytes = LocalStore.instance.readFileBuffer(rel);
+          this.sendBytes(output, bytes, WebAppScheme.mimeOfFile(rel));
+        } catch (e) {
+          this.sendText(output, 'Not Found', 404, 'text/plain');
+        }
+        return;
+      }
       if (path.startsWith('/api/')) {
+        if (method === 'POST' && path === '/api/assets/upload') {
+          const bytes = await WebAppScheme.readBodyBytes(request);
+          const reply = await this.handleAssetUpload(WebAppScheme.headerOf(request, 'content-type'),
+            WebAppScheme.headerOf(request, 'x-engram-parent'), bytes);
+          this.sendText(output, reply.text, reply.status, 'application/json');
+          return;
+        }
         if (method === 'GET' && path === '/api/events') {
           this.openEventStream(output);
           return;
@@ -548,8 +605,8 @@ export class WebAppScheme {
   }
 
   /** 解析 multipart/form-data：只取文件 part（filename），字段 part 忽略 */
-  private static parseMultipart(bytes: Uint8Array, boundary: string): MultiPartFile[] {
-    const out: MultiPartFile[] = [];
+  private static parseMultipart(bytes: Uint8Array, boundary: string): MultiPartPart[] {
+    const out: MultiPartPart[] = [];
     const delimiter = WebAppScheme.bytesOf('--' + boundary);
     let cursor = WebAppScheme.indexOfBytes(bytes, delimiter, 0);
     while (cursor >= 0) {
@@ -563,12 +620,15 @@ export class WebAppScheme {
       if (next < 0) break;
       let bodyEnd = next;
       if (bodyEnd >= 2 && bytes[bodyEnd - 2] === 13 && bytes[bodyEnd - 1] === 10) bodyEnd -= 2;
-      const nameMatch = /filename="([^"]*)"/i.exec(headerText);
-      if (nameMatch !== null && nameMatch[1] !== '') {
-        const file = new Uint8Array(bodyEnd - bodyStart);
-        file.set(bytes.subarray(bodyStart, bodyEnd));
-        out.push({ name: nameMatch[1], data: file.buffer as ArrayBuffer });
-      }
+      const fieldMatch = /name="([^"]*)"/i.exec(headerText);
+      const fileMatch = /filename="([^"]*)"/i.exec(headerText);
+      const body = new Uint8Array(bodyEnd - bodyStart);
+      body.set(bytes.subarray(bodyStart, bodyEnd));
+      out.push({
+        field: fieldMatch === null ? '' : fieldMatch[1],
+        filename: fileMatch === null ? '' : fileMatch[1],
+        data: body.buffer as ArrayBuffer
+      });
       cursor = next;
     }
     return out;
@@ -801,6 +861,22 @@ export class WebAppScheme {
       const payload: IdPayload = { id: found.id };
       return WebAppScheme.json(200, payload);
     }
+    if (method === 'GET' && path.startsWith('/api/assets/')) {
+      const parentId = path.substring('/api/assets/'.length);
+      return WebAppScheme.json(200, await this.assetsPayload(parentId));
+    }
+    if (method === 'DELETE' && path === '/api/assets') {
+      const body = bodyText.trim() === '' ? ({} as AssetDeleteBody) : JSON.parse(bodyText) as AssetDeleteBody;
+      const parentId = body.parentId === undefined ? '' : String(body.parentId);
+      const name = body.name === undefined ? '' : String(body.name);
+      if (parentId === '' || name === '') {
+        const payload: ErrorPayload = { error: '缺少 parentId 或 name' };
+        return WebAppScheme.json(400, payload);
+      }
+      LocalStore.instance.deletePageAssetLocal(parentId, name);
+      const payload: OkPayload = { ok: true };
+      return WebAppScheme.json(200, payload);
+    }
     if (method === 'GET' && path.startsWith('/api/pages/') && path.endsWith('/related')) {
       const id = path.substring('/api/pages/'.length, path.length - '/related'.length);
       return WebAppScheme.json(200, WebAppScheme.related(id));
@@ -969,6 +1045,90 @@ export class WebAppScheme {
     }
   }
 
+  private async assetsPayload(parentId: string): Promise<PageAssetsReply> {
+    let title = '';
+    try {
+      const detail = await Repo.page(parentId);
+      title = detail.meta.title;
+    } catch (e) {
+      title = '';
+    }
+    const assets: PageAssetReply[] = [];
+    for (const asset of LocalStore.instance.listAssets(parentId)) {
+      const item: PageAssetReply = {
+        parentId: asset.parentId,
+        name: asset.name,
+        url: '/media/' + asset.parentId + '/' + asset.name,
+        path: asset.path,
+        ext: asset.ext,
+        mime: asset.mime,
+        size: asset.size,
+        updatedAt: asset.updatedAt,
+        referenced: asset.referenced
+      };
+      assets.push(item);
+    }
+    const parent: AssetParentBody = { id: parentId, title: title };
+    const payload: PageAssetsReply = { parent: parent, assets: assets, remoteImages: [] };
+    return payload;
+  }
+
+  private async handleAssetUpload(contentType: string, headerParent: string,
+    bytes: Uint8Array): Promise<ReplyBody> {
+    const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
+    const boundary = match === null ? '' : (match[1] !== undefined && match[1] !== ''
+      ? match[1] : (match[2] === undefined ? '' : match[2])).trim();
+    if (boundary === '') {
+      const payload: ErrorPayload = { error: '缺少 multipart boundary' };
+      return WebAppScheme.json(400, payload);
+    }
+    const parts = WebAppScheme.parseMultipart(bytes, boundary);
+    let parentId = headerParent;
+    const files: MultiPartPart[] = [];
+    for (const part of parts) {
+      if (part.field === 'parent' && part.filename === '') {
+        parentId = new util.TextDecoder('utf-8').decodeToString(new Uint8Array(part.data)).trim();
+      } else if (part.filename !== '') {
+        files.push(part);
+      }
+    }
+    if (parentId === '') {
+      const payload: ErrorPayload = { error: '缺少父项（parent）' };
+      return WebAppScheme.json(400, payload);
+    }
+    if (files.length === 0) {
+      const payload: ErrorPayload = { error: '没有图片' };
+      return WebAppScheme.json(400, payload);
+    }
+    const saved: PageAssetReply[] = [];
+    const errors: string[] = [];
+    for (const file of files) {
+      try {
+        const asset = await LocalStore.instance.savePageAssetLocal(parentId, file.filename, file.data);
+        const item: PageAssetReply = {
+          parentId: asset.parentId,
+          name: asset.name,
+          url: asset.url,
+          path: asset.path,
+          ext: asset.ext,
+          mime: asset.mime,
+          size: asset.size,
+          updatedAt: asset.updatedAt,
+          referenced: true
+        };
+        saved.push(item);
+      } catch (e) {
+        errors.push(file.filename + '：' + (e instanceof Error ? e.message : '保存失败'));
+      }
+    }
+    if (saved.length === 0) {
+      const payload: ErrorPayload = { error: errors.join('；') === '' ? '图片保存失败' : errors.join('；') };
+      return WebAppScheme.json(400, payload);
+    }
+    const payload: AssetUploadReply = { saved: saved, errors: errors, appended: false };
+    return WebAppScheme.json(200, payload);
+  }
+
   private async handleUpload(contentType: string, bytes: Uint8Array): Promise<ReplyBody> {
     const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
     const boundary = match === null ? '' : (match[1] !== undefined && match[1] !== ''
@@ -977,17 +1137,18 @@ export class WebAppScheme {
       const payload: ErrorPayload = { error: '缺少 multipart boundary' };
       return WebAppScheme.json(400, payload);
     }
-    const files = WebAppScheme.parseMultipart(bytes, boundary);
+    const parts = WebAppScheme.parseMultipart(bytes, boundary);
     const saved: InboxUploaded[] = [];
     const skipped: InboxSkipped[] = [];
-    for (const file of files) {
+    for (const part of parts) {
+      if (part.filename === '') continue;
       try {
-        const rel = await LocalStore.instance.importInboxFile(file.name, file.data);
-        const item: InboxUploaded = { path: rel, name: file.name };
+        const rel = await LocalStore.instance.importInboxFile(part.filename, part.data);
+        const item: InboxUploaded = { path: rel, name: part.filename };
         saved.push(item);
       } catch (e) {
         const item: InboxSkipped = {
-          name: file.name,
+          name: part.filename,
           reason: e instanceof Error ? e.message : '写入失败'
         };
         skipped.push(item);

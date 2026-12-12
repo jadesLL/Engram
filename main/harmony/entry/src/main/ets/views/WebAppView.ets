@@ -1,5 +1,5 @@
 import { webview } from '@kit.ArkWeb';
-import { common } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { WebAppScheme } from '../data/WebAppScheme';
 import { WebContentBack } from '../data/WebContentBack';
@@ -81,6 +81,9 @@ export struct WebAppView {
             // 页面还没就绪时忽略
           }
         })
+        .onPermissionRequest((event: OnPermissionRequestEvent): void => {
+          void this.grantWebPermission(event);
+        })
         .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
           void this.pickFiles(event);
           return true;
@@ -128,6 +131,25 @@ export struct WebAppView {
     const path = this.path.trim();
     // hash 路由：自定义 scheme 下 history API 不可用，路由状态放在 # 后面
     return 'engram://app/index.html#' + (path === '' ? '/' : path);
+  }
+
+  /** 网页要录音（编辑器语音输入）：先拿系统麦克风权限，再授权给页面 */
+  private async grantWebPermission(event: OnPermissionRequestEvent): Promise<void> {
+    try {
+      const resources = event.request.getAccessibleResource();
+      let needsMic = false;
+      for (const item of resources) {
+        if (item.indexOf('MICROPHONE') >= 0 || item.indexOf('AUDIO') >= 0) needsMic = true;
+      }
+      if (needsMic) {
+        const manager = abilityAccessCtrl.createAtManager();
+        await manager.requestPermissionsFromUser(getContext(this) as common.UIAbilityContext,
+          ['ohos.permission.MICROPHONE']);
+      }
+      event.request.grant(resources);
+    } catch (e) {
+      // 用户拒绝时页面自身会收到失败回调
+    }
   }
 
   /** 网页里的 <input type=file>（收集箱上传、编辑器插图）交给系统文件选择器 */

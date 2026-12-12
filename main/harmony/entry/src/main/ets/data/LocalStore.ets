@@ -420,6 +420,43 @@ export class LocalStore {
     return this.readText(this.brain + '/' + path);
   }
 
+  /** 保存页面图片资产到 brain/assets/<parent>/<name>（网页编辑器插图用）。 */
+  async savePageAssetLocal(parentId: string, fileName: string, data: ArrayBuffer): Promise<PageAsset> {
+    const safeParent = this.sanitizeName(parentId);
+    const safeName = this.sanitizeName(fileName.trim() === '' ? 'image.png' : fileName.trim());
+    const rel = 'assets/' + safeParent + '/' + safeName;
+    const dir = this.brain + '/assets/' + safeParent;
+    try {
+      fs.mkdirSync(dir);
+    } catch (e) {
+      // 已存在
+    }
+    this.atomicWriteBytes(this.brain + '/' + rel, data);
+    const dot = safeName.lastIndexOf('.');
+    const ext = dot < 0 ? '' : safeName.substring(dot + 1).toLowerCase();
+    const asset: PageAsset = {
+      parentId: safeParent,
+      name: safeName,
+      url: '/media/' + safeParent + '/' + safeName,
+      path: rel,
+      ext: ext,
+      mime: '',
+      size: data.byteLength,
+      updatedAt: new Date().toISOString(),
+      referenced: true
+    };
+    return asset;
+  }
+
+  deletePageAssetLocal(parentId: string, name: string): void {
+    const rel = 'assets/' + this.sanitizeName(parentId) + '/' + this.sanitizeName(name);
+    try {
+      fs.unlinkSync(this.brain + '/' + rel);
+    } catch (e) {
+      // 不存在时忽略
+    }
+  }
+
   /** 读原始字节（图片 / PDF 预览与下载用）。 */
   readFileBuffer(rel: string): ArrayBuffer {
     const file = fs.openSync(this.brain + '/' + rel, fs.OpenMode.READ_ONLY);
@@ -1055,6 +1092,15 @@ export class LocalStore {
       return text.length > maxChars ? text.substring(0, maxChars) : text;
     } catch (e) {
       return '';
+    }
+  }
+
+  private atomicWriteBytes(path: string, data: ArrayBuffer): void {
+    const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+    try {
+      fs.writeSync(file.fd, data);
+    } finally {
+      fs.closeSync(file);
     }
   }
 
