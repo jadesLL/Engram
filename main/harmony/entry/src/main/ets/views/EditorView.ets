@@ -1,9 +1,11 @@
 import { http } from '@kit.NetworkKit';
+import { common } from '@kit.AbilityKit';
 import { AppButton, AppInput, LoadingRow, UI } from '../components/Ui';
 import { SheetOverlay } from '../components/SheetOverlay';
 import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
 import { Session } from '../data/Session';
+import { VoiceRecorder } from '../data/VoiceRecorder';
 import { SseHandlers } from '../data/HubClient';
 import { PageDetail } from '../data/Models';
 import { FS, R, S, T } from '../theme/Tokens';
@@ -88,8 +90,12 @@ export struct EditorView {
   @State aiError: string = '';
   @State aiHistory: AiTurn[] = [];
   @State aiUndo: string = '';
+  @State recording: boolean = false;
+  @State transcribing: boolean = false;
+  @State recordSeconds: number = 0;
   @State selectionStart: number = 0;
   @State selectionEnd: number = 0;
+  @StorageLink('editorAgentDock') agentDock: boolean = false;
   private controller: TextAreaController = new TextAreaController();
   private saveTimer: number = -1;
   private savedTitle: string = '';
@@ -103,6 +109,7 @@ export struct EditorView {
   private aiAnchorEnd: number = 0;
   private aiAccum: string = '';
   private aiPendingInstruction: string = '';
+  private recordTimer: number = -1;
 
   aboutToAppear(): void {
     void this.load();
@@ -112,6 +119,11 @@ export struct EditorView {
     if (this.saveTimer >= 0) {
       clearTimeout(this.saveTimer);
       this.saveTimer = -1;
+    }
+    this.stopRecordTimer();
+    if (this.recording) {
+      this.recording = false;
+      void VoiceRecorder.cancel();
     }
     this.closeAiStream();
     AppStorage.setOrCreate('editorDirty', false);
@@ -314,6 +326,36 @@ export struct EditorView {
         this.toolButton('</>', (): void => { this.insertMarkdown('```\n', '\n```', '代码'); })
         this.toolButton('链接', (): void => { this.insertMarkdown('[', '](https://)', '链接文字'); })
         this.toolButton('双链', (): void => { this.insertMarkdown('[[', ']]', '页面名'); })
+        if (this.recording) {
+          Text('停止 ' + this.formatDuration(this.recordSeconds))
+            .fontSize(FS.caption)
+            .fontWeight(650)
+            .fontColor(T.onAction(this.dark))
+            .backgroundColor(T.danger(this.dark))
+            .borderRadius(R.control)
+            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+            .onClick((): void => { void this.stopVoice(); })
+        } else if (this.transcribing) {
+          Row({ space: 4 }) {
+            LoadingProgress().width(12).height(12).color(T.clay(this.dark))
+            Text('识别中')
+              .fontSize(FS.caption)
+              .fontColor(T.ink3(this.dark))
+          }
+          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+        } else {
+          this.toolButton('语音', (): void => { void this.startVoice(); })
+        }
+        Text('Agent')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(this.agentDock ? T.onAction(this.dark) : T.ink2(this.dark))
+          .backgroundColor(this.agentDock ? T.action(this.dark) : T.track(this.dark))
+          .borderRadius(R.control)
+          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+          .onClick((): void => {
+            AppStorage.setOrCreate('editorAgentDock', !this.agentDock);
+          })
         Text('AI 写作')
           .fontSize(FS.caption)
           .fontWeight(650)
@@ -569,6 +611,86 @@ export struct EditorView {
     setTimeout((): void => {
       this.controller.caretPosition(caret);
     }, 0);
+  }
+
+  private async startVoice(): Promise<void> {
+    if (this.recording || this.transcribing) return;
+    if (Session.instance.isLocal()) {
+      UI.toast('语音转写需要绑定中枢后使用');
+      return;
+    }
+    try {
+      const context = getContext(this) as common.UIAbilityContext;
+      await VoiceRecorder.start(context);
+      this.recording = true;
+      this.recordSeconds = 0;
+      this.stopRecordTimer();
+      this.recordTimer = setInterval((): void => {
+        this.recordSeconds += 1;
+        if (this.recordSeconds >= 120) {
+          void this.stopVoice();
+        }
+      }, 1000);
+      UI.toast('开始录音，再点一次停止');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '无法开始录音');
+    }
+  }
+
+  private async stopVoice(): Promise<void> {
+    if (!this.recording) return;
+    this.recording = false;
+    this.stopRecordTimer();
+    try {
+      const wav = await VoiceRecorder.stop();
+      if (wav.byteLength === 0) {
+        UI.toast('没有录到声音，请重试');
+        return;
+      }
+      this.transcribing = true;
+      const result = await Repo.session.hub.transcribeVoice(wav);
+      const text = result.text === undefined ? '' : result.text.trim();
+      if (text === '') throw new Error('没有识别到内容');
+      this.insertVoiceText(text);
+      const label = result.engineLabel === undefined || result.engineLabel === '' ? '' : '（' + result.engineLabel + '）';
+      UI.toast('已写入语音' + label);
+      if (result.warning !== undefined && result.warning !== '') {
+        UI.toast(result.warning);
+      }
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '语音识别失败');
+    } finally {
+      this.transcribing = false;
+    }
+  }
+
+  private stopRecordTimer(): void {
+    if (this.recordTimer >= 0) {
+      clearInterval(this.recordTimer);
+      this.recordTimer = -1;
+    }
+  }
+
+  private insertVoiceText(text: string): void {
+    const start = Math.max(0, Math.min(this.selectionStart, this.content.length));
+    const end = Math.max(start, Math.min(this.selectionEnd, this.content.length));
+    const before = this.content.substring(0, start);
+    const after = this.content.substring(end);
+    const needsSpace = before !== '' && !before.endsWith('\n') && !before.endsWith(' ');
+    const prefix = needsSpace ? ' ' : '';
+    this.content = before + prefix + text + after;
+    const caret = start + prefix.length + text.length;
+    this.markChanged();
+    setTimeout((): void => {
+      this.controller.caretPosition(caret);
+    }, 0);
+  }
+
+  private formatDuration(seconds: number): string {
+    const minute = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    return (minute < 10 ? '0' + minute.toString() : minute.toString()) + ':' +
+      (rest < 10 ? '0' + rest.toString() : rest.toString());
   }
 
   private commitTag(): void {

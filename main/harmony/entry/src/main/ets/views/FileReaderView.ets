@@ -106,8 +106,10 @@ export struct FileReaderView {
             } else {
               this.placeholder('图片预览', '正在从中枢读取图片…')
             }
-          } else if (this.preview.kind === 'pdf' || this.preview.kind === 'office') {
-            this.placeholder('文档预览', 'PDF / Office 预览依赖中枢的提取与转换能力，鸿蒙端后续接入。')
+          } else if (this.preview.kind === 'pdf') {
+            this.placeholder('PDF 预览', '当前设备没有系统 PDF 预览服务；可先在中枢或桌面端查看，后续按真机能力接入。')
+          } else if (this.preview.kind === 'office') {
+            this.placeholder('Office 预览', 'Office 文档可在中枢或桌面端查看，鸿蒙端暂不内嵌 Office 渲染器。')
           } else {
             this.placeholder('暂不支持预览', '该类型文件可以在中枢下载后，用系统应用打开。')
           }

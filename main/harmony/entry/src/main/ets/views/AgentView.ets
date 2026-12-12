@@ -129,6 +129,8 @@ const POLICY_OPTIONS: PolicyOption[] = [
 @Component
 export struct AgentView {
   @Prop initialSessionId: string = '';
+  @Prop embedded: boolean = false;
+  onCloseDock: () => void = (): void => {};
   @StorageProp('dark') dark: boolean = false;
   @StorageProp('authMode') mode: string = 'local';
   @StorageLink('agentOpenSession') @Watch('onOpenSessionSignal') openSignal: string = '';
@@ -147,6 +149,7 @@ export struct AgentView {
   @State input: string = '';
   @State error: string = '';
   @State showArchived: boolean = false;
+  @State sessionQuery: string = '';
   @State showSessionSheet: boolean = false;
   @State showRenameSheet: boolean = false;
   @State showModelSheet: boolean = false;
@@ -278,7 +281,7 @@ export struct AgentView {
       Row({ space: 8 }) {
         Column({ space: 4 }) {
           Text('Agent')
-            .fontSize(25)
+            .fontSize(this.embedded ? 19 : 25)
             .fontWeight(650)
             .fontColor(T.ink(this.dark))
           Text(this.policyLabel())
@@ -295,9 +298,34 @@ export struct AgentView {
           kind: 'primary',
           onTap: (): void => { void this.createSession(); }
         })
+        if (this.embedded) {
+          Text('收起')
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .padding({ left: 4, right: 2, top: 4, bottom: 4 })
+            .onClick((): void => this.onCloseDock())
+        }
       }
       .width('100%')
       .padding({ left: S.lg, right: S.lg, top: S.lg, bottom: S.sm })
+
+      Row({ space: 7 }) {
+        AppIcon({ name: 'search', iconSize: 14, color: T.ink3(this.dark) })
+        TextInput({ placeholder: '搜索会话标题', text: this.sessionQuery })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor('rgba(0,0,0,0)')
+          .padding(0)
+          .layoutWeight(1)
+          .height(32)
+          .onChange((value: string): void => { this.sessionQuery = value; })
+      }
+      .padding({ left: 10, right: 10 })
+      .backgroundColor(T.composer(this.dark))
+      .borderRadius(R.control)
+      .border({ width: 1, color: T.rule(this.dark) })
+      .margin({ left: S.lg, right: S.lg, bottom: S.sm })
 
       Row({ space: 6 }) {
         Text('自动归档')
@@ -480,6 +508,13 @@ export struct AgentView {
             .fontColor(T.clayDeep(this.dark))
             .padding({ left: 6, right: 6, top: 3, bottom: 3 })
             .onClick((): void => { void this.retryLast(); })
+        }
+        if (this.embedded) {
+          Text('收起')
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .padding({ left: 4, right: 2, top: 4, bottom: 4 })
+            .onClick((): void => this.onCloseDock())
         }
         Row() {
           AppIcon({ name: 'more', iconSize: 17, color: T.ink3(this.dark) })
@@ -1438,7 +1473,11 @@ export struct AgentView {
 
   private sections(): SessionSection[] {
     const sections: SessionSection[] = [];
-    const active = this.sessions.filter((session: ChatSession): boolean => session.archived !== true);
+    const query = this.sessionQuery.trim().toLowerCase();
+    let active = this.sessions.filter((session: ChatSession): boolean => session.archived !== true);
+    if (query !== '') {
+      active = active.filter((session: ChatSession): boolean => session.title.toLowerCase().includes(query));
+    }
     const pinned = active.filter((session: ChatSession): boolean => session.pinned === true);
     if (pinned.length > 0) {
       sections.push({ key: 'pinned', title: '置顶', sessions: pinned });
@@ -1463,12 +1502,15 @@ export struct AgentView {
         sessions: ungrouped
       });
     }
-    if (this.showArchived) {
-      const archived = this.sessions.filter((session: ChatSession): boolean => session.archived === true);
-      if (archived.length > 0) {
-        sections.push({ key: 'archived', title: '已归档', sessions: archived });
+      if (this.showArchived) {
+        let archived = this.sessions.filter((session: ChatSession): boolean => session.archived === true);
+        if (query !== '') {
+          archived = archived.filter((session: ChatSession): boolean => session.title.toLowerCase().includes(query));
+        }
+        if (archived.length > 0) {
+          sections.push({ key: 'archived', title: '已归档', sessions: archived });
+        }
       }
-    }
     return sections;
   }
 

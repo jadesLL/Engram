@@ -45,6 +45,10 @@ export struct InboxView {
   @State urlInput: string = '';
   @State urlLoading: boolean = false;
   @State convertingAll: boolean = false;
+  @State batchMode: boolean = false;
+  @State selectedPaths: string[] = [];
+  @State batchBusy: boolean = false;
+  @State batchDeleteArmed: boolean = false;
   private timer: number = -1;
 
   aboutToAppear(): void {
@@ -129,33 +133,49 @@ export struct InboxView {
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
             Row({ space: 8 }) {
-              Text(this.counts.all.toString() + ' 项')
+              Text(this.batchMode
+                ? '已选 ' + this.selectedPaths.length.toString()
+                : this.counts.all.toString() + ' 项')
                 .fontSize(FS.caption)
-                .fontColor(T.ink3(this.dark))
-              if (this.mode !== 'local' && this.counts.pending > 0) {
-                Text(this.convertingAll ? '转换中…' : '全部转换')
+                .fontColor(this.batchMode ? T.clayDeep(this.dark) : T.ink3(this.dark))
+              if (this.mode !== 'local' && this.items.length > 0) {
+                Text(this.batchMode ? '取消' : '选择')
                   .fontSize(FS.caption)
                   .fontWeight(600)
                   .fontColor(T.clayDeep(this.dark))
                   .padding({ left: 7, right: 7, top: 4, bottom: 4 })
-                  .borderRadius(R.pill)
-                  .backgroundColor(T.claySoft(this.dark))
-                  .onClick((): void => { void this.convertAll(); })
+                  .onClick((): void => {
+                    this.batchMode = !this.batchMode;
+                    this.selectedPaths = [];
+                    this.batchDeleteArmed = false;
+                  })
               }
-              if (this.uploading) {
-                LoadingProgress().width(16).height(16).color(T.clay(this.dark))
-              } else {
-                Row({ space: 4 }) {
-                  AppIcon({ name: 'upload', iconSize: 15, color: T.clayDeep(this.dark), weight: 1.7 })
-                  Text('上传')
+              if (!this.batchMode) {
+                if (this.mode !== 'local' && this.counts.pending > 0) {
+                  Text(this.convertingAll ? '转换中…' : '全部转换')
                     .fontSize(FS.caption)
                     .fontWeight(600)
                     .fontColor(T.clayDeep(this.dark))
+                    .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                    .borderRadius(R.pill)
+                    .backgroundColor(T.claySoft(this.dark))
+                    .onClick((): void => { void this.convertAll(); })
                 }
-                .padding({ left: 7, right: 7, top: 4, bottom: 4 })
-                .borderRadius(R.pill)
-                .backgroundColor(T.claySoft(this.dark))
-                .onClick((): void => { void this.pickFiles(); })
+                if (this.uploading) {
+                  LoadingProgress().width(16).height(16).color(T.clay(this.dark))
+                } else {
+                  Row({ space: 4 }) {
+                    AppIcon({ name: 'upload', iconSize: 15, color: T.clayDeep(this.dark), weight: 1.7 })
+                    Text('上传')
+                      .fontSize(FS.caption)
+                      .fontWeight(600)
+                      .fontColor(T.clayDeep(this.dark))
+                  }
+                  .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                  .borderRadius(R.pill)
+                  .backgroundColor(T.claySoft(this.dark))
+                  .onClick((): void => { void this.pickFiles(); })
+                }
               }
             }
           }
@@ -202,6 +222,22 @@ export struct InboxView {
               ForEach(this.visibleItems(), (item: InboxItem, index: number) => {
                 Column() {
                   Row({ space: 10 }) {
+                    if (this.batchMode) {
+                      Row() {
+                        if (this.selectedPaths.indexOf(item.path) >= 0) {
+                          AppIcon({ name: 'check', iconSize: 11, color: T.onAction(this.dark), weight: 2.2 })
+                        }
+                      }
+                      .width(20).height(20)
+                      .borderRadius(10)
+                      .justifyContent(FlexAlign.Center)
+                      .border({
+                        width: 1.5,
+                        color: this.selectedPaths.indexOf(item.path) >= 0 ? T.action(this.dark) : T.rule2(this.dark)
+                      })
+                      .backgroundColor(this.selectedPaths.indexOf(item.path) >= 0
+                        ? T.action(this.dark) : 'rgba(0,0,0,0)')
+                    }
                     AppIcon({
                       name: this.iconOf(item),
                       iconSize: 19,
@@ -253,28 +289,36 @@ export struct InboxView {
                     }
                     .layoutWeight(1)
                     .alignItems(HorizontalAlign.Start)
-                    if (this.busyPath === item.path) {
-                      LoadingProgress().width(16).height(16).color(T.clay(this.dark))
-                    } else if (this.primaryLabel(item) !== '') {
-                      Text(this.primaryLabel(item))
-                        .fontSize(FS.caption)
-                        .fontWeight(650)
-                        .fontColor(this.primaryColor(item))
-                        .backgroundColor(this.primarySoft(item))
-                        .borderRadius(R.pill)
-                        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-                        .onClick((): void => { void this.doPrimary(item); })
+                    if (!this.batchMode) {
+                      if (this.busyPath === item.path) {
+                        LoadingProgress().width(16).height(16).color(T.clay(this.dark))
+                      } else if (this.primaryLabel(item) !== '') {
+                        Text(this.primaryLabel(item))
+                          .fontSize(FS.caption)
+                          .fontWeight(650)
+                          .fontColor(this.primaryColor(item))
+                          .backgroundColor(this.primarySoft(item))
+                          .borderRadius(R.pill)
+                          .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+                          .onClick((): void => { void this.doPrimary(item); })
+                      }
+                      Row() {
+                        AppIcon({ name: 'more', iconSize: 16, color: T.ink3(this.dark) })
+                      }
+                      .width(26).height(30)
+                      .justifyContent(FlexAlign.Center)
+                      .onClick((): void => { this.openMenu(item); })
                     }
-                    Row() {
-                      AppIcon({ name: 'more', iconSize: 16, color: T.ink3(this.dark) })
-                    }
-                    .width(26).height(30)
-                    .justifyContent(FlexAlign.Center)
-                    .onClick((): void => { this.openMenu(item); })
                   }
                   .width('100%')
                   .padding({ left: 12, right: 8, top: 10, bottom: 10 })
-                  .onClick((): void => { this.openMenu(item); })
+                  .onClick((): void => {
+                    if (this.batchMode) {
+                      this.toggleBatchItem(item.path);
+                    } else {
+                      this.openMenu(item);
+                    }
+                  })
                   if (index < this.visibleItems().length - 1) {
                     Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 40 })
                   }
@@ -309,9 +353,64 @@ export struct InboxView {
     if (this.showUrlSheet) {
       this.urlSheet()
     }
+    if (this.batchMode) {
+      this.batchBar()
+    }
     }
     .width('100%')
     .height('100%')
+  }
+
+  @Builder
+  batchBar(): void {
+    Column({ space: 6 }) {
+      if (this.batchDeleteArmed) {
+        Text('再点一次「确认删除」，选中的 ' + this.selectedPaths.length.toString() + ' 项会移入回收站')
+          .fontSize(FS.caption)
+          .fontColor(T.danger(this.dark))
+          .width('100%')
+      }
+      Row({ space: 8 }) {
+        Text('全选')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink2(this.dark))
+          .onClick((): void => { this.selectAllVisible(); })
+        Text('转换')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(this.selectedPaths.length === 0 || this.batchBusy ? T.ink3(this.dark) : T.clayDeep(this.dark))
+          .onClick((): void => { void this.batchConvert(); })
+        Text('入库')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(this.selectedPaths.length === 0 || this.batchBusy ? T.ink3(this.dark) : T.clayDeep(this.dark))
+          .onClick((): void => { void this.batchAdopt(); })
+        Text(this.batchDeleteArmed ? '确认删除' : '删除')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(this.selectedPaths.length === 0 || this.batchBusy ? T.ink3(this.dark) : T.danger(this.dark))
+          .onClick((): void => { void this.batchDelete(); })
+        Blank()
+        if (this.batchBusy) {
+          LoadingProgress().width(14).height(14).color(T.clay(this.dark))
+        }
+        Text('退出选择')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .onClick((): void => {
+            if (this.batchBusy) return;
+            this.batchMode = false;
+            this.selectedPaths = [];
+            this.batchDeleteArmed = false;
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: S.lg, right: S.lg, top: 9, bottom: 9 })
+    .backgroundColor(T.pane(this.dark))
+    .border({ width: { top: 1 }, color: T.rule(this.dark) })
   }
 
   @Builder
@@ -540,6 +639,90 @@ export struct InboxView {
         Column().height(8)
       }
       .width('100%')
+    }
+  }
+
+  private toggleBatchItem(path: string): void {
+    const index = this.selectedPaths.indexOf(path);
+    if (index >= 0) {
+      this.selectedPaths = this.selectedPaths.filter((item: string): boolean => item !== path);
+    } else {
+      this.selectedPaths = this.selectedPaths.concat([path]);
+    }
+    this.batchDeleteArmed = false;
+  }
+
+  private selectAllVisible(): void {
+    const paths: string[] = [];
+    for (const item of this.visibleItems()) paths.push(item.path);
+    this.selectedPaths = paths;
+    this.batchDeleteArmed = false;
+  }
+
+  private async batchConvert(): Promise<void> {
+    if (this.batchBusy || this.selectedPaths.length === 0) return;
+    this.batchBusy = true;
+    try {
+      const result = await Repo.hub().inboxConvert(this.selectedPaths.slice(0), false);
+      const count = Array.isArray(result.queued) ? result.queued.length : 0;
+      UI.toast(count > 0 ? '已开始转换 ' + count.toString() + ' 项' : '没有可转换的条目');
+      this.selectedPaths = [];
+      await this.load();
+      this.startPoll();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '批量转换失败');
+    } finally {
+      this.batchBusy = false;
+    }
+  }
+
+  private async batchAdopt(): Promise<void> {
+    if (this.batchBusy || this.selectedPaths.length === 0) return;
+    this.batchBusy = true;
+    let done = 0;
+    try {
+      for (const item of this.items) {
+        if (this.selectedPaths.indexOf(item.path) < 0) continue;
+        if (this.statusOf(item) !== 'converted') continue;
+        try {
+          await Repo.hub().inboxAdopt(item.path);
+          done += 1;
+        } catch (e) {
+          // 单项失败继续处理其余条目
+        }
+      }
+      this.selectedPaths = [];
+      await this.load();
+      UI.toast(done > 0 ? '已入库 ' + done.toString() + ' 项' : '选中的条目里没有已转换的内容');
+    } finally {
+      this.batchBusy = false;
+    }
+  }
+
+  private async batchDelete(): Promise<void> {
+    if (this.batchBusy || this.selectedPaths.length === 0) return;
+    if (!this.batchDeleteArmed) {
+      this.batchDeleteArmed = true;
+      return;
+    }
+    this.batchBusy = true;
+    let done = 0;
+    try {
+      for (const path of this.selectedPaths) {
+        try {
+          await Repo.hub().inboxDelete(path);
+          done += 1;
+        } catch (e) {
+          // 单项失败继续
+        }
+      }
+      this.selectedPaths = [];
+      this.batchDeleteArmed = false;
+      this.batchMode = false;
+      await this.load();
+      UI.toast('已删除 ' + done.toString() + ' 项');
+    } finally {
+      this.batchBusy = false;
     }
   }
 

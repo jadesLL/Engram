@@ -42,6 +42,7 @@ export struct ShellView {
   @StorageProp('cutoutLeft') cutoutLeft: number = 0;
   @StorageProp('cutoutRight') cutoutRight: number = 0;
   @StorageProp('syncDetail') syncDetail: string = '';
+  @StorageLink('editorAgentDock') @Watch('onAgentDock') agentDock: boolean = false;
   @State viewWidth: number = 0;
   @State showNewPage: boolean = false;
   @State treeVersion: number = 0;
@@ -68,6 +69,23 @@ export struct ShellView {
 
   private depth(): number {
     return Nav.parse(this.navStackJson).length;
+  }
+
+  onAgentDock(): void {
+    // 手机上放不下并排；点开 Agent 直接进独立页，别留一个点不动的按钮。
+    if (this.agentDock && (this.compact() || !this.canDock())) {
+      this.agentDock = false;
+      Nav.tab('agent');
+    }
+  }
+
+  private canDock(): boolean {
+    return this.viewWidth >= 760;
+  }
+
+  private dockWidth(): number {
+    const target = Math.round(this.viewWidth * 0.4);
+    return Math.max(320, Math.min(420, target));
   }
 
   build() {
@@ -312,7 +330,32 @@ export struct ShellView {
     } else if (this.route() === 'reader-file') {
       FileReaderView({ path: this.param() })
     } else if (this.route() === 'editor') {
-      EditorView({ pageId: this.param() })
+      if (this.agentDock && !this.compact() && this.canDock()) {
+        Row() {
+          Column() {
+            EditorView({ pageId: this.param() })
+          }
+          .layoutWeight(1)
+          .height('100%')
+          Column() {
+            AgentView({
+              initialSessionId: '',
+              embedded: true,
+              onCloseDock: (): void => {
+                AppStorage.setOrCreate('editorAgentDock', false);
+              }
+            })
+          }
+          .width(this.dockWidth())
+          .height('100%')
+          .border({ width: { left: 1 }, color: T.rule(this.dark) })
+        }
+        .width('100%')
+        .height('100%')
+        .alignItems(VerticalAlign.Top)
+      } else {
+        EditorView({ pageId: this.param() })
+      }
     } else if (this.route() === 'search') {
       SearchView()
     } else if (this.route() === 'inbox') {
