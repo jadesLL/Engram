@@ -1,4 +1,5 @@
 import { promptAction } from '@kit.ArkUI';
+import { WebContentBack } from '../data/WebContentBack';
 
 /** 单栈导航：Tab 切换重置栈，页面下钻入栈；系统返回键由 EntryAbility 委托给 handleBack。 */
 export interface NavEntry {
@@ -95,6 +96,10 @@ export class Nav {
   }
 
   static handleBack(): boolean {
+    // ArkWeb 内容页：先把页面历史退完，再退原生导航栈（与安卓 WebView 一致）
+    const webBack = WebContentBack.goBack();
+    console.info('[nav] back depth=' + Nav.depth().toString() + ' web=' + (webBack ? 'consumed' : 'none'));
+    if (webBack) return true;
     return Nav.confirmBack();
   }
 }
