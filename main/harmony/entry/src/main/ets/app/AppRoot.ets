@@ -5,6 +5,8 @@ import { ConnectView } from '../views/ConnectView';
 import { ShellView } from '../views/ShellView';
 import { WebAppView } from '../views/WebAppView';
 import { AppLock } from '../data/AppLock';
+import { LocalStore } from '../data/LocalStore';
+import { SharedPayload } from '../data/AppLinks';
 
 @Component
 export struct AppRoot {
@@ -12,6 +14,7 @@ export struct AppRoot {
   @StorageProp('bootError') bootError: string = '';
   @StorageProp('configured') configured: boolean = false;
   @StorageLink('arkWebContent') arkWebContent: boolean = true;
+  @StorageProp('pendingShare') @Watch('onShare') pendingShare: string = '';
   @StorageProp('dark') dark: boolean = false;
   @StorageProp('toast') toast: string = '';
   @StorageProp('appLocked') @Watch('onLocked') appLocked: boolean = false;
@@ -20,6 +23,29 @@ export struct AppRoot {
 
   aboutToAppear(): void {
     if (this.appLocked) this.requestUnlock();
+    if (this.arkWebContent) void this.consumeShareWeb();
+  }
+
+  onShare(): void {
+    if (this.arkWebContent) void this.consumeShareWeb();
+  }
+
+  /** 整页网页模式下没有原生收集箱页消费系统分享：直接落进本机收集箱 */
+  private async consumeShareWeb(): Promise<void> {
+    const raw = this.pendingShare;
+    if (raw === '') return;
+    AppStorage.setOrCreate('pendingShare', '');
+    try {
+      const payload = JSON.parse(raw) as SharedPayload;
+      const title = (payload.title === '' ? '分享内容' : payload.title)
+        .replace(/[\/:*?"<>|]/g, '-').substring(0, 40);
+      const content = payload.url === '' ? payload.text : payload.text + '\n\n' + payload.url;
+      if (content.trim() === '') return;
+      await LocalStore.instance.saveInboxText(title, content);
+      AppStorage.setOrCreate('toast', '已保存到收集箱');
+    } catch (e) {
+      AppStorage.setOrCreate('toast', '分享内容保存失败');
+    }
   }
 
   onLocked(): void {
