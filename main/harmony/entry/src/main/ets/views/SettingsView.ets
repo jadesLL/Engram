@@ -1,0 +1,1231 @@
+import { bundleManager } from '@kit.AbilityKit';
+import { AppIcon } from '../components/AppIcon';
+import { AppButton, EngramPanel, SectionLabel, UI } from '../components/Ui';
+import { SheetOverlay } from '../components/SheetOverlay';
+import { Nav } from '../app/Nav';
+import { Repo } from '../data/Repo';
+import { Session } from '../data/Session';
+import { SyncService } from '../data/SyncService';
+import {
+  AgentStatus, ConsoleModels, ConsoleStatus, FeatureFlags, SpeechAsrPayload, SpeechProtocol, SpeechStatus,
+  UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload
+} from '../data/Models';
+import { BoardConfigPayload } from '../data/HubClient';
+import { FS, R, S, T } from '../theme/Tokens';
+
+interface ThemeOption {
+  key: string;
+  label: string;
+}
+
+const THEMES: ThemeOption[] = [
+  { key: 'auto', label: '跟随系统' },
+  { key: 'light', label: '浅色' },
+  { key: 'dark', label: '深色' }
+];
+
+const DEFAULT_FEATURES: FeatureFlags = {
+  agent: false, agentAdmin: false, agentConsole: false, videoConfig: false, agentAccess: false,
+  jobs: false, onlyOffice: false, serverUpdate: false, apkUpdate: false, ddns: false, backup: false,
+  fileExtraction: false
+};
+
+@Component
+export struct SettingsView {
+  @StorageProp('dark') dark: boolean = false;
+  @StorageProp('authMode') mode: string = 'local';
+  @StorageProp('hubUrl') hubUrl: string = '';
+  @StorageProp('hubName') hubName: string = '';
+  @StorageProp('themeMode') themeMode: string = 'auto';
+  @StorageProp('syncState') syncState: string = 'idle';
+  @StorageProp('syncDetail') syncDetail: string = '';
+  @StorageProp('syncLastAt') syncLastAt: string = '';
+  @StorageProp('syncPending') syncPending: number = 0;
+  @StorageProp('statPages') statPages: number = 0;
+  @StorageProp('statFiles') statFiles: number = 0;
+  @StorageProp('statInbox') statInbox: number = 0;
+  @StorageProp('statWords') statWords: number = 0;
+  @StorageProp('appVersion') version: string = '';
+  @State syncing: boolean = false;
+  @State features: FeatureFlags = DEFAULT_FEATURES;
+  @State agentStatus: AgentStatus | null = null;
+  @State consoleStatus: ConsoleStatus | null = null;
+  @State consoleModels: ConsoleModels | null = null;
+  @State speech: SpeechStatus | null = null;
+  @State speechPayload: SpeechAsrPayload | null = null;
+  @State video: VideoConfigPayload | null = null;
+  @State updateState: UpdateStatePayload | null = null;
+  @State updateCheck: UpdateCheckPayload | null = null;
+  @State remoteLoading: boolean = false;
+  @State remoteError: string = '';
+  @State checkingUpdate: boolean = false;
+  @State videoSaving: boolean = false;
+  @State showAsr: boolean = false;
+  @State asrSaving: boolean = false;
+  @State asrProtocol: string = '';
+  @State asrBaseUrl: string = '';
+  @State asrModel: string = '';
+  @State asrName: string = '';
+  @State asrKey: string = '';
+  @State synonymsText: string = '';
+  @State synonymsLoadedText: string = '';
+  @State synonymsSaving: boolean = false;
+  @State showSynonyms: boolean = false;
+  @State boardAutoDays: number = -1;
+  @State boardOptions: number[] = [0, 1, 2, 3, 7];
+  @State boardSaving: boolean = false;
+  @State showBoard: boolean = false;
+  @State showPassword: boolean = false;
+  @State oldPassword: string = '';
+  @State newPassword: string = '';
+  @State pwdSaving: boolean = false;
+
+  aboutToAppear(): void {
+    void this.loadStats();
+    this.loadVersion();
+    void this.loadRemote();
+  }
+
+  loadVersion(): void {
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      const name = info.versionName;
+      AppStorage.setOrCreate('appVersion', (name !== undefined && name !== null && name !== '') ? name : '1.5.24');
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('[engram] settings version failed: ' + message);
+      AppStorage.setOrCreate('appVersion', '1.5.24');
+    }
+  }
+
+  async loadStats(): Promise<void> {
+    try {
+      const value = await Repo.stats();
+      AppStorage.setOrCreate('statPages', value.pages);
+      AppStorage.setOrCreate('statFiles', value.files);
+      AppStorage.setOrCreate('statInbox', value.inbox);
+      AppStorage.setOrCreate('statWords', value.words);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('[engram] settings stats failed: ' + message);
+    }
+  }
+
+  async loadRemote(): Promise<void> {
+    if (this.mode === 'local') return;
+    this.remoteLoading = true;
+    this.remoteError = '';
+    try {
+      const caps = await Repo.hub().capabilities();
+      this.features = caps.features;
+    } catch (e) {
+      this.remoteError = e instanceof Error ? e.message : '能力位读取失败';
+    }
+    try {
+      this.agentStatus = await Repo.hub().assistantStatus();
+    } catch (e) {
+      // Agent 状态不可用不影响其他设置
+    }
+    try {
+      this.consoleStatus = await Repo.hub().consoleStatus();
+    } catch (e) {
+      // 控制台可能未启用
+    }
+    try {
+      this.consoleModels = await Repo.hub().consoleModels();
+    } catch (e) {
+      // 模型未配置
+    }
+    try {
+      this.speech = await Repo.hub().speechStatus();
+      this.speechPayload = await Repo.hub().speechAsrConfig();
+    } catch (e) {
+      // 语音服务不可用
+    }
+    try {
+      this.video = await Repo.hub().videoConfig();
+    } catch (e) {
+      // 视频理解未启用
+    }
+    try {
+      this.updateState = await Repo.hub().updateState();
+    } catch (e) {
+      // 更新服务不可用
+    }
+    try {
+      const payload = await Repo.hub().settings();
+      const value = payload.settings === undefined || payload.settings.search_synonyms === undefined
+        ? '' : payload.settings.search_synonyms;
+      this.synonymsText = value;
+      this.synonymsLoadedText = value;
+    } catch (e) {
+      // 设置读取失败时保持空编辑器
+    }
+    try {
+      const board = await Repo.hub().boardConfig();
+      this.boardAutoDays = board.autoDays === undefined ? -1 : board.autoDays;
+      if (board.options !== undefined && board.options.length > 0) this.boardOptions = board.options;
+    } catch (e) {
+      // 看板配置不可用
+    }
+    this.remoteLoading = false;
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Scroll() {
+        Column({ space: 16 }) {
+          Column({ space: 4 }) {
+            Text('设置')
+              .fontSize(25)
+              .fontWeight(650)
+              .fontColor(T.ink(this.dark))
+            Text('连接、Agent、外设与更新')
+              .fontSize(FS.small)
+              .fontColor(T.ink2(this.dark))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .width('100%')
+
+          this.accountCard()
+          if (this.mode === 'member') {
+            this.syncCard()
+          }
+          if (this.mode !== 'local') {
+            this.agentCard()
+            this.peripheralCard()
+            this.moreCard()
+            this.updateCard()
+            if (this.remoteError !== '') {
+              Text(this.remoteError)
+                .fontSize(FS.caption)
+                .fontColor(T.danger(this.dark))
+                .width('100%')
+            }
+          }
+          this.appearanceCard()
+          this.dataCard(this.statPages, this.statFiles, this.statInbox, this.statWords)
+          this.aboutCard(this.version)
+          Column().height(8)
+        }
+        .width('100%')
+        .padding({ left: S.lg, right: S.lg, top: S.sm })
+      }
+      .width('100%')
+      .height('100%')
+      .scrollBar(BarState.Off)
+
+      if (this.showAsr) {
+        this.asrSheet()
+      }
+      if (this.showSynonyms) {
+        this.synonymsSheet()
+      }
+      if (this.showBoard) {
+        this.boardSheet()
+      }
+      if (this.showPassword) {
+        this.passwordSheet()
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  accountCard(): void {
+    EngramPanel({ pad: 16 }) {
+      Column({ space: 12 }) {
+        Row({ space: 10 }) {
+          Row() {
+            AppIcon({
+              name: this.mode === 'local' ? 'lock' : 'server',
+              iconSize: 22,
+              color: T.ink(this.dark),
+              weight: 1.7
+            })
+          }
+          .width(36).height(36)
+          .borderRadius(8)
+          .backgroundColor(T.track(this.dark))
+          .justifyContent(FlexAlign.Center)
+          Column({ space: 3 }) {
+            Text(this.modeLabel())
+              .fontSize(FS.body)
+              .fontWeight(650)
+              .fontColor(T.ink(this.dark))
+            Text(this.mode === 'local' ? '数据保存在本机，可随时绑定中枢' : this.hubName)
+              .fontSize(FS.caption)
+              .fontColor(T.ink3(this.dark))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+
+        if (this.mode !== 'local') {
+          Row({ space: 6 }) {
+            Text(this.hubUrl)
+              .fontSize(FS.caption)
+              .fontColor(T.ink3(this.dark))
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('更换')
+              .fontSize(FS.small)
+              .fontWeight(600)
+              .fontColor(T.clayDeep(this.dark))
+              .onClick((): void => { void Session.instance.requestConnect(); })
+          }
+          .width('100%')
+        } else {
+          AppButton({
+            label: '绑定中枢',
+            icon: 'link',
+            kind: 'secondary',
+            wide: true,
+            onTap: (): void => { void Session.instance.requestConnect(); }
+          })
+        }
+
+        Divider().color(T.rule(this.dark)).strokeWidth(1)
+
+        Text('退出当前会话')
+          .fontSize(FS.small)
+          .fontColor(T.danger(this.dark))
+          .onClick((): void => { void this.logout(); })
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  syncCard(): void {
+    EngramPanel({ pad: 16 }) {
+      Column({ space: 10 }) {
+        Row({ space: 8 }) {
+          AppIcon({ name: 'sync', iconSize: 18, color: T.ink2(this.dark), weight: 1.7 })
+          Text('成员同步')
+            .fontSize(FS.body)
+            .fontWeight(650)
+            .fontColor(T.ink(this.dark))
+            .layoutWeight(1)
+          Text(this.syncLabel())
+            .fontSize(FS.caption)
+            .fontColor(this.syncColor())
+        }
+        .width('100%')
+        Text(this.syncDetail === '' ? '知识库与中枢保持对齐；离线改动会在下次同步时补推。' : this.syncDetail)
+          .fontSize(FS.small)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(19)
+          .maxLines(3)
+        Row({ space: 10 }) {
+          Text(this.syncLastAt === '' ? '尚未同步' : '上次同步 ' + this.relative(this.syncLastAt))
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .layoutWeight(1)
+          if (this.syncPending > 0) {
+            Text(this.syncPending.toString() + ' 项待推')
+              .fontSize(FS.caption)
+              .fontColor(T.clayDeep(this.dark))
+          }
+          AppButton({
+            label: this.syncing ? '同步中…' : '立即同步',
+            kind: 'secondary',
+            disabled: this.syncing,
+            onTap: (): void => { void this.syncNow(); }
+          })
+        }
+        .width('100%')
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  agentCard(): void {
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        SectionLabel({ text: 'Agent 与自动化' })
+        if (this.remoteLoading) {
+          LoadingProgress().width(14).height(14).color(T.clay(this.dark))
+        }
+      }
+      .width('100%')
+      EngramPanel({ pad: 14 }) {
+        Column({ space: 9 }) {
+          if (this.agentStatus !== null) {
+            this.statusRow('agent', '内置 Agent',
+              this.agentStatus.modelConfigured ? '已配置模型' : '尚未配置模型',
+              this.agentStatus.modelConfigured ? T.pine(this.dark) : T.warn(this.dark))
+            this.statusRow('sparkles', 'DSH 运行时',
+              this.agentStatus.dshVersion === '' ? '未检测到' : this.agentStatus.dshVersion,
+              T.ink2(this.dark))
+            this.statusRow('server', 'Agent 权限',
+              this.agentStatus.permission.mode, T.ink2(this.dark))
+          } else {
+            this.statusRow('agent', '内置 Agent', '状态不可用', T.ink3(this.dark))
+          }
+          if (this.consoleStatus !== null) {
+            this.statusRow('server', '控制台',
+              this.consoleStatus.running ? '运行中' : (this.consoleStatus.error === undefined ? '未运行' : '启动失败'),
+              this.consoleStatus.running ? T.pine(this.dark) : T.ink3(this.dark))
+          }
+          if (this.consoleModels !== null) {
+            this.statusRow('sparkles', '默认模型', this.defaultModelText(), T.ink2(this.dark))
+            if (this.consoleModels.official !== null) {
+              this.statusRow('lock', this.consoleModels.official.title,
+                this.consoleModels.official.apiKey.configured ? 'API Key 已配置' : 'API Key 未配置',
+                this.consoleModels.official.apiKey.configured ? T.pine(this.dark) : T.warn(this.dark))
+            }
+          }
+          Divider().color(T.rule(this.dark)).strokeWidth(1)
+          Row({ space: 8 }) {
+            AppButton({
+              label: '打开 Agent',
+              icon: 'agent',
+              kind: 'secondary',
+              onTap: (): void => Nav.tab('agent')
+            })
+            AppButton({
+              label: '任务看板',
+              icon: 'list',
+              kind: 'secondary',
+              onTap: (): void => Nav.go('tasks')
+            })
+          }
+          .width('100%')
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @Builder
+  peripheralCard(): void {
+    Column({ space: 8 }) {
+      SectionLabel({ text: '外设接入' })
+      EngramPanel({ pad: 14 }) {
+        Column({ space: 10 }) {
+          Row({ space: 10 }) {
+            Row() {
+              AppIcon({ name: 'agent', iconSize: 18, color: T.ink2(this.dark), weight: 1.7 })
+            }
+            .width(32).height(32)
+            .borderRadius(7)
+            .backgroundColor(T.track(this.dark))
+            .justifyContent(FlexAlign.Center)
+            Column({ space: 2 }) {
+              Text('语音输入')
+                .fontSize(FS.body)
+                .fontWeight(600)
+                .fontColor(T.ink(this.dark))
+              Text(this.speechText())
+                .fontSize(FS.caption)
+                .fontColor(T.ink3(this.dark))
+                .maxLines(2)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            if (this.speech !== null) {
+              Text('配置')
+                .fontSize(FS.caption)
+                .fontWeight(650)
+                .fontColor(T.clayDeep(this.dark))
+                .onClick((): void => this.openAsr())
+            }
+          }
+          .width('100%')
+
+          Divider().color(T.rule(this.dark)).strokeWidth(1)
+
+          Row({ space: 10 }) {
+            Row() {
+              AppIcon({ name: 'eye', iconSize: 18, color: T.ink2(this.dark), weight: 1.7 })
+            }
+            .width(32).height(32)
+            .borderRadius(7)
+            .backgroundColor(T.track(this.dark))
+            .justifyContent(FlexAlign.Center)
+            Column({ space: 2 }) {
+              Text('视频理解')
+                .fontSize(FS.body)
+                .fontWeight(600)
+                .fontColor(T.ink(this.dark))
+              Text(this.videoText())
+                .fontSize(FS.caption)
+                .fontColor(T.ink3(this.dark))
+                .maxLines(2)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            if (this.video !== null) {
+              Toggle({ type: ToggleType.Switch, isOn: this.video.status.enabled })
+                .selectedColor(T.pine(this.dark))
+                .onChange((isOn: boolean): void => { void this.setVideo(isOn); })
+            }
+          }
+          .width('100%')
+
+          if (this.video !== null && this.video.status.missing.length > 0) {
+            Text('缺少：' + this.video.status.missing.join('、'))
+              .fontSize(FS.caption)
+              .fontColor(T.warn(this.dark))
+          }
+          if (this.speech !== null && this.speech.hint !== '') {
+            Text(this.speech.hint)
+              .fontSize(FS.caption)
+              .fontColor(T.ink3(this.dark))
+              .lineHeight(17)
+          }
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @Builder
+  moreCard(): void {
+    Column({ space: 8 }) {
+      SectionLabel({ text: '更多设置' })
+      EngramPanel({ pad: 14 }) {
+        Column({ space: 2 }) {
+          this.moreRow('search', '搜索同义词',
+            this.synonymsText.trim() === '' ? '未配置' : '已配置 ' + this.synonymsText.split('\n').length.toString() + ' 组',
+            (): void => { this.showSynonyms = true; })
+          this.moreRow('list', '任务看板自动提炼', this.boardLabel(this.boardAutoDays),
+            (): void => { this.showBoard = true; })
+          if (this.mode === 'hub') {
+            this.moreRow('lock', '修改中枢密码', '密码修改后其他设备需要重新登录',
+              (): void => { this.showPassword = true; })
+          }
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @Builder
+  moreRow(icon: string, label: string, detail: string, action: () => void): void {
+    Row({ space: 10 }) {
+      Row() {
+        AppIcon({ name: icon, iconSize: 17, color: T.ink2(this.dark), weight: 1.7 })
+      }
+      .width(32).height(32)
+      .borderRadius(7)
+      .backgroundColor(T.track(this.dark))
+      .justifyContent(FlexAlign.Center)
+      Column({ space: 2 }) {
+        Text(label)
+          .fontSize(FS.body)
+          .fontWeight(600)
+          .fontColor(T.ink(this.dark))
+        Text(detail)
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      AppIcon({ name: 'chevron-right', iconSize: 16, color: T.ink3(this.dark) })
+    }
+    .width('100%')
+    .padding({ top: 8, bottom: 8 })
+    .onClick((): void => action())
+  }
+
+  @Builder
+  updateCard(): void {
+    Column({ space: 8 }) {
+      SectionLabel({ text: '版本与更新' })
+      EngramPanel({ pad: 14 }) {
+        Column({ space: 8 }) {
+          this.dataRow('本机版本', this.version === '' ? '开发版' : this.version)
+          if (this.updateState !== null) {
+            this.dataRow('中枢版本', this.updateState.currentVersion === '' ? '未知' : this.updateState.currentVersion)
+            this.dataRow('镜像通道', this.updateState.imageTag === '' ? '默认' : this.updateState.imageTag)
+          }
+          Row({ space: 8 }) {
+            AppButton({
+              label: this.checkingUpdate ? '检查中…' : '检查更新',
+              icon: 'refresh',
+              kind: 'secondary',
+              disabled: this.checkingUpdate,
+              onTap: (): void => { void this.checkUpdate(); }
+            })
+            Text('手机端只做检查；镜像更新在桌面/Docker 端执行')
+              .fontSize(FS.caption)
+              .fontColor(T.ink3(this.dark))
+              .lineHeight(17)
+              .layoutWeight(1)
+          }
+          .width('100%')
+          if (this.updateCheck !== null) {
+            if (this.updateCheck.error !== undefined && this.updateCheck.error !== '') {
+              Text(this.updateCheck.error)
+                .fontSize(FS.caption)
+                .fontColor(T.danger(this.dark))
+                .width('100%')
+            } else if (this.updateCheck.hasUpdate) {
+              Column({ space: 3 }) {
+                Text('发现新版本 ' + (this.updateCheck.latestVersion === undefined || this.updateCheck.latestVersion === null ? (this.updateCheck.releaseTag === undefined || this.updateCheck.releaseTag === null ? '' : this.updateCheck.releaseTag) : this.updateCheck.latestVersion))
+                  .fontSize(FS.small)
+                  .fontWeight(650)
+                  .fontColor(T.clayDeep(this.dark))
+                if (this.updateCheck.releaseNotes !== undefined && this.updateCheck.releaseNotes !== '') {
+                  Text(this.updateCheck.releaseNotes)
+                    .fontSize(FS.caption)
+                    .fontColor(T.ink2(this.dark))
+                    .lineHeight(17)
+                    .maxLines(5)
+                }
+              }
+              .alignItems(HorizontalAlign.Start)
+              .width('100%')
+            } else if (this.updateCheck.latestVersion !== undefined &&
+              this.updateCheck.latestVersion !== null && this.updateCheck.latestVersion !== '') {
+              Text('已是最新版本 ' + this.updateCheck.latestVersion)
+                .fontSize(FS.caption)
+                .fontColor(T.pine(this.dark))
+            } else {
+              Text('远端未返回可用版本号；当前通道暂时无法判断是否有新版本')
+                .fontSize(FS.caption)
+                .fontColor(T.ink3(this.dark))
+            }
+            if (this.updateCheck.warning !== undefined && this.updateCheck.warning !== '') {
+              Text(this.updateCheck.warning)
+                .fontSize(FS.caption)
+                .fontColor(T.warn(this.dark))
+                .width('100%')
+            }
+          }
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @Builder
+  appearanceCard(): void {
+    Column({ space: 8 }) {
+      SectionLabel({ text: '外观' })
+      EngramPanel({ pad: 14 }) {
+        Column({ space: 10 }) {
+          Row({ space: 8 }) {
+            ForEach(THEMES, (opt: ThemeOption) => {
+              Text(opt.label)
+                .fontSize(FS.small)
+                .fontWeight(this.themeMode === opt.key ? 650 : 500)
+                .fontColor(this.themeMode === opt.key ? T.ink(this.dark) : T.ink3(this.dark))
+                .backgroundColor(this.themeMode === opt.key ? T.track(this.dark) : 'rgba(0,0,0,0)')
+                .borderRadius(R.control)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .layoutWeight(1)
+                .textAlign(TextAlign.Center)
+                .onClick((): void => { void Session.instance.setTheme(opt.key); })
+            }, (opt: ThemeOption): string => opt.key)
+          }
+          .width('100%')
+          Text('鸿蒙原生端与桌面/手机共用暖纸 + 墨色 + 陶土的设计令牌。')
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @Builder
+  dataCard(pages: number, files: number, inbox: number, words: number): void {
+    Column({ space: 8 }) {
+      SectionLabel({ text: '数据' })
+      EngramPanel({ pad: 14 }) {
+        Column({ space: 8 }) {
+          this.dataRow('页面', pages.toString())
+          this.dataRow('原始资料', files.toString())
+          this.dataRow('收集箱', inbox.toString())
+          this.dataRow('总字数', words.toString())
+          Divider().color(T.rule(this.dark)).strokeWidth(1)
+          Text('本机数据位于应用沙箱 engram/brain，Markdown 与附件是事实源；卸载应用会删除本机数据。')
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .lineHeight(17)
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @Builder
+  dataRow(label: string, value: string): void {
+    Row() {
+      Text(label).fontSize(FS.small).fontColor(T.ink2(this.dark)).layoutWeight(1)
+      Text(value).fontSize(FS.small).fontColor(T.ink(this.dark)).fontFamily('monospace')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  statusRow(icon: string, label: string, value: string, color: string): void {
+    Row({ space: 7 }) {
+      AppIcon({ name: icon, iconSize: 13, color: T.ink3(this.dark), weight: 1.6 })
+      Text(label).fontSize(FS.small).fontColor(T.ink2(this.dark)).layoutWeight(1)
+      Text(value)
+        .fontSize(FS.caption)
+        .fontColor(color)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  aboutCard(version: string): void {
+    Column({ space: 8 }) {
+      SectionLabel({ text: '关于' })
+      EngramPanel({ pad: 14 }) {
+        Column({ space: 8 }) {
+          this.dataRow('版本', version === '' ? '开发版' : version)
+          this.dataRow('运行形态', 'HarmonyOS NEXT · ArkUI 原生')
+          this.dataRow('数据模型', 'Markdown 事实源 + SQLite 索引')
+          Text('Engram · 本地优先的个人知识库')
+            .fontSize(FS.caption)
+            .fontColor(T.ink3(this.dark))
+            .padding({ top: 2 })
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @Builder
+  synonymsSheet(): void {
+    SheetOverlay({
+      title: '搜索同义词',
+      onClose: (): void => {
+        if (!this.synonymsSaving) this.showSynonyms = false;
+      }
+    }) {
+      Column({ space: 10 }) {
+        Text('每行一组，用逗号分隔。搜到任意一个词时，同组其他词也会参与检索。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(18)
+          .width('100%')
+        TextArea({
+          placeholder: '部署,上线,发布\n服务器,主机,服务端,Server',
+          text: this.synonymsText
+        })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(190)
+          .width('100%')
+          .padding(10)
+          .enabled(!this.synonymsSaving)
+          .onChange((value: string): void => { this.synonymsText = value; })
+        Row({ space: 8 }) {
+          AppButton({
+            label: '放弃修改',
+            kind: 'secondary',
+            onTap: (): void => {
+              this.synonymsText = this.synonymsLoadedText;
+              this.showSynonyms = false;
+            }
+          })
+          AppButton({
+            label: this.synonymsSaving ? '保存中…' : '保存同义词',
+            kind: 'primary',
+            disabled: this.synonymsSaving || this.synonymsText === this.synonymsLoadedText,
+            onTap: (): void => { void this.saveSynonyms(); }
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  boardSheet(): void {
+    SheetOverlay({
+      title: '任务看板自动提炼',
+      onClose: (): void => {
+        if (!this.boardSaving) this.showBoard = false;
+      }
+    }) {
+      Column({ space: 2 }) {
+        ForEach(this.boardOptions, (days: number) => {
+          Row({ space: 10 }) {
+            Row() {
+              if (this.boardAutoDays === days) {
+                AppIcon({ name: 'check', iconSize: 13, color: T.onAction(this.dark), weight: 2.1 })
+              }
+            }
+            .width(21).height(21)
+            .borderRadius(11)
+            .justifyContent(FlexAlign.Center)
+            .border({ width: 1.5, color: this.boardAutoDays === days ? T.action(this.dark) : T.rule2(this.dark) })
+            .backgroundColor(this.boardAutoDays === days ? T.action(this.dark) : 'rgba(0,0,0,0)')
+            Text(this.boardLabel(days))
+              .fontSize(FS.body)
+              .fontWeight(this.boardAutoDays === days ? 650 : 550)
+              .fontColor(T.ink(this.dark))
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .padding({ left: 8, right: 8, top: 10, bottom: 10 })
+          .borderRadius(R.control)
+          .onClick((): void => { this.boardAutoDays = days; })
+        }, (days: number): string => days.toString())
+        Row({ space: 8 }) {
+          AppButton({
+            label: '取消',
+            kind: 'secondary',
+            onTap: (): void => { this.showBoard = false; }
+          })
+          AppButton({
+            label: this.boardSaving ? '保存中…' : '保存',
+            kind: 'primary',
+            disabled: this.boardSaving || this.boardAutoDays < 0,
+            onTap: (): void => { void this.saveBoard(); }
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        .margin({ top: 8 })
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  passwordSheet(): void {
+    SheetOverlay({
+      title: '修改中枢密码',
+      onClose: (): void => {
+        if (!this.pwdSaving) this.showPassword = false;
+      }
+    }) {
+      Column({ space: 10 }) {
+        TextInput({ placeholder: '原密码', text: this.oldPassword })
+          .type(InputType.Password)
+          .fontSize(FS.body)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(42)
+          .padding({ left: 10, right: 10 })
+          .enabled(!this.pwdSaving)
+          .onChange((value: string): void => { this.oldPassword = value; })
+        TextInput({ placeholder: '新密码（至少 6 位）', text: this.newPassword })
+          .type(InputType.Password)
+          .fontSize(FS.body)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(42)
+          .padding({ left: 10, right: 10 })
+          .enabled(!this.pwdSaving)
+          .onChange((value: string): void => { this.newPassword = value; })
+        Text('修改后其他设备上的登录会失效，需要重新输入新密码。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(17)
+          .width('100%')
+        Row({ space: 8 }) {
+          AppButton({
+            label: '取消',
+            kind: 'secondary',
+            onTap: (): void => { this.showPassword = false; }
+          })
+          AppButton({
+            label: this.pwdSaving ? '提交中…' : '修改密码',
+            kind: 'primary',
+            disabled: this.pwdSaving || this.oldPassword === '' || this.newPassword.length < 6,
+            onTap: (): void => { void this.savePassword(); }
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private boardLabel(days: number): string {
+    if (days < 0) return '未读取到配置';
+    if (days === 0) return '关闭自动提炼';
+    return days.toString() + ' 天后自动重新提炼';
+  }
+
+  private async saveSynonyms(): Promise<void> {
+    if (this.synonymsSaving) return;
+    this.synonymsSaving = true;
+    try {
+      await Repo.hub().saveSettings({ search_synonyms: this.synonymsText });
+      this.synonymsLoadedText = this.synonymsText;
+      this.showSynonyms = false;
+      UI.toast('同义词已保存');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      this.synonymsSaving = false;
+    }
+  }
+
+  private async saveBoard(): Promise<void> {
+    if (this.boardSaving || this.boardAutoDays < 0) return;
+    this.boardSaving = true;
+    try {
+      const next: BoardConfigPayload = await Repo.hub().saveBoardConfig(this.boardAutoDays);
+      this.boardAutoDays = next.autoDays === undefined ? this.boardAutoDays : next.autoDays;
+      this.showBoard = false;
+      UI.toast(this.boardAutoDays === 0 ? '已关闭自动提炼' : '已保存自动提炼档位');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      this.boardSaving = false;
+    }
+  }
+
+  private async savePassword(): Promise<void> {
+    if (this.pwdSaving) return;
+    if (this.newPassword.length < 6) {
+      UI.toast('新密码至少 6 位');
+      return;
+    }
+    this.pwdSaving = true;
+    try {
+      await Repo.hub().changePassword(this.oldPassword, this.newPassword);
+      this.showPassword = false;
+      this.oldPassword = '';
+      this.newPassword = '';
+      UI.toast('密码已修改');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '修改失败');
+    } finally {
+      this.pwdSaving = false;
+    }
+  }
+
+  @Builder
+  asrSheet(): void {
+    SheetOverlay({
+      title: '语音输入',
+      onClose: (): void => {
+        if (!this.asrSaving) this.showAsr = false;
+      }
+    }) {
+      Column({ space: 10 }) {
+        Text('专用语音识别接口')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink3(this.dark))
+        Column() {
+          ForEach(this.protocols(), (protocol: SpeechProtocol, index: number) => {
+            Column() {
+              Row({ space: 8 }) {
+                Row() {
+                  if (this.asrProtocol === protocol.id) {
+                    AppIcon({ name: 'check', iconSize: 13, color: T.onAction(this.dark), weight: 2.2 })
+                  }
+                }
+                .width(20).height(20)
+                .borderRadius(10)
+                .justifyContent(FlexAlign.Center)
+                .border({ width: 1.5, color: this.asrProtocol === protocol.id ? T.action(this.dark) : T.rule2(this.dark) })
+                .backgroundColor(this.asrProtocol === protocol.id ? T.action(this.dark) : 'rgba(0,0,0,0)')
+                Column({ space: 2 }) {
+                  Text(protocol.label)
+                    .fontSize(FS.small)
+                    .fontWeight(600)
+                    .fontColor(T.ink(this.dark))
+                  Text(protocol.hint)
+                    .fontSize(FS.caption)
+                    .fontColor(T.ink3(this.dark))
+                    .lineHeight(16)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+              }
+              .alignItems(VerticalAlign.Top)
+              .width('100%')
+              .padding({ left: 9, right: 9, top: 8, bottom: 8 })
+              .onClick((): void => { this.asrProtocol = protocol.id; })
+              if (index < this.protocols().length - 1) {
+                Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 36 })
+              }
+            }
+          }, (protocol: SpeechProtocol): string => protocol.id)
+        }
+        .width('100%')
+        .backgroundColor(T.composer(this.dark))
+        .borderRadius(R.card)
+        .border({ width: 1, color: T.rule(this.dark) })
+
+        Text('接口地址')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink3(this.dark))
+        TextInput({ placeholder: this.protocolPlaceholder(), text: this.asrBaseUrl })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(40)
+          .padding({ left: 10, right: 10 })
+          .onChange((value: string): void => { this.asrBaseUrl = value; })
+
+        Text('模型名')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink3(this.dark))
+        TextInput({ placeholder: this.modelPlaceholder(), text: this.asrModel })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(40)
+          .padding({ left: 10, right: 10 })
+          .onChange((value: string): void => { this.asrModel = value; })
+
+        Text('显示名（可空）')
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink3(this.dark))
+        TextInput({ placeholder: '例如：公司语音识别', text: this.asrName })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(40)
+          .padding({ left: 10, right: 10 })
+          .onChange((value: string): void => { this.asrName = value; })
+
+        Text('API Key' + (this.currentAsrHasKey() ? '（已保存，留空保持不变）' : ''))
+          .fontSize(FS.caption)
+          .fontWeight(600)
+          .fontColor(T.ink3(this.dark))
+        TextInput({ placeholder: 'sk-…', text: this.asrKey })
+          .type(InputType.Password)
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(40)
+          .padding({ left: 10, right: 10 })
+          .onChange((value: string): void => { this.asrKey = value; })
+
+        Text('保存后，桌面端与手机端会按「设置」分类同步这条配置；本机 SenseVoice 仍作为离线兜底。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(17)
+        AppButton({
+          label: this.asrSaving ? '保存中…' : '保存语音配置',
+          kind: 'primary',
+          wide: true,
+          disabled: this.asrSaving,
+          onTap: (): void => { void this.saveAsr(); }
+        })
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private protocols(): SpeechProtocol[] {
+    return this.speechPayload === null ? [] : this.speechPayload.protocols;
+  }
+
+  private openAsr(): void {
+    if (this.speechPayload === null) return;
+    const config = this.speechPayload.config;
+    this.asrProtocol = config.protocol;
+    this.asrBaseUrl = config.baseUrl;
+    this.asrModel = config.model;
+    this.asrName = config.name;
+    this.asrKey = '';
+    this.showAsr = true;
+  }
+
+  private currentAsrHasKey(): boolean {
+    return this.speechPayload !== null && this.speechPayload.config.hasKey;
+  }
+
+  private selectedProtocol(): SpeechProtocol | null {
+    const list = this.protocols();
+    return list.find((item: SpeechProtocol): boolean => item.id === this.asrProtocol) || null;
+  }
+
+  private protocolPlaceholder(): string {
+    const protocol = this.selectedProtocol();
+    return protocol === null ? 'https://api.example.com/v1' : protocol.baseUrlPlaceholder;
+  }
+
+  private modelPlaceholder(): string {
+    const protocol = this.selectedProtocol();
+    return protocol === null ? '模型名' : protocol.modelPlaceholder;
+  }
+
+  private async saveAsr(): Promise<void> {
+    if (this.asrSaving) return;
+    this.asrSaving = true;
+    try {
+      const payload = await Repo.hub().saveSpeechAsrConfig(
+        this.asrProtocol, this.asrBaseUrl.trim(), this.asrModel.trim(), this.asrName.trim(), this.asrKey.trim());
+      this.speechPayload = payload;
+      this.speech = await Repo.hub().speechStatus();
+      this.showAsr = false;
+      UI.toast('语音配置已保存');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      this.asrSaving = false;
+    }
+  }
+
+  private speechText(): string {
+    if (this.speech === null) return this.remoteLoading ? '正在读取…' : '中枢未提供语音服务';
+    const parts: string[] = [];
+    if (this.speech.defaultEngineReason !== '') parts.push(this.speech.defaultEngineReason);
+    if (this.speechPayload !== null && this.speechPayload.config.configured) {
+      parts.push('专用接口：' + this.speechPayload.config.label);
+    } else if (this.speech.localAvailable) {
+      parts.push('本机离线模型可用');
+    } else {
+      parts.push(this.speech.localDetail === '' ? '未配置专用接口' : this.speech.localDetail);
+    }
+    return parts.join(' · ');
+  }
+
+  private videoText(): string {
+    if (this.video === null) return this.remoteLoading ? '正在读取…' : '中枢未提供视频理解配置';
+    if (!this.video.status.enabled) return '已关闭，视频只按原文件保存';
+    if (!this.video.status.configured) {
+      return this.video.status.missing.length > 0
+        ? '缺少配置：' + this.video.status.missing.join('、') : '模型未配置';
+    }
+    return this.video.status.providerName + ' · ' + this.video.status.model;
+  }
+
+  private defaultModelText(): string {
+    if (this.consoleModels === null || this.consoleModels.default === null) return '未配置';
+    return this.consoleModels.default.provider + ' / ' + this.consoleModels.default.model;
+  }
+
+  private async setVideo(enabled: boolean): Promise<void> {
+    if (this.videoSaving) return;
+    this.videoSaving = true;
+    try {
+      await Repo.hub().saveVideoConfig(enabled);
+      this.video = await Repo.hub().videoConfig();
+      UI.toast(enabled ? '视频理解已开启' : '视频理解已关闭');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      this.videoSaving = false;
+    }
+  }
+
+  private async checkUpdate(): Promise<void> {
+    if (this.checkingUpdate) return;
+    this.checkingUpdate = true;
+    try {
+      this.updateCheck = await Repo.hub().updateCheck();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '检查更新失败');
+    } finally {
+      this.checkingUpdate = false;
+    }
+  }
+
+  private modeLabel(): string {
+    if (this.mode === 'member') return '成员端 · ' + this.hubName;
+    if (this.mode === 'hub') return '中枢直连 · ' + this.hubName;
+    return '仅本机';
+  }
+
+  private syncLabel(): string {
+    if (this.syncState === 'syncing') return '同步中';
+    if (this.syncState === 'error') return '同步失败';
+    if (this.syncState === 'ok') return '已对齐';
+    return '待同步';
+  }
+
+  private syncColor(): string {
+    if (this.syncState === 'error') return T.danger(this.dark);
+    if (this.syncState === 'ok') return T.pine(this.dark);
+    if (this.syncState === 'syncing') return T.clayDeep(this.dark);
+    return T.ink3(this.dark);
+  }
+
+  private async syncNow(): Promise<void> {
+    this.syncing = true;
+    try {
+      await SyncService.syncNow((text: string): void => {
+        AppStorage.setOrCreate('syncDetail', text);
+      });
+      UI.toast('同步完成');
+      void this.loadStats();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '同步失败');
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  private async logout(): Promise<void> {
+    await Session.instance.logout();
+    UI.toast('已退出');
+  }
+
+  private relative(iso: string): string {
+    const time = Date.parse(iso);
+    if (Number.isNaN(time)) return iso;
+    const diff = Date.now() - time;
+    if (diff < 60000) return '刚刚';
+    if (diff < 3600000) return Math.floor(diff / 60000).toString() + ' 分钟前';
+    if (diff < 86400000) return Math.floor(diff / 3600000).toString() + ' 小时前';
+    return iso.substring(0, 10);
+  }
+}

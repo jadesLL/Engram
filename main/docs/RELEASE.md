@@ -6,8 +6,10 @@
 ## 0. 一页纸
 
 ```bash
-# ① 发版前：三端对齐 + 版本号 + 发版说明（全部脚本化）
+# ① 发版前：三端 + 鸿蒙对齐 + 版本号 + 发版说明（全部脚本化）
 bash main/scripts/platform-parity-check.sh --strict --since v1.5.10   # 手机滞后清单清零 + 平台影响声明审计
+# 鸿蒙：确认 main/docs/HARMONY-SYNC-LEDGER.md 待办清零 → 构建 .app 上传 AGC
+bash main/harmony/scripts/build-harmony-release.sh
 cd main
 node scripts/release/bump-version.mjs 1.5.11                          # 三处版本号一次改完
 node scripts/release/release-notes.mjs --check                        # 未发布区格式检查
@@ -21,7 +23,7 @@ git push gitea main
 # ③ 打标签（需用户批准）→ CI 自动完成三件套 + Release
 git tag v1.5.11 && git push gitea v1.5.11
 
-# ④ 发版后：归档收据 + 公开仓库核对 + 三端验证
+# ④ 发版后：归档收据 + 公开仓库核对 + 三端 + 鸿蒙验证
 node scripts/release/archive.mjs --tag v1.5.11 --download --copy
 ```
 
@@ -90,6 +92,7 @@ bash main/scripts/platform-parity-check.sh --strict --since v1.5.10
 
 - `--since` 传「上一次发版 tag」；**不传时脚本会自动取最近 tag**（本次改造起），不再出现「带 --strict 但审计整段没跑」的空转。
 - 同时人工确认 `main/docs/MOBILE-SYNC-LEDGER.md` 里「目标版本 = 本次版本」的待办已清零。
+- **鸿蒙对齐**：确认 `main/docs/HARMONY-SYNC-LEDGER.md` 里目标版本 ≤ 本次版本的待办已清零；`main/harmony` 已对齐本次发版提交，并用 `bash main/harmony/scripts/build-harmony-release.sh` 构建新的 `.app` 上传 AGC 内部测试（鸿蒙只能走应用市场更新，发版说明写累积改动）。
 
 ### 3.2 改版本号
 
@@ -196,13 +199,14 @@ node main/scripts/release/archive.mjs --tag v1.5.11 --download --copy \
 - 历史版本用 dispatch 的 `github_backfill`（`1.2.0,1.3.0` 或 `all`）。
 - 公开 Release 正文由 public-mirror 用脱敏 CHANGELOG 填写，附件与正文是两条链路，核对时分开看。
 
-### 5.3 三端验证清单
+### 5.3 三端 + 鸿蒙验证清单
 
 | 端 | 验证 |
 | --- | --- |
 | Docker | `docker pull .../engram:1.5.11` → 部署机更新 → 设置 →「应用版本」显示 `1.5.11 · <提交号>`；`/health` 200 |
 | Windows | 从 Release 下载 `Engram Setup 1.5.11.exe` 安装/覆盖，版本号与 `/assets` 里的前端资源一致；内置 Agent 控制台可用 |
 | Android | 从 Release 下载 `Engram 1.5.11.apk` 安装，核对 versionName=1.5.11、签名（应用内「关于」） |
+| 鸿蒙 | AGC 内部测试上传本次 `.app` 并通过审核；真机 AppGallery 升级后核对 versionName、核心页面与本次对齐功能 |
 | 公开入口 | GitHub Release 有 exe/apk/sha256 附件，正文是脱敏 CHANGELOG |
 
 ## 6. 异常与修复

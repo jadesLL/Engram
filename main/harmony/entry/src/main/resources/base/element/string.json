@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Engram 鸿蒙原生端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Engram 个人知识库"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Engram"
+    }
+  ]
+}

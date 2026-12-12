@@ -1,0 +1,26 @@
+/node_modules
+/oh_modules
+/.hvigor
+/.idea
+/.clangd
+/.clang-format
+/.clang-tidy
+/local.properties
+/build
+/entry/build
+/entry/oh_modules
+/entry/.preview
+/entry/.cxx
+**/build/default
+**/build/release
+*.hap
+*.app
+*.har
+*.hsp
+
+# 签名材料只放本地，不入库
+*.p12
+*.p7b
+*.cer
+*.csr
+*.keystore

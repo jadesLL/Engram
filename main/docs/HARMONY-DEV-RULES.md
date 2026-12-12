@@ -1,0 +1,104 @@
+# 鸿蒙端开发规则（HarmonyOS 7 / ArkTS）
+
+> 适用于 `main/harmony/`。鸿蒙端是第四个运行壳：**ArkTS / ArkUI 原生实现，不使用 WebView**。视觉令牌、信息架构、数据模型仍以 `main/web` + `main/server` 为唯一事实源。
+> 环境与页面能力的详细说明见 [`HARMONY.md`](./HARMONY.md)，AGC 发布操作手册见 [`HARMONY-RELEASE.md`](./HARMONY-RELEASE.md)。
+
+## 1. 工具链基线（不可混用旧版）
+
+- DevEco Studio **26.0.1.450**，HarmonyOS SDK **26.0.1 / API 26**，hvigor **6.26.22**，JBR 25。
+- `hvigor/hvigor-config.json5` 与根 `oh-package.json5` 的 `modelVersion` 必须为 **6.0.0**；API 26 下用 5.0.0 会报 `root node is not yet available`。
+- `build-profile.json5` 的 `default` 产品：`compatibleSdkVersion` / `targetSdkVersion` / `compileSdkVersion` = `26.0.1`，`runtimeOS: HarmonyOS`。
+- `entry/src/main/module.json5` 的 `deviceTypes` 固定 `phone / tablet / 2in1`；不要加 OpenHarmony 的 `default`（syscap 交集为空）。
+- 命令行一律用 DevEco 自带 Node / hvigor / JBR / SDK；脚本已经处理，不依赖本机 OpenHarmony SDK 或全局 Java。
+- `local.properties`、构建产物、签名材料都不入库。
+
+## 2. 构建命令
+
+```bash
+cd main/harmony
+
+# 编译门禁：未签名 HAP
+bash scripts/build-harmony.sh
+
+# AGC 发布：签好名的 HAP + 可上传的 .app
+bash scripts/build-harmony-release.sh
+```
+
+`build-harmony-release.sh` 的流程固定为：`assembleApp` → `hap-sign-tool` 签 HAP → 把签好的 HAP 装回 `.app` → 整体签 `.app` → `verify-app` 校验。
+
+产物：
+
+```text
+entry/build/default/outputs/default/entry-default-signed.hap
+build/outputs/default/harmony-default-signed.app   ← AGC 上传这个
+```
+
+AGC **只收 `.app`（App Pack）**，上传单个 `.hap` 会报「您上传的软件包不是 HarmonyOS 应用 app」。
+
+## 3. 签名与 AGC 身份
+
+- 应用名 **Engram**，包名 **`com.engram.app`**，APP ID **6917624247804204979**。
+- Release 证书：AGC 名称 **Engram Release**（发布证书，有效期至 2029-12-12）。
+- Release Profile：**Engram Release**（发布 / `com.engram.app`）。
+- 本地签名材料（仓库外，默认用户主目录）：
+  - `~/engram.p12`（别名 `engram`，EC P-256）
+  - `~/engram.cer`（AGC 下载的证书链）
+  - `~/engram.p7b`（AGC 下载的 Release Profile）
+- 签名密码只放仓库外 `~/.engram/harmony-sign.env`（`HARMONY_KEYSTORE_PWD` / `HARMONY_KEY_PWD`），或同名的进程环境变量。
+- **禁止**把 `.p12` / `.cer` / `.p7b` / 密码写进仓库或 `build-profile.json5`。hvigor 的 `signingConfigs` 要求 DevEco 加密密码，本仓库不用它签名；签名由脚本调用 `hap-sign-tool` 完成。
+- 包名一旦在 AGC 上传就不能改；确需更换时必须同步修改 `AppScope/app.json5` 的 `bundleName` 并在 AGC 新建应用。
+
+## 4. 版本与更新节奏
+
+- `AppScope/app.json5` 的 `versionName` 与桌面端版本对齐；`versionCode` 规则：
+
+```text
+major * 1000000 + minor * 1000 + patch
+1.5.24 -> 1005024
+1.5.25 -> 1005025
+1.6.0  -> 1006000
+```
+
+- **每次上传 AGC 必须递增 `versionCode`**，不能重复上传同一版本号。
+- 日常开发只合 main，不 bump 版本号；发版/给真机更新时才改版本号并走 release 包。
+- **PC 源码更新后的发版门禁**：发版前先把 `main/harmony` 对齐到本次发版提交（页面、交互、令牌、接口契约），再构建 `.app` 上传 AGC；本次不能补齐的登记 [`HARMONY-SYNC-LEDGER.md`](./HARMONY-SYNC-LEDGER.md)，目标版本 ≤ 本次版本的 `待办/进行` 必须清零，否则不发版。
+- 鸿蒙端只能靠应用市场更新，发版说明必须写自上一个鸿蒙版本以来的**累积**改动，不能只写本版增量。
+- 真机更新只能走应用市场：AGC 内部测试（邀请测试）。首次用测试链接安装，之后在 AppGallery「我的 → 更新」升级；应用内不能静默安装 HAP。
+- 当前测试版本：`1.5.24 (1005024)`，2026-12-12 提交，状态「正在等待审核」；测试链接由 AGC 版本页生成（`https://appgallery.huawei.com/link/invite-test-wap?taskId=…`）。
+- 上传时「使用场景」选 **仅测试**；版本描述 ≤30 字，写用户能看懂的更新内容。
+- 提交后先预审（约 30–40 分钟）再转审核；审核通过后测试用户才能通过链接安装。
+
+## 5. 视觉与平台契约
+
+- 不引入第二套视觉：颜色、字号、圆角、间距先在 `main/web/src/styles/claude-code.css` 定，再同步到 `main/harmony/entry/src/main/ets/theme/Tokens.ets`。
+- 图标以 `main/web/src/components/Icon.vue` 的 24×24 路径为准，同步到 `components/AppIcon.ets`；新增图标先补 Web。
+- 断点固定 `600 / 840`，与 Web `windowSizeClass` 一致：compact 底栏、medium 左轨、expanded 左轨 + 知识库侧栏。
+- 平台差异只能落在：能力位 / 窗口尺寸档 / 页面断点 / 原生桥 / 同步协议。**禁止**用 UA、平台字符串或宽度猜测做隐式分叉。
+- 新增 Hub 接口先判定：本地实现 / 成员窄代理 / owner 专属；成员端不持有模型 Key。
+- 新增同步 `op` / 字段时，`SyncService` 与 `LocalStore` 必须同步处理；未知 kind 跳过并保留 outbox。
+
+## 6. ArkUI / API 26 已踩坑（改代码前先看）
+
+- `Path.commands` 的坐标单位是 **px**，`iconSize` 是 vp；必须按 `vp2px(iconSize) / 24` 预缩放命令串。API 26 下 `Shape + viewPort` 不能可靠缩放子 Path。
+- 图标 `fill` / `stroke` 直接设在 `Path` 上，不要依赖父 `Shape` 的继承，否则会渲染成黑色实心块或画出穿出按钮的斜线。
+- 全屏与系统栏：`WindowChrome` 在 `loadContent` 完成后调用 `setWindowLayoutFullScreen(true)` + `setWindowSystemBarEnable([])`；仅改系统栏颜色会在暖纸页面上下留白。
+- 前摄挖孔：读 `TYPE_CUTOUT` 与 `display.getCutoutInfo().boundingRects`，顶栏右侧控件让位；**切主题时不要重算/清零挖孔 insets**，否则深色切换后按钮又被摄像头遮住。
+- 路由必须读 `@StorageLink navStackJson` 才能驱动正文重建；`@Builder` 不能直接依赖组件内异步 `@State`（统计走 AppStorage + 参数化 builder）。
+- 编辑页标题输入需要 `layoutWeight`，否则挤掉保存按钮；短内容 Scroll 需要 Top 对齐；窗口需关闭系统装饰标题栏。
+- Cookie 解析兼容 `set-cookie` 数组与大小写；`POST /api/assistant/sessions` 返回 `{ session }`；收件箱图片按可预览类型进文件页。
+- 本机模式不显示同步状态小灰点；主题切换、布局切换后要复验挖孔、底栏、侧栏。
+
+## 7. 验收与提交
+
+- 改完必须编译通过，并在模拟器/真机截图验收；三档布局（compact / medium / expanded）与浅深色至少各看一次。
+- 涉及真机安装/更新的改动，必须用 release `.app` 走一次 AGC 内部测试，确认安装、启动、核心页面与升级路径。
+- 提交信息末行写 `平台影响:`；纯鸿蒙构建/文档写 `平台影响: none`。
+- 用户可见改动同步写 `CHANGELOG.md` 的 `## 未发布`；发版说明要包含安卓累积更新段。
+- 构建产物与签名材料不提交；`dist`、`build`、`.app`、`.hap` 只在本地/CI 使用。
+
+## 8. 当前状态（2026-12-12）
+
+- 构建基线已升级到 HarmonyOS 7 / API 26.0.1，命令行编译与 release 签名通过。
+- v1.5.24 核心能力已对齐：AI 首页、Agent 会话整理、任务看板、客户调研、收集箱转换与上传、Canvas 图谱、设置页；1.5.24 测试版本已提交 AGC 审核。
+- PC 已发 **v1.5.25**（`77a600bf`），鸿蒙当前仍是 1.5.24；待补项见 [`HARMONY-SYNC-LEDGER.md`](./HARMONY-SYNC-LEDGER.md)（Agent 文件引用、编辑页就地 AI、编辑页语音、编辑页 Agent 并排）。下一次鸿蒙上传前必须清零。
+- 待在真机复验：真实模型流式回复、工具调用、提问事件、语音录音转写、OTA 更新执行。

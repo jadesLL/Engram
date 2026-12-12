@@ -51,6 +51,18 @@ Engram 是「一套产品内核 + 三个运行壳」：`main/server` + `main/web
 - **每周巡检 + 发版门禁**：每周跑一次 `bash main/scripts/platform-parity-check.sh --since <上次 ref>`；发版前用 `--strict`（不传 `--since` 会自动取最近 tag）并完成规范 §5.5 全量对齐门禁。
 - **验收分工**：Windows 主验收（桌面形态）、Docker 同源验证、Android 真机/模拟器验收；三端清单见规范 §4.4–4.6。
 
+## 鸿蒙端（HarmonyOS 7 / ArkTS）
+
+`main/harmony/` 是原生鸿蒙运行壳（ArkTS / ArkUI，**不使用 WebView**），与 Windows / Docker / Android 共用同一套视觉令牌、信息架构与数据模型；颜色/字号/图标先改 `main/web` 再同步，不另起实现。
+
+* 处理 `main/harmony/` 前必须读 [`main/docs/HARMONY-DEV-RULES.md`](./main/docs/HARMONY-DEV-RULES.md)；环境与页面能力见 [`main/docs/HARMONY.md`](./main/docs/HARMONY.md)，AGC 签名与内部测试见 [`main/docs/HARMONY-RELEASE.md`](./main/docs/HARMONY-RELEASE.md)。
+* 工具链固定 DevEco Studio 26.0.1 + HarmonyOS SDK 26.0.1 / API 26 + hvigor 6.26 + `modelVersion 6.0.0`，`deviceTypes` 只保留 `phone / tablet / 2in1`。
+* 编译门禁 `bash main/harmony/scripts/build-harmony.sh`；AGC 上传包用 `bash main/harmony/scripts/build-harmony-release.sh` 产出 `harmony-default-signed.app`，**AGC 只收 `.app`，不收单个 `.hap`**。
+* 签名材料（`.p12` / `.cer` / `.p7b`）与密码只放仓库外（默认 `~/engram.*`、`~/.engram/harmony-sign.env`），禁止入库；包名 `com.engram.app` 已在 AGC 注册，不能随意改。
+* `versionCode` 每次上传必须递增（`major*1000000 + minor*1000 + patch`）；真机更新只走 AGC 内部测试 → AppGallery，应用内不能静默安装 HAP。
+* **发版对齐门禁**：PC 源码更新后，发版前必须把 `main/harmony/` 对齐到本次发版提交，构建新的 `.app` 上传 AGC 内部测试；未补齐的项登记 [`main/docs/HARMONY-SYNC-LEDGER.md`](./main/docs/HARMONY-SYNC-LEDGER.md) 并写目标版本，目标版本 ≤ 本次版本的待办必须清零。鸿蒙更新说明写自上一个鸿蒙版本以来的累积改动。
+* ArkUI / API 26 的已踩坑（Path px 单位、全屏与挖孔、`@StorageLink` 路由、`@Builder` 异步状态等）见规则文档 §6，改相关代码前先核对。
+
 ## 项目规则
 
 1. 优先使用中文。
@@ -61,7 +73,7 @@ Engram 是「一套产品内核 + 三个运行壳」：`main/server` + `main/web
 6. 功能合并进 main 时同步把新功能整合进仓库根 `README.md`（功能总览、使用说明、数据目录等；纯内部重构/CI 调整可只更新 CHANGELOG），并按「更新说明」在 `CHANGELOG.md` 的 `## 未发布` 区按 `### 更新 / ### 优化 / ### 修复` 归类登记。
 7. 发布新版本时，距上次发布的全部新功能写入 `CHANGELOG.md` 的 `## v<版本>（YYYY-MM-DD）` 段落（分类沿用「更新 / 优化 / 修复」；`### 内部` 只留档、不进用户更新提示），与 bump 同一提交推送。
 8. **凡需用户拍板的事一律弹窗点选**（是否发版、是否部署、方案选择、操作确认等；推送已自动化不再询问），必须用当前 Agent 自带的结构化提问组件让用户点选，不得纯文本提问，更不得替用户默认决定；组件确实不可用时才退回在对话正文提问并停下等答复。各 Agent 对应关系：ZCode 桌面端 / Claude Code → `AskUserQuestion`；DeepSeek Harness（dsh，含本仓库的 DSH 会话）→ `ask_user_question`（弹窗点选）；Engram 内置 Agent（聊天抽屉里的 dsh）→ `engram ask`（CLI 阻塞长轮询，问题弹在对话最下侧的选项框；外部 Agent 不要用，它等的是 Engram 界面）；Codex CLI 等没有结构化提问组件的客户端 → 在对话正文列出编号选项并停下等答复。
-9. **发版只在用户明确提出时进行；一旦发版就固定发三件套**：① Android 端（APK）② Windows 版桌面端（exe）③ Docker 镜像（`:<版本>` + `:latest`）——三件缺一即视为本次发版未完成（离线 tar.gz 等额外产物仍按需）。**安卓端要补齐「距上次更新之间的全部更新内容」**：APK 必须基于本次发版提交构建、版本号与发版一致，不得复用旧包；发版说明（`CHANGELOG.md` 对应段落与 Release 正文）里安卓部分必须写全自上一个安卓版本以来**累积**的所有改动——安卓端只能靠安装包更新（不能源码模式自更新），可能一次跨过多个版本，因此不能只写本版增量。安卓端要同步补上这段区间内桌面/Docker 端已有的功能（最新代码对齐），不能让手机端停在旧版本。
+9. **发版只在用户明确提出时进行；一旦发版就固定发三件套**：① Android 端（APK）② Windows 版桌面端（exe）③ Docker 镜像（`:<版本>` + `:latest`）——三件缺一即视为本次发版未完成（离线 tar.gz 等额外产物仍按需）。**安卓端要补齐「距上次更新之间的全部更新内容」**：APK 必须基于本次发版提交构建、版本号与发版一致，不得复用旧包；发版说明（`CHANGELOG.md` 对应段落与 Release 正文）里安卓部分必须写全自上一个安卓版本以来**累积**的所有改动——安卓端只能靠安装包更新（不能源码模式自更新），可能一次跨过多个版本，因此不能只写本版增量。安卓端要同步补上这段区间内桌面/Docker 端已有的功能（最新代码对齐），不让手机端停在旧版本。**鸿蒙端随发版对齐**：PC 源码更新后发版前，`main/harmony` 必须对齐本次发版提交并构建 `.app` 上传 AGC 内部测试；滞后项登记 [`main/docs/HARMONY-SYNC-LEDGER.md`](./main/docs/HARMONY-SYNC-LEDGER.md)，目标版本 ≤ 本次版本的待办必须清零；鸿蒙更新说明写自上一个鸿蒙版本的累积改动。
 10. **自动合并与自动清理**：已验收、已提交的功能分支合并进 main，并且合并后检查通过后，必须立即自动删除已合并的功能分支、对应 worktree，以及该任务的全部 Docker 容器、镜像、数据卷、网络和 Git `safe.directory` 记录；不得等待用户确认推送，不再询问是否清理。worktree 任务执行 `main/scripts/merge-feature.sh --cleanup <feature>`；补清理旧任务执行 `main/scripts/cleanup-feature.sh <feature>`。清理后必须复验，任一资源残留都要报告「清理失败/尚未完成」，不能只删分支就结束。合并仍串行执行，工作区须干净；未合并、未提交、检查失败或冲突意图不明时保留资源并报告原因。仅当用户明确要求继续保留某个预览环境供检查时才暂缓该任务清理。主运行环境、主数据、ONLYOFFICE 数据卷、共享基础镜像和构建缓存、其他任务资源不属于清理范围，禁止使用全局 prune。推送 gitea（功能分支与 main）自动执行、不再弹窗询问（见规则 4）；bump 三处版本号、打 `v*` tag、发版与补齐 APK/exe、部署（`--deploy` / 刷新主环境）仍必须先弹窗取得明确批准。
 11. **三端并行与单一事实源**：Windows 桌面端与 Docker 共用同一份 `main/server` + `main/web` 源码，Docker 不得另起实现；Android 复用同一份 Web 构建并在壳层适配。设计语言（令牌、图标、信息架构）只有一个来源；平台差异只能落在能力位 / 窗口尺寸档 / 页面断点 / 原生桥 / 同步协议五类显式契约上，禁止 UA、平台字符串或宽度猜测造成的隐式分叉。完整规范见 [`main/docs/PLATFORM-PARALLEL-DEV.md`](./main/docs/PLATFORM-PARALLEL-DEV.md)。
 12. **平台影响声明与手机对齐**：任何合并进 main 的功能（纯文档/CI 除外）必须在提交信息末行声明 `平台影响:`；标为 A/C/D/F 的必须在同一分支或紧邻 follow-up 完成手机适配，未完成的登记 [`main/docs/MOBILE-SYNC-LEDGER.md`](./main/docs/MOBILE-SYNC-LEDGER.md)，最迟下次发版前清零。每周做一次手机端巡检，每次发版做全量对齐（含安卓累积更新说明）。

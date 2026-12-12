@@ -7,6 +7,9 @@ dist
 
 # runtime data / database
 data
+# HarmonyOS 源码里的 ets/data 是数据层源码，不是运行时 data 目录
+!/harmony/entry/src/main/ets/data/
+!/harmony/entry/src/main/ets/data/**
 data-migrated
 *.db
 *.db-journal

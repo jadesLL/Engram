@@ -67,6 +67,8 @@
 | Android 客户端 | [Releases](https://github.com/jadesLL/Engram/releases) 下载 APK | 离线可用，扫码/链接配对同步中枢，详见 [Android 指南](./main/docs/ANDROID.md) |
 | Docker / NAS | 下方命令从源码启动 | 单容器自托管，Compose / NAS 细则见 [构建与部署](./main/docs/BUILDING.md) |
 
+> 鸿蒙原生端（HarmonyOS NEXT，开发中）：源码在 [`main/harmony`](./main/harmony/README.md)，用 ArkTS/ArkUI 原生实现，复用同一套设计令牌与数据模型，已对齐 v1.5.25 的 AI 首页、Agent（会话整理、知识库文件引用、停止/重试/沉淀）、任务看板、客户调研、收集箱（文件/网页/视频链接、全部转换）、编辑页（工具条、标签与类型、自动保存、就地 AI 流式写入）、Canvas 图谱、相关页面与设置能力，并对启动/回前台做了增量索引与游标同步优化；构建方式、能力边界与路线图见 [鸿蒙端文档](./main/docs/HARMONY.md)。尚未并入发版三件套。
+
 > Gitea 下载需已授权账号；正式版与源码版安装器也会同步发布到 GitHub 公开仓库 Release，详见 [CI 与公开镜像](./main/docs/GITEA-CI.md)。
 
 ## 快速开始

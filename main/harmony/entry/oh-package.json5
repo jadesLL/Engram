@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "Engram 鸿蒙原生入口模块",
+  "main": "",
+  "author": "Engram",
+  "license": "UNLICENSED",
+  "dependencies": {}
+}
