@@ -20,6 +20,7 @@ import { AgentView } from './AgentView';
 import { GraphView } from './GraphView';
 import { TasksView } from './TasksView';
 import { CustomerResearchView } from './CustomerResearchView';
+import { WebAppView } from './WebAppView';
 
 interface TabItem {
   route: string;
@@ -154,12 +155,14 @@ export struct ShellView {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
-        this.topBar()
+        if (this.route() !== 'webapp') {
+          this.topBar()
+        }
         Row() {
-          if (!this.compact()) {
+          if (!this.compact() && this.route() !== 'webapp') {
             this.rail()
           }
-          if (this.expanded() && this.sidebarVisible()) {
+          if (this.expanded() && this.route() !== 'webapp' && this.sidebarVisible()) {
             LibrarySidebar({
               refreshKey: this.navStackJson + ':' + this.treeVersion.toString(),
               paneWidth: 272,
@@ -177,7 +180,7 @@ export struct ShellView {
         .width('100%')
         .alignItems(VerticalAlign.Top)
 
-        if (this.compact()) {
+        if (this.compact() && this.route() !== 'webapp') {
           this.bottomTabs()
         }
       }
@@ -584,6 +587,8 @@ export struct ShellView {
       TasksView()
     } else if (this.route() === 'customer-research') {
       CustomerResearchView()
+    } else if (this.route() === 'webapp') {
+      WebAppView({ path: this.param() })
     } else {
       HomeView({ refreshKey: this.navStackJson })
     }
@@ -602,6 +607,7 @@ export struct ShellView {
     if (route === 'graph') return '关系图谱';
     if (route === 'tasks') return '任务看板';
     if (route === 'customer-research') return '客户调研';
+    if (route === 'webapp') return 'Engram';
     return 'Engram';
   }
 }

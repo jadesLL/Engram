@@ -1,11 +1,17 @@
-import { createRouter, createWebHistory } from 'vue-router';
+import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router';
 import { useAppStore } from './stores/app';
 import { useAuthStore } from './stores/auth';
 import { chatModeOnNavigation } from './lib/chatDrawer';
 import { WINDOW_SIZE_EXPANDED } from './lib/windowSizeClass';
 
+/**
+ * 鸿蒙 ArkWeb 版跑在自定义 scheme（engram://app/）下，历史 API 会抛 DOMException，
+ * 构建时用 VITE_ROUTER_HASH=1 切成 hash 路由；服务端 / 安卓 / 桌面仍是 history 路由。
+ */
+const useHashRouter = import.meta.env.VITE_ROUTER_HASH === '1';
+
 export const router = createRouter({
-  history: createWebHistory(),
+  history: useHashRouter ? createWebHashHistory() : createWebHistory(),
   routes: [
     { path: '/login', component: () => import('./views/Login.vue') },
     {

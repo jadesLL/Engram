@@ -59,6 +59,12 @@ echo ">> SDK: $SDK_HOME/default"
 echo ">> product: default（HarmonyOS，API 26）"
 echo ">> buildMode: $BUILD_MODE"
 
+# ArkWeb 页面依赖 rawfile 里的 web 构建产物；缺失时先构建一份（已有则复用）
+if [ ! -f "entry/src/main/resources/rawfile/web/index.html" ]; then
+  echo ">> 缺少 rawfile/web，先构建 web 产物…"
+  bash scripts/prepare-web-assets.sh
+fi
+
 "$NODE_BIN" "$HVIGOR_BIN" \
   --mode module \
   -p product=default \
