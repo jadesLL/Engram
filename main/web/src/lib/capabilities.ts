@@ -1,7 +1,19 @@
 import { computed, reactive } from 'vue';
 import { api } from '../api';
 
-export type RuntimeKind = 'server' | 'desktop' | 'android-local';
+export type RuntimeKind = 'server' | 'desktop' | 'android-local' | 'harmony-local';
+
+/**
+ * 本机壳（安卓 / 鸿蒙）：界面按手机形态走，不适合服务端/桌面的 owner 运维面。
+ * 鸿蒙端是「原生壳 + ArkWeb 内容层」，能力位由 ArkTS 侧通告。
+ */
+export function isLocalShellRuntime(runtime: string | undefined | null): boolean {
+  return runtime === 'android-local' || runtime === 'harmony-local';
+}
+
+export function isHarmonyRuntime(runtime: string | undefined | null): boolean {
+  return runtime === 'harmony-local';
+}
 
 export interface RuntimeCapabilities {
   runtime: RuntimeKind;

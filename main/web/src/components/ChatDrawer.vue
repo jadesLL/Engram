@@ -790,7 +790,7 @@ import { isComposingKey } from '../lib/ime';
 import { notify } from '../lib/notify';
 import { openPageStream } from '../lib/events';
 import { useSyncStore } from '../stores/sync';
-import { useRuntimeCapabilities } from '../lib/capabilities';
+import { useRuntimeCapabilities, isLocalShellRuntime } from '../lib/capabilities';
 import { useTouchPointer } from '../lib/pointer';
 import { errorMessage, putOfficialModels } from '../lib/agentConsoleApi';
 import { normalizeAgentApiKey, shouldShowAgentSetup } from '../lib/agentSetup';
@@ -1990,7 +1990,7 @@ onMounted(() => {
   // 其他端聊完一轮同步过来（或对端删了会话）：刷一次列表，别等用户重开抽屉才看见。
   // Android 本地端没有 /api/events（本机服务不提供该路由），开了只会 404 重连并弹
   // 「实时同步连接断开」——手机上的会话列表靠打开抽屉与手动刷新（同 Home.vue 的门禁）
-  if (capabilities.value.runtime !== 'android-local') {
+  if (!isLocalShellRuntime(capabilities.value.runtime)) {
     closeSessionStream = openPageStream((ev) => {
       if (ev.type === 'session-changed') void chat.loadSessions();
       // 分组定义 / 自动归档规则是会话侧偏好，对端改了也要刷新列表

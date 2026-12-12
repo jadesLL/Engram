@@ -25,12 +25,18 @@ export default class EntryAbility extends UIAbility {
     // 仅调试包打开 ArkWeb 远程调试（CDP），正式包不暴露调试端口
     try {
       const info = bundleManager.getBundleInfoForSelfSync(
-        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-      if (info.appInfo.debug) {
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT |
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
+      const debugBuild = info.appInfo !== undefined && info.appInfo.debug;
+      if (debugBuild) {
         webview.WebviewController.setWebDebuggingAccess(true);
+        hilog.info(DOMAIN, TAG, 'ArkWeb CDP enabled (debug build)');
+      } else {
+        hilog.info(DOMAIN, TAG, 'ArkWeb CDP skipped (release build)');
       }
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'setWebDebuggingAccess failed');
+      hilog.warn(DOMAIN, TAG, 'setWebDebuggingAccess failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
     }
     Notify.init(this.context);
     handleIncomingWant(want);

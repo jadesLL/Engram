@@ -28,7 +28,7 @@ import { useSyncStore } from '../stores/sync';
 import { useServerUpdateStore } from '../stores/serverUpdate';
 import { syncStatusView } from '../lib/syncStatus';
 import { syncChannelView } from '../lib/syncChannel';
-import { useRuntimeCapabilities } from '../lib/capabilities';
+import { useRuntimeCapabilities, isLocalShellRuntime } from '../lib/capabilities';
 
 const router = useRouter();
 const sync = useSyncStore();
@@ -37,7 +37,7 @@ const { capabilities } = useRuntimeCapabilities();
 
 const view = computed(() =>
   syncStatusView(sync.status, {
-    androidLocal: capabilities.value.runtime === 'android-local',
+    androidLocal: isLocalShellRuntime(capabilities.value.runtime),
     updating: serverUpdate.updating,
   })
 );

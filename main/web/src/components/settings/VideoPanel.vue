@@ -85,7 +85,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { api } from '../../api';
 import { notify } from '../../lib/notify';
-import { useRuntimeCapabilities } from '../../lib/capabilities';
+import { useRuntimeCapabilities, isLocalShellRuntime } from '../../lib/capabilities';
 import SettingsGroup from './SettingsGroup.vue';
 
 /**
@@ -142,7 +142,7 @@ const EMPTY_STATUS: VideoStatus = {
 const router = useRouter();
 const { capabilities } = useRuntimeCapabilities();
 /** 手机 App 内的本地服务：配置读写经窄代理落到已绑定的中枢（文案据此区分「本机 / 中枢」） */
-const isAndroidLocal = computed(() => capabilities.value.runtime === 'android-local');
+const isAndroidLocal = computed(() => isLocalShellRuntime(capabilities.value.runtime));
 
 const status = ref<VideoStatus>({ ...EMPTY_STATUS });
 const enabled = ref(false);

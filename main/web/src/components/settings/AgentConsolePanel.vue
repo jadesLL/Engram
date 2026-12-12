@@ -54,7 +54,7 @@ import {
   type ConsoleStatusPayload,
 } from '../../lib/agentConsoleApi';
 import { consoleStateLabel, formatStartedAt, normalizeConsoleState } from '../../lib/agentConsoleUi';
-import { useRuntimeCapabilities } from '../../lib/capabilities';
+import { useRuntimeCapabilities, isLocalShellRuntime } from '../../lib/capabilities';
 
 /**
  * 设置页里的「内置 Agent 控制台」入口卡（2026-10 原生化）：
@@ -70,7 +70,7 @@ const router = useRouter();
 const { capabilities } = useRuntimeCapabilities();
 const isDesktop = Boolean((window as any).wikiDesktop);
 /** 手机 App 内的本地服务：绑定中枢后控制台可用（窄代理），但「新标签打开」没有意义 */
-const isAndroidLocal = computed(() => capabilities.value.runtime === 'android-local');
+const isAndroidLocal = computed(() => isLocalShellRuntime(capabilities.value.runtime));
 
 const status = ref<ConsoleStatusPayload | null>(null);
 const loadError = ref('');
