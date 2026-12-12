@@ -135,14 +135,16 @@ export struct AppIcon {
     Shape() {
       Path()
         .commands(IconPath.of(this.name))
+        // HarmonyOS 7 / API 26 下 Path 不继承 Shape 的描边属性，默认按黑色填充渲染
+        // （表现为侧栏/按钮图标变成小黑块）。描边与透明填充必须直接落在 Path 上。
+        .fill(TRANSPARENT)
+        .stroke(this.color)
+        .strokeWidth(this.weight)
+        .strokeLineCap(LineCapStyle.Round)
+        .strokeLineJoin(LineJoinStyle.Round)
     }
     .viewPort({ x: 0, y: 0, width: 24, height: 24 })
     .width(this.iconSize)
     .height(this.iconSize)
-    .fill(TRANSPARENT)
-    .stroke(this.color)
-    .strokeWidth(this.weight)
-    .strokeLineCap(LineCapStyle.Round)
-    .strokeLineJoin(LineJoinStyle.Round)
   }
 }

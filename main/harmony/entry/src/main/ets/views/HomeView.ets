@@ -142,10 +142,10 @@ export struct HomeView {
           } else {
             this.overview()
           }
-          Column().height(24)
+          Column().height(8)
         }
         .width('100%')
-        .padding({ left: S.lg, right: S.lg, top: S.md })
+        .padding({ left: S.lg, right: S.lg, top: S.sm })
       }
       .width('100%')
       .height('100%')

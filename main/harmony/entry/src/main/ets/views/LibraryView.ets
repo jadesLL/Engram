@@ -107,7 +107,7 @@ export struct LibraryView {
           Column().height(30)
         }
         .width('100%')
-        .padding({ left: S.lg, right: S.lg, top: S.lg })
+        .padding({ left: S.lg, right: S.lg, top: S.sm })
       }
       .width('100%')
       .height('100%')

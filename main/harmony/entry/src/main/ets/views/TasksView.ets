@@ -293,10 +293,10 @@ export struct TasksView {
             .width('100%')
             .padding({ top: 2 })
           }
-          Column().height(24)
+          Column().height(8)
         }
         .width('100%')
-        .padding({ left: S.lg, right: S.lg, top: S.lg })
+        .padding({ left: S.lg, right: S.lg, top: S.sm })
       }
       .layoutWeight(1)
       .width('100%')

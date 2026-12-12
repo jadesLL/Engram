@@ -273,10 +273,10 @@ export struct InboxView {
             .border({ width: 1, color: T.rule(this.dark) })
             .width('100%')
           }
-          Column().height(24)
+          Column().height(8)
         }
         .width('100%')
-        .padding({ left: S.lg, right: S.lg, top: S.lg })
+        .padding({ left: S.lg, right: S.lg, top: S.sm })
       }
       .layoutWeight(1)
       .width('100%')

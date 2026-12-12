@@ -150,7 +150,7 @@ export struct ShellView {
         .borderRadius(7)
         .onClick((): void => { Nav.back(); })
       } else if (this.compact()) {
-        AppIcon({ name: 'agent', iconSize: 20, color: T.clay(this.dark), weight: 1.6 })
+        AppIcon({ name: 'agent', iconSize: 22, color: T.clay(this.dark), weight: 1.6 })
       }
 
       Text(this.titleOf(this.route()))
@@ -195,7 +195,7 @@ export struct ShellView {
   rail(): void {
     Column() {
       Row() {
-        AppIcon({ name: 'agent', iconSize: 22, color: T.clay(this.dark), weight: 1.6 })
+        AppIcon({ name: 'agent', iconSize: 26, color: T.clay(this.dark), weight: 1.6 })
       }
       .width(38).height(38)
       .justifyContent(FlexAlign.Center)
@@ -234,7 +234,7 @@ export struct ShellView {
       Row() {
         AppIcon({
           name: tab.icon,
-          iconSize: 20,
+          iconSize: 23,
           color: this.route() === tab.route ? T.ink(this.dark) : T.ink3(this.dark),
           weight: this.route() === tab.route ? 1.9 : 1.7
         })
@@ -273,7 +273,7 @@ export struct ShellView {
         Column({ space: 3 }) {
           AppIcon({
             name: tab.icon,
-            iconSize: 21,
+            iconSize: 22,
             color: this.route() === tab.route ? T.ink(this.dark) : T.ink3(this.dark),
             weight: this.route() === tab.route ? 1.9 : 1.7
           })

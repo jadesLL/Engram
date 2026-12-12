@@ -176,10 +176,10 @@ export struct SettingsView {
           this.appearanceCard()
           this.dataCard(this.statPages, this.statFiles, this.statInbox, this.statWords)
           this.aboutCard(this.version)
-          Column().height(24)
+          Column().height(8)
         }
         .width('100%')
-        .padding({ left: S.lg, right: S.lg, top: S.lg })
+        .padding({ left: S.lg, right: S.lg, top: S.sm })
       }
       .width('100%')
       .height('100%')
@@ -201,7 +201,7 @@ export struct SettingsView {
           Row() {
             AppIcon({
               name: this.mode === 'local' ? 'lock' : 'server',
-              iconSize: 19,
+              iconSize: 22,
               color: T.ink(this.dark),
               weight: 1.7
             })
