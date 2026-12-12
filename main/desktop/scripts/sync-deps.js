@@ -414,7 +414,7 @@ async function syncServer() {
         env: npmEnv,
         shell: process.platform === 'win32',
       });
-      if (npmCode !== 0) say(`（npm 也非零退出 ${npmCode}：由下方 binding 步骤兜底，失败再报）`);
+      if (npmCode !== 0) say(`（npm 也非零退出 ${npmCode}：继续校验依赖是否已就位）`);
       else say('desktop/server 运行时依赖已用 npm 装好');
     }
   } else {
@@ -430,6 +430,19 @@ async function syncServer() {
   }
 
   await ensureElectronRuntime();
+
+  // 安装命令的退出码不是结论：pnpm 可能因忽略的构建脚本失败但依赖已就位，也可能相反——
+  // 2026-12-12 客户机实测：pnpm/npm 都没把 dsh 0.2.2 装进来，旧实现仍写「已安装」记录并以退出码 0
+  // 结束，应用重启后内置 Agent 一直停在 0.2.1。这里按实际版本验收，不匹配就失败且不写记录，
+  // 下次更新/点重试会再装一次。
+  const expectedDsh = deps.expectedServerDshVersion(appRoot);
+  const actualDsh = deps.serverRuntimeDshVersion(appRoot);
+  if (expectedDsh && actualDsh !== expectedDsh) {
+    throw new Error(
+      `desktop/server 运行时依赖未更新：@deepseek-ai/dsh 期望 ${expectedDsh}，实际 ${actualDsh || '缺失'}。` +
+        '本次更新不记为成功（未写安装记录）；请检查网络、registry 或杀软拦截后重试。',
+    );
+  }
 
   deps.writeRecord(serverNodeModules, {
     fingerprint: deps.serverFingerprint(appRoot).fingerprint,

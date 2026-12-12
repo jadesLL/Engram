@@ -273,6 +273,56 @@ test('workspaceBuildToolsOk 与 workspaceBootstrapPending：预构建快装包�
   assert.equal(deps.workspaceBootstrapPending(root), false);
 });
 
+test('server 安装判定：记录指纹是新的但 dsh 实际版本没跟上，仍要求重装', () => {
+  const root = makeApp();
+  const serverDir = path.join(root, 'desktop/server');
+  const dshDir = path.join(serverDir, 'node_modules/@deepseek-ai/dsh');
+  fs.mkdirSync(dshDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(serverDir, 'package.json'),
+    JSON.stringify({
+      name: '@engram/desktop-server-runtime',
+      dependencies: { '@deepseek-ai/dsh': '0.2.2-rc.5' },
+    }),
+  );
+  fs.writeFileSync(path.join(dshDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.1-rc.2' }));
+  // 旧版 syncServer 在安装失败后仍写记录：指纹对得上，唯一能发现问题的就是实际版本
+  deps.writeRecord(path.join(serverDir, 'node_modules'), {
+    fingerprint: deps.serverFingerprint(root).fingerprint,
+    phase: 'server',
+    electronVersion: '',
+    betterSqlite3Version: '',
+  });
+
+  const state = deps.serverInstallState(root);
+  assert.equal(state.needsInstall, true);
+  assert.match(state.installReason, /dsh 版本不匹配/);
+  assert.match(state.installReason, /0\.2\.2-rc\.5/);
+  assert.match(state.installReason, /0\.2\.1-rc\.2/);
+  assert.equal(deps.serverRuntimeDshVersion(root), '0.2.1-rc.2');
+
+  // 实际版本补上后才恢复「无需安装」
+  fs.writeFileSync(path.join(dshDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2-rc.5' }));
+  assert.equal(deps.serverInstallState(root).needsInstall, false);
+
+  // 范围声明不做等值判定（交给 pnpm 解析），避免误报
+  fs.writeFileSync(
+    path.join(serverDir, 'package.json'),
+    JSON.stringify({
+      name: '@engram/desktop-server-runtime',
+      dependencies: { '@deepseek-ai/dsh': '^0.2.2-rc.5' },
+    }),
+  );
+  assert.equal(deps.expectedServerDshVersion(root), '');
+  deps.writeRecord(path.join(serverDir, 'node_modules'), {
+    fingerprint: deps.serverFingerprint(root).fingerprint,
+    phase: 'server',
+    electronVersion: '',
+    betterSqlite3Version: '',
+  });
+  assert.equal(deps.serverInstallState(root).needsInstall, false);
+});
+
 (async () => {
   let failed = 0;
   for (const c of cases) {

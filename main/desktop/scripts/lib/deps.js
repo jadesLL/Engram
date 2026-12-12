@@ -96,6 +96,20 @@ function betterSqlite3Version(appRoot) {
   return readJson(path.join(appRoot, 'desktop', 'server', 'node_modules', 'better-sqlite3', 'package.json'))?.version || '';
 }
 
+/** desktop/server 运行时里实际装着的 @deepseek-ai/dsh 版本；读不到返回空串 */
+function serverRuntimeDshVersion(appRoot) {
+  return readJson(path.join(appRoot, 'desktop', 'server', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))?.version || '';
+}
+
+/**
+ * desktop/server/package.json 要求的 @deepseek-ai/dsh 版本（prepare-desktop 写入的是精确版本）。
+ * 不是精确版本（^/~/标签）时返回空串：这种声明无法用「版本号相等」判定，交给 pnpm 自己解析。
+ */
+function expectedServerDshVersion(appRoot) {
+  const spec = readJson(path.join(appRoot, 'desktop', 'server', 'package.json'))?.dependencies?.['@deepseek-ai/dsh'];
+  return typeof spec === 'string' && /^\d/.test(spec.trim()) ? spec.trim() : '';
+}
+
 /** desktop/server 运行时依赖指纹：prepare-desktop 生成的 package.json 依赖字段 + 原生模块 ABI 相关版本 */
 function serverFingerprint(appRoot) {
   const pkg = readJson(path.join(appRoot, 'desktop', 'server', 'package.json'));
@@ -188,6 +202,13 @@ function serverInstallState(appRoot) {
   if (!hasNodeModules) installReason = 'desktop/server/node_modules 缺失';
   else if (!record || !record.fingerprint) installReason = '没有上次安装记录';
   else if (record.fingerprint !== fingerprint) installReason = '运行时依赖指纹变化';
+  // 指纹记录可能在安装失败时已经被写成新值（旧版 syncServer 的行为），只看指纹会永远跳过。
+  // 这里直接核对随包 dsh 的实际版本：内置 Agent 的版本显示和启动都用这一份，错了必须重装。
+  const expectedDsh = expectedServerDshVersion(appRoot);
+  const actualDsh = serverRuntimeDshVersion(appRoot);
+  if (!installReason && expectedDsh && actualDsh !== expectedDsh) {
+    installReason = `@deepseek-ai/dsh 版本不匹配（期望 ${expectedDsh}，实际 ${actualDsh || '缺失'}）`;
+  }
 
   let nativeReason = '';
   if (!fs.existsSync(binding)) nativeReason = 'better-sqlite3 native binding 缺失';
@@ -371,6 +392,8 @@ module.exports = {
   pickDepFields,
   workspaceFingerprint,
   serverFingerprint,
+  serverRuntimeDshVersion,
+  expectedServerDshVersion,
   workspaceInstallState,
   serverInstallState,
   electronRuntimeOk,
