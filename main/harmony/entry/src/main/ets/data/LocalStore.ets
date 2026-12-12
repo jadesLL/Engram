@@ -953,7 +953,9 @@ export class LocalStore {
   }
 
   private typeDirectory(type: string): string {
-    if (type === 'person' || type === 'customer' || type === 'org' || type === 'project' || type === 'other') {
+    if (type === 'query') return 'Wiki/查询';
+    if (type === 'person' || type === 'customer' || type === 'org' || type === 'project' ||
+      type === 'other' || type === 'entity') {
       return 'Wiki/实体';
     }
     return 'Wiki/概念';
