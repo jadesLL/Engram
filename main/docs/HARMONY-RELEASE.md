@@ -18,7 +18,7 @@
    com.engram.app
    ```
    包名一旦上传不能改；如果该包名已被占用，需要换一个唯一包名并同步改 `harmony/AppScope/app.json5` 的 `bundleName`。
-3. 创建应用时的应用图标直接用 `main/docs/brand/engram-agc-icon-1024.png`（1024×1024 直角 PNG；AGC 会自动套蒙层），216×216 版本在同目录 `-216.png`。
+3. 创建应用时的应用图标直接用 `main/docs/brand/engram-agc-icon-1024.png`（1024×1024，和桌面端 `desktop/build/icon.png` 同一张图放大；AGC 会自动套蒙层），216×216 版本在同目录 `-216.png`。
 4. 应用创建后，在「证书、APP ID 和 Profile」里准备发布签名材料。
 
 ## 3. 生成 release 签名
