@@ -25,3 +25,6 @@
 *.cer
 *.csr
 *.keystore
+
+# ArkWeb 用的 web 构建产物：由 scripts/prepare-web-assets.sh 在构建前生成，不入库
+/entry/src/main/resources/rawfile/web/

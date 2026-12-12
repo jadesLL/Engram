@@ -899,6 +899,8 @@ export struct SettingsView {
           this.dataRow('版本', version === '' ? '开发版' : version)
           this.dataRow('运行形态', 'HarmonyOS NEXT · ArkUI 原生')
           this.dataRow('数据模型', 'Markdown 事实源 + SQLite 索引')
+          this.moreRow('book', '实验：ArkWeb 阅读页', '同一份 Web 构建渲染，验证对齐方案',
+            (): void => { void this.openWebReader(); })
           Text('Engram · 本地优先的个人知识库')
             .fontSize(FS.caption)
             .fontColor(T.ink3(this.dark))
@@ -1812,6 +1814,20 @@ export struct SettingsView {
         Column().height(8)
       }
       .width('100%')
+    }
+  }
+
+  /** 实验入口：用 ArkWeb 加载同一份 web 构建，先拿第一篇页面验证渲染与交互 */
+  private async openWebReader(): Promise<void> {
+    try {
+      const pages = await Repo.listPages('');
+      if (pages.length === 0) {
+        UI.toast('本地库里还没有页面，先新建一篇');
+        return;
+      }
+      Nav.go('webapp', '/page/' + pages[0].id);
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '打开失败');
     }
   }
 

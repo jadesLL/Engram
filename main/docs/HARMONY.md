@@ -1,8 +1,26 @@
-# 鸿蒙原生端（HarmonyOS NEXT）
+# 鸿蒙端（HarmonyOS NEXT：原生壳 + ArkWeb 内容层）
 
-Engram 的第四个运行壳：**HarmonyOS NEXT + ArkTS / ArkUI 原生实现**，不使用 WebView，不复制 Web 页面；视觉令牌、信息架构与数据模型仍以 `main/web` + `main/server` 为唯一事实源。
+Engram 的第四个运行壳，采用**原生壳 + ArkWeb 内容层**的混合形态（与微信等大厂鸿蒙版同一思路）：
 
-> 状态（2026-12-12）：工程骨架、设计令牌、自适应壳层、本地库、中枢客户端、成员同步首版与核心页面已落地，并完成 v1.5.24 核心能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱转换与上传、Canvas 图谱与成员权限内的设置页）。本轮已补齐 v1.5.25 的全部滞后项：Agent 知识库文件引用、编辑页就地 AI（插入 / 改写 / 接写 / 全文美化、流式写入、撤销、停止）、编辑页语音录音与并排 Agent；另补任务周/月视图、收集箱批量、页面导出、设置搜索、首页标签/热度。构建基线为 **HarmonyOS 7 / API 26.0.1 + DevEco Studio 26.0.1**，命令行编译通过；真机分发走 **AGC 内部测试**。滞后清单见 [`HARMONY-SYNC-LEDGER.md`](./HARMONY-SYNC-LEDGER.md)。开发规则见 [`HARMONY-DEV-RULES.md`](./HARMONY-DEV-RULES.md)。
+- **原生 ArkTS / ArkUI**：窗口与系统栏、底部导航 / 侧轨、顶栏与返回栈、新建 / 记想法浮层、收集箱卡片台手势、分享收件、通知、应用锁、语音录制、导出等壳层与手势能力。
+- **ArkWeb**：编辑器、阅读、Agent、设置、任务看板、客户调研、知识图谱、搜索、Agent 控制台等内容密集页，直接加载 `main/web` 的同一份构建，不再做第二套 UI。
+
+视觉令牌、信息架构与数据模型仍以 `main/web` + `main/server` 为唯一事实源。
+
+> 状态（2026-12-13）：ArkWeb 内容层原型打通——自定义 scheme `engram://app/` + `WebSchemeHandler` 静态资源与 `/api/*` 全部走 ArkTS 数据层（`Repo` / `LocalStore` / `HubClient`），阅读页（表格 / 双链 / 目录 / 字号）与 Vditor 编辑页已在 Mate X8 模拟器实测通过，页面保存（PUT）链路可用。设置 → 关于 →「实验：ArkWeb 阅读页」为当前入口；其余内容页与原生桥按 `HARMONY-SYNC-LEDGER.md` 逐步接入。
+
+> 状态（2026-12-12）：原生壳与核心页面已落地，完成 v1.5.24 / v1.5.25 能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱、Canvas 图谱、设置页、语音、并排 Agent）。构建基线为 **HarmonyOS 7 / API 26.0.1 + DevEco Studio 26.0.1**，真机分发走 **AGC 内部测试**。滞后清单见 [`HARMONY-SYNC-LEDGER.md`](./HARMONY-SYNC-LEDGER.md)。开发规则见 [`HARMONY-DEV-RULES.md`](./HARMONY-DEV-RULES.md)。
+
+## 0. ArkWeb 内容层
+
+| 事项 | 说明 |
+| --- | --- |
+| 页面地址 | `engram://app/index.html#/page/<id>` 等；自定义 scheme 下 history 路由会抛 DOMException，鸿蒙侧构建必须 `VITE_ROUTER_HASH=1`（hash 路由），服务端 / 安卓 / 桌面保持 history 路由 |
+| 静态资源 | `entry/src/main/resources/rawfile/web/`（构建产物，不入库），由 `scripts/prepare-web-assets.sh` 生成 |
+| `/api/*` | `data/WebAppScheme.ets` 用 `WebSchemeHandler` 拦截，直接调用 `Repo` / `LocalStore` / `HubClient` 并序列化为 JSON；POST/PUT 请求体经 `getHttpBodyStream` 异步读取 |
+| 原生桥 | 后续用 `javaScriptProxy` 暴露分享、通知、语音、导出、应用锁等壳能力；页面通过 `window.__engramNative` 调用 |
+| 调试 | 仅 debug 包打开 `setWebDebuggingAccess`，宿主机 `hdc fport tcp:9222 localabstract:webview_devtools_remote_<pid>` 后可用 CDP 驱动与断言 |
+| 性能基线（Mate X8 模拟器，软件渲染） | 10KB 文档渲染 ~0.4s、67KB ~3.6s；空闲 rAF ~17ms；滚动 ~18–21fps（模拟器无 GPU，需真机复验；必要时加 `content-visibility` / `contain` 优化） |
 
 ## 1. 目录
 
@@ -15,13 +33,14 @@ main/harmony/
 │   │   │   ├── entryability/    # UIAbility 入口、系统返回、首次启动
 │   │   │   ├── app/             # AppRoot / 导航栈
 │   │   │   ├── components/      # 图标、按钮、输入、Markdown、侧栏、新页面浮层
-│   │   │   ├── data/            # LocalStore / HubClient / SyncService / Session / Repo
+│   │   │   ├── data/            # LocalStore / HubClient / SyncService / Session / Repo / WebAppScheme
 │   │   │   ├── theme/           # 设计令牌（来自 web/src/styles/claude-code.css）
-│   │   │   └── views/           # 首页 / 知识库 / 阅读 / 编辑 / 搜索 / 收集箱 / Agent / 任务 / 调研 / 图谱 / 设置
-│   │   ├── resources/           # module.json5、字符串、颜色、页面清单、图标
+│   │   │   └── views/           # 首页 / 知识库 / 阅读 / 编辑 / 搜索 / 收集箱 / Agent / 任务 / 调研 / 图谱 / 设置 / WebAppView
+│   │   ├── resources/           # module.json5、字符串、颜色、页面清单、图标；rawfile/web/ 放 ArkWeb 用的 web 产物（不入库）
 │   │   └── module.json5
 │   ├── build-profile.json5
 │   └── hvigorfile.ts
+├── scripts/prepare-web-assets.sh # 构建 hash 路由的 web 产物并复制进 rawfile/web
 ├── scripts/build-harmony.sh     # 用 DevEco 自带 SDK/hvigor/JBR 编译 HarmonyOS 7 HAP（未签名）
 ├── scripts/build-harmony-release.sh  # release 签名：HAP + AGC 可上传的 .app
 ├── scripts/install-harmony-wireless.sh # 无线调试/USB 覆盖安装 Debug HAP（hdc install -r，保留全部已同步文件）

@@ -51,11 +51,12 @@ Engram 是「一套产品内核 + 三个运行壳」：`main/server` + `main/web
 - **每周巡检 + 发版门禁**：每周跑一次 `bash main/scripts/platform-parity-check.sh --since <上次 ref>`；发版前用 `--strict`（不传 `--since` 会自动取最近 tag）并完成规范 §5.5 全量对齐门禁。
 - **验收分工**：Windows 主验收（桌面形态）、Docker 同源验证、Android 真机/模拟器验收；三端清单见规范 §4.4–4.6。
 
-## 鸿蒙端（HarmonyOS 7 / ArkTS）
+## 鸿蒙端（HarmonyOS 7 / ArkTS + ArkWeb）
 
-`main/harmony/` 是原生鸿蒙运行壳（ArkTS / ArkUI，**不使用 WebView**），与 Windows / Docker / Android 共用同一套视觉令牌、信息架构与数据模型；颜色/字号/图标先改 `main/web` 再同步，不另起实现。
+`main/harmony/` 采用**原生壳 + ArkWeb 内容层**的混合形态（与微信等大厂鸿蒙版同一思路）：壳、系统集成与手势层用 ArkTS / ArkUI 原生实现；编辑器、阅读、Agent、设置、任务、调研、图谱等内容密集页用 ArkWeb 加载 `main/web` 的同一份构建（虚拟 origin `engram://app/` + `WebSchemeHandler` 把 `/api/*` 接到 ArkTS 数据层）。视觉令牌、信息架构与数据模型仍以 `main/web` 为唯一事实源，不另起实现。
 
 * 处理 `main/harmony/` 前必须读 [`main/docs/HARMONY-DEV-RULES.md`](./main/docs/HARMONY-DEV-RULES.md)；环境与页面能力见 [`main/docs/HARMONY.md`](./main/docs/HARMONY.md)，AGC 签名与内部测试见 [`main/docs/HARMONY-RELEASE.md`](./main/docs/HARMONY-RELEASE.md)。
+* ArkWeb 用的 web 产物由 `main/harmony/scripts/prepare-web-assets.sh` 构建并复制进 `entry/src/main/resources/rawfile/web/`（该目录不入库）；`build-harmony.sh` / `build-harmony-release.sh` 在缺失时会自动调用。鸿蒙侧构建必须带 `VITE_ROUTER_HASH=1`（自定义 scheme 下 history 路由会抛 DOMException）。
 * 工具链固定 DevEco Studio 26.0.1 + HarmonyOS SDK 26.0.1 / API 26 + hvigor 6.26 + `modelVersion 6.0.0`，`deviceTypes` 只保留 `phone / tablet / 2in1`。
 * 编译门禁 `bash main/harmony/scripts/build-harmony.sh`；AGC 上传包用 `bash main/harmony/scripts/build-harmony-release.sh` 产出 `harmony-default-signed.app`，**AGC 只收 `.app`，不收单个 `.hap`**。
 * 签名材料（`.p12` / `.cer` / `.p7b`）与密码只放仓库外（默认 `~/engram.*`、`~/.engram/harmony-sign.env`），禁止入库；包名 `com.engram.app` 已在 AGC 注册，不能随意改。

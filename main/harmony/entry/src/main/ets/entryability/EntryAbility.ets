@@ -1,6 +1,7 @@
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, bundleManager, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
+import { webview } from '@kit.ArkWeb';
 import { LocalStore } from '../data/LocalStore';
 import { Session } from '../data/Session';
 import { Nav } from '../app/Nav';
@@ -21,6 +22,16 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('appForeground', true);
     const dark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     AppStorage.setOrCreate('systemDark', dark);
+    // 仅调试包打开 ArkWeb 远程调试（CDP），正式包不暴露调试端口
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      if (info.appInfo.debug) {
+        webview.WebviewController.setWebDebuggingAccess(true);
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'setWebDebuggingAccess failed');
+    }
     Notify.init(this.context);
     handleIncomingWant(want);
     this.boot();

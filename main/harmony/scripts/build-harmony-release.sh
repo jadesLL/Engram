@@ -79,6 +79,12 @@ if command -v cygpath >/dev/null 2>&1; then
 fi
 export PATH="$JBR_UNIX/bin:$PATH"
 
+# ArkWeb 页面依赖 rawfile 里的 web 构建产物；缺失时先构建一份（已有则复用）
+if [ ! -f "entry/src/main/resources/rawfile/web/index.html" ]; then
+  echo ">> 缺少 rawfile/web，先构建 web 产物…"
+  bash scripts/prepare-web-assets.sh
+fi
+
 "$NODE_BIN" "$HVIGOR_BIN" \
   -p product=default \
   -p buildMode=release \
