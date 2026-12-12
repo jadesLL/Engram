@@ -6,7 +6,11 @@
 
 - 每次功能合并进 main 后，同步把新功能整合进 [`README.md`](./README.md)。
 - 每次发版必须把**距上次发布以来的全部新功能**写入对应版本段落，段落标题固定格式 `## v<版本>（YYYY-MM-DD）`，随版本号 bump 同一提交推送；`release.yml` 会校验该段落（缺失即发版失败）并自动把它发布为 Gitea Release 正文。
-- 合并功能时在顶部 `## 未发布
+- 合并功能时在顶部 `## 未发布` 区按分类加一行（带 `[平台影响: A-F|none]`）：用户可见改动分别写在 `### 更新`（新功能 / 能力变化）、`### 优化`（性能、交互、体验改进）、`### 修复`（缺陷修复）下，纯内部改动（重构、CI、文档、测试）写 `### 内部`；条目用用户能看懂的语言写「改了什么、对他有什么影响」，不要抄提交标题（`Merge branch …`、`docs(changelog): …` 不会出现在应用内更新提示里）。发版时用 `node main/scripts/release/release-notes.mjs --render --write` 聚合生成版本段落；未分类条目会让 `--strict` 校验失败。操作手册见 [`main/docs/RELEASE.md`](./main/docs/RELEASE.md)。
+- **每次发版固定三件套**：Android 端（APK）+ Windows 桌面版（exe）+ Docker 镜像，三件缺一视为发版未完成（2026-11-09 起推 `v*` 标签会自动构建三件套并挂到 Release，不再需要第二次 dispatch）；其中**安卓端要补齐自上一个 Android 版本以来累积的全部改动**（安卓端不能源码自更新，可能一次跨过多个版本），不能只写本版增量——该累计段由 `node main/scripts/release/release-notes.mjs --render --write` 从 `## 未发布` 区聚合生成后人工校订。
+- v1.0.0–v1.1.6 的历史记录由各版本 `releases/<版本>/release.json` 归档与 Git 历史回填。
+
+## 未发布
 
 <!-- 合并功能时在这里按分类加条目：
      用户可见改动分别放在 ### 更新 / ### 优化 / ### 修复 下，纯内部改动放 ### 内部。
