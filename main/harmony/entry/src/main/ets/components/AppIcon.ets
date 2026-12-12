@@ -1,5 +1,3 @@
-import { TRANSPARENT } from '../theme/Tokens';
-
 /**
  * Engram 线性图标（24×24 viewBox，1.7 描边）。
  * 单一来源：web/src/components/Icon.vue；新增图标先补 Web 再同步这里。
@@ -122,6 +120,44 @@ export class IconPath {
         return 'M6 3 L14 3 L18 7 L18 21 L6 21 Z M14 3 L14 8 L18 8';
     }
   }
+
+  /**
+   * HarmonyOS 7 / API 26 下 Shape.viewPort 对 Path 子节点缩放不稳定：
+   * 24×24 的路径会按页面坐标直接绘制，图标变成黑块，甚至有条线穿出按钮
+   * （首页截图里那条斜线就是 graph 图标）。这里把路径坐标直接缩放到目标尺寸，
+   * 不再依赖 Shape/viewPort。
+   */
+  static scaled(name: string, size: number): string {
+    const raw = IconPath.of(name);
+    // Path.commands 的坐标单位是 px，而 iconSize 是 vp；必须先换成物理像素。
+    const scale = vp2px(size) / 24;
+    const tokens = raw.match(/[A-Za-z]|-?\d*\.?\d+/g);
+    if (tokens === null) return raw;
+    let out = '';
+    let command = '';
+    let arcIndex = 0;
+    for (const token of tokens) {
+      if (/^[A-Za-z]$/.test(token)) {
+        command = token;
+        arcIndex = 0;
+        out += token;
+        continue;
+      }
+      const value = Number(token);
+      if (command === 'A' || command === 'a') {
+        // A rx ry rotation large-arc-flag sweep-flag x y：只缩放 rx/ry/x/y
+        if (arcIndex === 2 || arcIndex === 3 || arcIndex === 4) {
+          out += ' ' + token;
+        } else {
+          out += ' ' + (value * scale).toFixed(4);
+        }
+        arcIndex = (arcIndex + 1) % 7;
+      } else {
+        out += ' ' + (value * scale).toFixed(4);
+      }
+    }
+    return out;
+  }
 }
 
 @Component
@@ -132,19 +168,15 @@ export struct AppIcon {
   @Prop weight: number = 1.7;
 
   build() {
-    Shape() {
-      Path()
-        .commands(IconPath.of(this.name))
-        // HarmonyOS 7 / API 26 下 Path 不继承 Shape 的描边属性，默认按黑色填充渲染
-        // （表现为侧栏/按钮图标变成小黑块）。描边与透明填充必须直接落在 Path 上。
-        .fill(TRANSPARENT)
-        .stroke(this.color)
-        .strokeWidth(this.weight)
-        .strokeLineCap(LineCapStyle.Round)
-        .strokeLineJoin(LineJoinStyle.Round)
-    }
-    .viewPort({ x: 0, y: 0, width: 24, height: 24 })
-    .width(this.iconSize)
-    .height(this.iconSize)
+    Path()
+      .commands(IconPath.scaled(this.name, this.iconSize))
+      .width(this.iconSize)
+      .height(this.iconSize)
+      .fill(Color.Transparent)
+      .fillOpacity(0)
+      .stroke(this.color)
+      .strokeWidth(this.weight * this.iconSize / 24)
+      .strokeLineCap(LineCapStyle.Round)
+      .strokeLineJoin(LineJoinStyle.Round)
   }
 }

@@ -118,7 +118,7 @@ DEVECO_HOME="/d/DevEco Studio" bash scripts/build-harmony.sh
 
 已知边界：真实模型流式回复、工具调用与提问事件需要中枢配置可用模型 Key 后复验；成员端图谱只画本机同步到的页面；更新页只做检查，不执行镜像更新；语音目前只做配置，不在鸿蒙端录音与转写。
 
-运行时修复（由真实运行暴露）：路由必须读 `@StorageLink navStackJson` 才能驱动正文重建；`@Builder` 不能直接依赖组件内异步 `@State`（统计改 AppStorage + 参数化 builder）；编辑页标题输入需 `layoutWeight` 否则挤掉保存按钮；响应 Cookie 需兼容 `set-cookie` 数组/大小写；`POST /api/assistant/sessions` 返回 `{ session }`；收件箱图片要按可预览类型进文件页；短内容 Scroll 需 Top 对齐；窗口需关闭系统装饰标题栏；锁图标路径用三次贝塞尔替代圆弧。
+运行时修复（由真实运行暴露）：**AppIcon 不能再用 `Shape + viewPort` 缩放 Path**——API 26 下子 Path 不跟 viewPort 缩放，且 `Path.commands` 坐标单位是 px；现在按 `vp2px(iconSize)/24` 预缩放命令串，并把 `fill` / `stroke` 直接设在 Path 上，否则图标会变成小黑块、graph 图标还会画出一条穿出按钮的斜线。路由必须读 `@StorageLink navStackJson` 才能驱动正文重建；`@Builder` 不能直接依赖组件内异步 `@State`（统计改 AppStorage + 参数化 builder）；编辑页标题输入需 `layoutWeight` 否则挤掉保存按钮；响应 Cookie 需兼容 `set-cookie` 数组/大小写；`POST /api/assistant/sessions` 返回 `{ session }`；收件箱图片要按可预览类型进文件页；短内容 Scroll 需 Top 对齐；窗口需关闭系统装饰标题栏；锁图标路径用三次贝塞尔替代圆弧。
 
 ## 6. 当前能力与路线图
 

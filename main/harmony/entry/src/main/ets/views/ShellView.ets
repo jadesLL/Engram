@@ -150,7 +150,7 @@ export struct ShellView {
         .borderRadius(7)
         .onClick((): void => { Nav.back(); })
       } else if (this.compact()) {
-        AppIcon({ name: 'agent', iconSize: 22, color: T.clay(this.dark), weight: 1.6 })
+        Image($r('app.media.brand_orbit')).width(24).height(24)
       }
 
       Text(this.titleOf(this.route()))
@@ -195,7 +195,7 @@ export struct ShellView {
   rail(): void {
     Column() {
       Row() {
-        AppIcon({ name: 'agent', iconSize: 26, color: T.clay(this.dark), weight: 1.6 })
+        Image($r('app.media.brand_orbit')).width(28).height(28)
       }
       .width(38).height(38)
       .justifyContent(FlexAlign.Center)
