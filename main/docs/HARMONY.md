@@ -2,7 +2,7 @@
 
 Engram 的第四个运行壳：**HarmonyOS NEXT + ArkTS / ArkUI 原生实现**，不使用 WebView，不复制 Web 页面；视觉令牌、信息架构与数据模型仍以 `main/web` + `main/server` 为唯一事实源。
 
-> 状态（2026-12-12）：工程骨架、设计令牌、自适应壳层、本地库、中枢客户端、成员同步首版与核心页面已落地，并完成 v1.5.24 核心能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱转换与上传、Canvas 图谱与成员权限内的设置页）。构建基线已升级到 **HarmonyOS 7 / API 26.0.1 + DevEco Studio 26.0.1**，`default` 产品命令行编译通过；真机安装需要华为账号自动签名，真机运行验收待在 DevEco 里完成。
+> 状态（2026-12-12）：工程骨架、设计令牌、自适应壳层、本地库、中枢客户端、成员同步首版与核心页面已落地，并完成 v1.5.24 核心能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱转换与上传、Canvas 图谱与成员权限内的设置页）。构建基线已升级到 **HarmonyOS 7 / API 26.0.1 + DevEco Studio 26.0.1**，`default` 产品命令行编译通过；真机分发走 **AGC 内部测试**，1.5.24（1005024）已提交审核。开发规则见 [`HARMONY-DEV-RULES.md`](./HARMONY-DEV-RULES.md)。
 
 ## 1. 目录
 
@@ -23,6 +23,7 @@ main/harmony/
 │   ├── build-profile.json5
 │   └── hvigorfile.ts
 ├── scripts/build-harmony.sh     # 用 DevEco 自带 SDK/hvigor/JBR 编译 HarmonyOS 7 HAP（未签名）
+├── scripts/build-harmony-release.sh  # release 签名：HAP + AGC 可上传的 .app
 ├── build-profile.json5          # default = HarmonyOS 7 / API 26.0.1
 └── oh-package.json5
 ```
@@ -95,12 +96,15 @@ DEVECO_HOME="/d/DevEco Studio" bash scripts/build-harmony.sh
 
 开发调试用 DevEco Run / `hdc install` 都可以，但真机要「随时更新」必须走应用市场：普通 HarmonyOS 应用没有静默安装 HAP 的权限。当前采用 **AppGallery Connect 内部测试**：首次通过测试链接安装，之后在 AppGallery 上传新版本即可升级，不需要再连电脑。
 
-完整步骤（AGC 创建应用、release 证书/Profile、`signingConfigs`、内部测试、versionCode 递增）见 [`HARMONY-RELEASE.md`](./HARMONY-RELEASE.md)。构建 release 包用：
+AGC 只接受 `.app`（App Pack），不接受单个 `.hap`。构建并签名：
 
 ```bash
 cd main/harmony
 bash scripts/build-harmony-release.sh
+# 上传 build/outputs/default/harmony-default-signed.app
 ```
+
+完整规则（工具链、签名、AGC 身份、版本号、更新节奏、ArkUI 坑）见 [`HARMONY-DEV-RULES.md`](./HARMONY-DEV-RULES.md)；AGC 操作步骤见 [`HARMONY-RELEASE.md`](./HARMONY-RELEASE.md)。
 
 ## 5. 运行验收记录（2026-12-11）
 

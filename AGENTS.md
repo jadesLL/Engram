@@ -51,6 +51,17 @@ Engram 是「一套产品内核 + 三个运行壳」：`main/server` + `main/web
 - **每周巡检 + 发版门禁**：每周跑一次 `bash main/scripts/platform-parity-check.sh --since <上次 ref>`；发版前用 `--strict`（不传 `--since` 会自动取最近 tag）并完成规范 §5.5 全量对齐门禁。
 - **验收分工**：Windows 主验收（桌面形态）、Docker 同源验证、Android 真机/模拟器验收；三端清单见规范 §4.4–4.6。
 
+## 鸿蒙端（HarmonyOS 7 / ArkTS）
+
+`main/harmony/` 是原生鸿蒙运行壳（ArkTS / ArkUI，**不使用 WebView**），与 Windows / Docker / Android 共用同一套视觉令牌、信息架构与数据模型；颜色/字号/图标先改 `main/web` 再同步，不另起实现。
+
+* 处理 `main/harmony/` 前必须读 [`main/docs/HARMONY-DEV-RULES.md`](./main/docs/HARMONY-DEV-RULES.md)；环境与页面能力见 [`main/docs/HARMONY.md`](./main/docs/HARMONY.md)，AGC 签名与内部测试见 [`main/docs/HARMONY-RELEASE.md`](./main/docs/HARMONY-RELEASE.md)。
+* 工具链固定 DevEco Studio 26.0.1 + HarmonyOS SDK 26.0.1 / API 26 + hvigor 6.26 + `modelVersion 6.0.0`，`deviceTypes` 只保留 `phone / tablet / 2in1`。
+* 编译门禁 `bash main/harmony/scripts/build-harmony.sh`；AGC 上传包用 `bash main/harmony/scripts/build-harmony-release.sh` 产出 `harmony-default-signed.app`，**AGC 只收 `.app`，不收单个 `.hap`**。
+* 签名材料（`.p12` / `.cer` / `.p7b`）与密码只放仓库外（默认 `~/engram.*`、`~/.engram/harmony-sign.env`），禁止入库；包名 `com.engram.app` 已在 AGC 注册，不能随意改。
+* `versionCode` 每次上传必须递增（`major*1000000 + minor*1000 + patch`）；真机更新只走 AGC 内部测试 → AppGallery，应用内不能静默安装 HAP。
+* ArkUI / API 26 的已踩坑（Path px 单位、全屏与挖孔、`@StorageLink` 路由、`@Builder` 异步状态等）见规则文档 §6，改相关代码前先核对。
+
 ## 项目规则
 
 1. 优先使用中文。
