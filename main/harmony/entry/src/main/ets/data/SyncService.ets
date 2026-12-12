@@ -1,7 +1,7 @@
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
 import { http } from '@kit.NetworkKit';
-import { HubClient } from './HubClient';
+import { HubClient, HubError } from './HubClient';
 import { Session } from './Session';
 import { LocalStore } from './LocalStore';
 import { Prefs } from './Prefs';
@@ -42,6 +42,26 @@ interface PushAck {
   seq?: number;
 }
 
+interface SyncChangeOp {
+  seq: number;
+  kind: string;
+  target: string;
+  old_path?: string;
+  revision?: number;
+  hash?: string;
+  missing?: boolean;
+}
+
+interface SyncChangesPayload {
+  ops?: SyncChangeOp[];
+  resync?: boolean;
+}
+
+interface ChangeResult {
+  cursor: number;
+  changed: number;
+}
+
 /**
  * 成员同步（首版）：全量清单对账 + 页面/文件下行 + 页面/删除/改名上行。
  * 语义与 Android SyncEngine 对齐：Markdown 是事实源、base_revision 由本端记录、
@@ -51,6 +71,8 @@ export class SyncService {
   private static readonly local: LocalStore = LocalStore.instance;
   private static nodeIdCache: string = '';
   private static running: boolean = false;
+  private static lastAttemptAt: number = 0;
+  private static lastSuccessAt: number = 0;
 
   static async nodeId(): Promise<string> {
     if (SyncService.nodeIdCache !== '') return SyncService.nodeIdCache;
@@ -68,19 +90,31 @@ export class SyncService {
     AppStorage.setOrCreate('syncDetail', detail);
   }
 
-  static async syncNow(report?: ProgressReporter): Promise<void> {
+  static async syncNow(report?: ProgressReporter, auto: boolean = false): Promise<void> {
     const session = AppStorage.get<string>('authMode');
     if (session !== 'member') {
       SyncService.setState('idle', '只有绑定中枢成员后才需要同步');
       return;
     }
     if (SyncService.running) return;
+    // 回前台/启动的自动对账节流：30 秒内只跑一次，避免频繁切应用把网络和磁盘打满。
+    if (auto && Date.now() - SyncService.lastAttemptAt < 30000) return;
+    SyncService.lastAttemptAt = Date.now();
     SyncService.running = true;
     const hub = Session.instance.hub;
     try {
       SyncService.setState('syncing', '正在核对中枢目录…');
       if (report !== undefined) report('正在核对中枢目录…');
       await SyncService.pushOutbox(hub, report);
+      // 已有游标时先走增量：只拉上次之后的变化，不再每次重算全量快照。
+      const cursor = await Prefs.getNumber('syncCursor', 0);
+      if (cursor > 0) {
+        const incremental = await SyncService.pullChanges(hub, cursor, report);
+        if (incremental !== null) {
+          await SyncService.finish(incremental.cursor, '已增量对齐', incremental.changed);
+          return;
+        }
+      }
       const snapshotText = await hub.json(http.RequestMethod.GET, '/api/sync/snapshot');
       const snapshot = JSON.parse(snapshotText) as SyncSnapshot;
       const pendingTargets = new Set<string>();
@@ -97,12 +131,8 @@ export class SyncService {
           await SyncService.pullEntry(hub, entry, report);
         }
       }
-      await Prefs.put('syncCursor', snapshot.cursor);
-      await Prefs.put('syncLastAt', new Date().toISOString());
-      AppStorage.setOrCreate('syncCursor', snapshot.cursor);
-      AppStorage.setOrCreate('syncLastAt', new Date().toISOString());
-      AppStorage.setOrCreate('dataVersion', Date.now());
-      SyncService.setState('ok', '已对齐 ' + snapshot.entries.length.toString() + ' 项');
+      await SyncService.finish(snapshot.cursor,
+        '已对齐 ' + snapshot.entries.length.toString() + ' 项', snapshot.entries.length);
       if (report !== undefined) report('同步完成：' + snapshot.entries.length.toString() + ' 项');
     } catch (error) {
       const message = error instanceof Error ? error.message : '同步失败';
@@ -114,12 +144,142 @@ export class SyncService {
     }
   }
 
+  private static async finish(cursor: number, detail: string, changed: number): Promise<void> {
+    const now = new Date().toISOString();
+    await Prefs.put('syncCursor', cursor);
+    await Prefs.put('syncLastAt', now);
+    AppStorage.setOrCreate('syncCursor', cursor);
+    AppStorage.setOrCreate('syncLastAt', now);
+    if (changed > 0) AppStorage.setOrCreate('dataVersion', Date.now());
+    SyncService.lastSuccessAt = Date.now();
+    SyncService.setState('ok', changed > 0 ? detail : '已是最新');
+  }
+
+  /**
+   * 增量补拉：返回新游标与真正落盘的条数；中枢要求重新全量对账时返回 null。
+   * 只处理页面/文件/删除/改名，会话与看板仍走中枢窄代理。
+   */
+  private static async pullChanges(hub: HubClient, cursor: number,
+    report?: ProgressReporter): Promise<ChangeResult | null> {
+    let since = cursor;
+    let applied = 0;
+    let changed = 0;
+    for (let round = 0; round < 20; round++) {
+      const text = await hub.json(http.RequestMethod.GET,
+        '/api/sync/changes?since=' + since.toString() + '&limit=200&compact=1');
+      const payload = JSON.parse(text) as SyncChangesPayload;
+      if (payload.resync === true) return null;
+      const ops = payload.ops === undefined ? [] : payload.ops;
+      if (ops.length === 0) break;
+      // 同一路径在一批里只应用最后一条：积压时 AIWorks 系统页会占掉大半 op。
+      const latest = new Map<string, SyncChangeOp>();
+      const order: string[] = [];
+      for (const op of ops) {
+        const key = op.kind + '\u0000' + op.target;
+        if (!latest.has(key)) order.push(key);
+        latest.set(key, op);
+      }
+      for (const key of order) {
+        const op = latest.get(key);
+        if (op !== undefined && await SyncService.applyChange(hub, op)) changed += 1;
+      }
+      // 全部成功应用后才推进游标：中途抛错时保留旧游标，下一轮重试，不丢改动。
+      for (const op of ops) {
+        if (op.seq > since) since = op.seq;
+      }
+      applied += ops.length;
+      if (report !== undefined) report('已补齐 ' + applied.toString() + ' 项改动');
+      if (ops.length < 200) break;
+    }
+    return { cursor: since, changed: changed };
+  }
+
+  /** 应用一条增量 op；返回是否真的改了本地内容。网络错误向上抛，404 视为已删除。 */
+  private static async applyChange(hub: HubClient, op: SyncChangeOp): Promise<boolean> {
+    if (op.kind === 'delete') {
+      await SyncService.local.deleteSyncedPath(op.target);
+      return true;
+    }
+    if (op.kind === 'page') {
+      // missing = 中枢已改名/删除后留下的旧 op，再拉一次只会 404。
+      if (op.missing === true) return false;
+      const hash = op.hash === undefined ? '' : op.hash;
+      if (hash !== '' && SyncService.local.fileExists(op.target)) {
+        if (hash === await SyncService.localHash(op.target)) {
+          if (op.revision !== undefined) await SyncService.local.setPageRevision(op.target, op.revision);
+          return false;
+        }
+      }
+      try {
+        const text = await hub.json(http.RequestMethod.GET,
+          '/api/sync/page-content?path=' + encodeURIComponent(op.target));
+        const content = (JSON.parse(text) as PageContentPayload).content;
+        await SyncService.local.writeSyncedPage(op.target, content,
+          op.revision === undefined ? 0 : op.revision);
+        return true;
+      } catch (error) {
+        if (SyncService.isMissing(error)) return false;
+        throw new Error(error instanceof Error ? error.message : '页面拉取失败');
+      }
+    }
+    if (op.kind === 'file') {
+      const hash = op.hash === undefined ? '' : op.hash;
+      if (hash !== '' && SyncService.local.fileExists(op.target)) {
+        if (hash === await SyncService.localHash(op.target)) return false;
+      }
+      try {
+        const data = await hub.binary('/api/sync/file?path=' + encodeURIComponent(op.target));
+        await SyncService.local.writeFileBytes(op.target, data);
+        return true;
+      } catch (error) {
+        if (SyncService.isMissing(error)) return false;
+        throw new Error(error instanceof Error ? error.message : '文件拉取失败');
+      }
+    }
+    if (op.kind === 'move') {
+      let pulled = false;
+      try {
+        const text = await hub.json(http.RequestMethod.GET,
+          '/api/sync/page-content?path=' + encodeURIComponent(op.target));
+        const content = (JSON.parse(text) as PageContentPayload).content;
+        await SyncService.local.writeSyncedPage(op.target, content,
+          op.revision === undefined ? 0 : op.revision);
+        pulled = true;
+      } catch (error) {
+        // 新路径还拉不到（网络错误或旧 op）：保留旧路径，等全量对账收敛。
+        if (!SyncService.isMissing(error)) throw new Error(error instanceof Error ? error.message : '改名拉取失败');
+      }
+      if (pulled) {
+        const oldPath = op.old_path === undefined ? '' : op.old_path;
+        if (oldPath !== '' && oldPath !== op.target) {
+          await SyncService.local.deleteSyncedPath(oldPath);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static isMissing(error: Error): boolean {
+    if (!(error instanceof HubError)) return false;
+    return error.status === 404 || error.status === 410;
+  }
+
+  /** 本地文件 hash：优先用 scan_state 里按 mtime+size 缓存的 SHA-256。 */
+  private static async localHash(rel: string): Promise<string> {
+    const cached = await SyncService.local.hashCache(rel);
+    if (cached !== '') return cached;
+    const hash = await SyncService.hashBytes(SyncService.local.readFileBytes(rel));
+    await SyncService.local.putHashCache(rel, hash);
+    return hash;
+  }
+
   private static async pullEntry(hub: HubClient, entry: SyncSnapshotEntry,
     report?: ProgressReporter): Promise<void> {
     if (entry.kind === 'page') {
       let localHash = '';
       if (SyncService.local.fileExists(entry.path)) {
-        localHash = await SyncService.hashBytes(SyncService.local.readFileBytes(entry.path));
+        localHash = await SyncService.localHash(entry.path);
       }
       if (localHash === entry.hash) {
         const revision = await SyncService.local.pageRevision(entry.path);
@@ -136,11 +296,11 @@ export class SyncService {
     if (entry.kind === 'file') {
       let localHash = '';
       if (SyncService.local.fileExists(entry.path)) {
-        localHash = await SyncService.hashBytes(SyncService.local.readFileBytes(entry.path));
+        localHash = await SyncService.localHash(entry.path);
       }
       if (localHash === entry.hash) return;
       const data = await hub.binary('/api/sync/file?path=' + encodeURIComponent(entry.path));
-      SyncService.local.writeFileBytes(entry.path, data);
+      await SyncService.local.writeFileBytes(entry.path, data);
       if (report !== undefined) report('已拉取文件：' + entry.path);
     }
   }

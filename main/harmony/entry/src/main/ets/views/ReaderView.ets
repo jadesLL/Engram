@@ -3,8 +3,10 @@ import { AppButton, Chip, LoadingRow, UI } from '../components/Ui';
 import { MarkdownView } from '../components/MarkdownView';
 import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
+import { RelatedPageItem } from '../data/HubClient';
+import { Session } from '../data/Session';
 import { PageDetail } from '../data/Models';
-import { FS, S, T } from '../theme/Tokens';
+import { FS, R, S, T } from '../theme/Tokens';
 
 @Component
 export struct ReaderView {
@@ -13,6 +15,7 @@ export struct ReaderView {
   @State detail: PageDetail | null = null;
   @State loading: boolean = true;
   @State error: string = '';
+  @State related: RelatedPageItem[] = [];
 
   aboutToAppear(): void {
     void this.load();
@@ -23,6 +26,14 @@ export struct ReaderView {
     this.error = '';
     try {
       this.detail = await Repo.page(this.pageId);
+      if (!Session.instance.isLocal()) {
+        try {
+          const payload = await Repo.session.hub.related(this.pageId);
+          this.related = payload.neighbors === undefined ? [] : payload.neighbors;
+        } catch (e) {
+          this.related = [];
+        }
+      }
     } catch (e) {
       this.error = e instanceof Error ? e.message : '页面加载失败';
     } finally {
@@ -90,12 +101,72 @@ export struct ReaderView {
 
           MarkdownView({ content: this.detail.content })
 
+          if (this.related.length > 0) {
+            Column({ space: 8 }) {
+              Row({ space: 6 }) {
+                AppIcon({ name: 'graph', iconSize: 16, color: T.ink3(this.dark), weight: 1.7 })
+                Text('相关页面')
+                  .fontSize(FS.caption)
+                  .fontWeight(650)
+                  .fontColor(T.ink3(this.dark))
+                  .layoutWeight(1)
+                Text(this.related.length.toString())
+                  .fontSize(FS.caption)
+                  .fontColor(T.ink3(this.dark))
+              }
+              .width('100%')
+              ForEach(this.related, (item: RelatedPageItem) => {
+                Row({ space: 8 }) {
+                  AppIcon({
+                    name: item.type === 'entity' || item.type === 'person' || item.type === 'customer' ? 'user' : 'book',
+                    iconSize: 15,
+                    color: T.clay(this.dark),
+                    weight: 1.6
+                  })
+                  Column({ space: 2 }) {
+                    Text(item.title)
+                      .fontSize(FS.small)
+                      .fontWeight(550)
+                      .fontColor(T.ink(this.dark))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(item.path)
+                      .fontSize(10)
+                      .fontColor(T.ink3(this.dark))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                  Text((item.direction === 'in' ? '提及本页' : '本页提及') +
+                    (item.rel === undefined || item.rel === '' ? '' : ' · ' + item.rel))
+                    .fontSize(10)
+                    .fontColor(T.ink3(this.dark))
+                }
+                .width('100%')
+                .padding({ left: 8, right: 8, top: 7, bottom: 7 })
+                .borderRadius(R.control)
+                .onClick((): void => { Nav.openPage(item.id); })
+              }, (item: RelatedPageItem): string => item.id + ':' + item.direction)
+            }
+            .width('100%')
+            .padding(10)
+            .backgroundColor(T.track(this.dark))
+            .borderRadius(R.card)
+          }
+
           Row({ space: 8 }) {
             AppButton({
               label: '编辑正文',
               icon: 'edit',
               kind: 'primary',
               onTap: (): void => Nav.go('editor', this.pageId)
+            })
+            AppButton({
+              label: this.isArchived() ? '取消归档' : '归档',
+              icon: 'bookmark',
+              kind: 'secondary',
+              onTap: (): void => { void this.toggleArchive(); }
             })
             AppButton({
               label: '删除',
@@ -142,6 +213,21 @@ export struct ReaderView {
       Nav.back();
     } catch (e) {
       UI.toast(e instanceof Error ? e.message : '删除失败');
+    }
+  }
+
+  private isArchived(): boolean {
+    return this.detail !== null && this.detail.meta.path.startsWith('Wiki/归档/');
+  }
+
+  private async toggleArchive(): Promise<void> {
+    const archive = !this.isArchived();
+    try {
+      await Repo.archivePage(this.pageId, archive);
+      UI.toast(archive ? '已归档' : '已取消归档');
+      await this.load();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '归档失败');
     }
   }
 

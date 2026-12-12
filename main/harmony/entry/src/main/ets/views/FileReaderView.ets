@@ -1,3 +1,4 @@
+import { image } from '@kit.ImageKit';
 import { AppIcon } from '../components/AppIcon';
 import { LoadingRow } from '../components/Ui';
 import { MarkdownView } from '../components/MarkdownView';
@@ -14,9 +15,17 @@ export struct FileReaderView {
   @State loading: boolean = true;
   @State error: string = '';
   @State imageUri: string = '';
+  @State pixelMap: image.PixelMap | null = null;
 
   aboutToAppear(): void {
     void this.load();
+  }
+
+  aboutToDisappear(): void {
+    if (this.pixelMap !== null) {
+      this.pixelMap.release();
+      this.pixelMap = null;
+    }
   }
 
   async load(): Promise<void> {
@@ -24,8 +33,17 @@ export struct FileReaderView {
     this.error = '';
     try {
       this.preview = await Repo.filePreview(this.path);
-      if (this.preview.kind === 'image' && Session.instance.isLocal()) {
-        this.imageUri = Repo.localImageUri(this.path);
+      if (this.preview.kind === 'image') {
+        if (Session.instance.isLocal()) {
+          this.imageUri = Repo.localImageUri(this.path);
+        } else {
+          // 中枢图片要带登录态取原件，再交给 ImageKit 解码。
+          const data = await Repo.session.hub.binary(
+            '/api/files/raw?path=' + encodeURIComponent(this.path));
+          const source = image.createImageSource(data);
+          this.pixelMap = await source.createPixelMap();
+          source.release();
+        }
       }
     } catch (e) {
       this.error = e instanceof Error ? e.message : '文件加载失败';
@@ -78,8 +96,15 @@ export struct FileReaderView {
                 .objectFit(ImageFit.Contain)
                 .borderRadius(10)
                 .backgroundColor(T.track(this.dark))
+            } else if (this.pixelMap !== null) {
+              Image(this.pixelMap)
+                .width('100%')
+                .constraintSize({ maxHeight: 460 })
+                .objectFit(ImageFit.Contain)
+                .borderRadius(10)
+                .backgroundColor(T.track(this.dark))
             } else {
-              this.placeholder('图片预览', '中枢模式的图片预览需要带登录态取图，当前先在中枢或桌面版查看。')
+              this.placeholder('图片预览', '正在从中枢读取图片…')
             }
           } else if (this.preview.kind === 'pdf' || this.preview.kind === 'office') {
             this.placeholder('文档预览', 'PDF / Office 预览依赖中枢的提取与转换能力，鸿蒙端后续接入。')

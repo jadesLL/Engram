@@ -45,7 +45,6 @@ const MODE_OPTIONS: SegmentOption[] = [
 export struct HomeView {
   @Prop @Watch('onRefreshKey') refreshKey: string = '';
   @StorageProp('dark') dark: boolean = false;
-  @StorageProp('syncState') @Watch('onSyncState') syncState: string = 'idle';
   @StorageProp('dataVersion') @Watch('onDataVersion') dataVersion: number = 0;
   @StorageProp('statPages') statPages: number = 0;
   @StorageProp('statFiles') statFiles: number = 0;
@@ -79,10 +78,6 @@ export struct HomeView {
     void this.load();
   }
 
-  onSyncState(): void {
-    void this.load();
-  }
-
   onDataVersion(): void {
     void this.load();
   }
@@ -103,13 +98,14 @@ export struct HomeView {
         if (Date.parse(page.updated_at) >= weekAgo) weekly += 1;
       }
       this.weekly = weekly;
-      if (Session.instance.isHub() || Session.instance.isMember()) {
-        await this.loadAgentMeta();
-      }
     } catch (e) {
       this.error = e instanceof Error ? e.message : '加载失败';
     } finally {
+      // 本机数据先出；会话/模型元数据走网络，放到首屏之后再补，别让离线时卡住首页。
       this.loading = false;
+    }
+    if (Session.instance.isHub() || Session.instance.isMember()) {
+      void this.loadAgentMeta();
     }
   }
 

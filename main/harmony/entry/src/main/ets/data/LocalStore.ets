@@ -14,6 +14,17 @@ interface ParsedFrontmatter {
   body: string;
 }
 
+interface ScanStamp {
+  mtime: number;
+  size: number;
+}
+
+interface WalkEntry {
+  rel: string;
+  mtime: number;
+  size: number;
+}
+
 const RAW_ROOT: string = '原始资料';
 const DEFAULT_RAW_DIR: string = '原始资料/文档';
 const PAGE_DIRS: string[] = ['Wiki', 'Wiki/概念', 'Wiki/实体', 'Wiki/查询', 'Wiki/归档', 'Wiki/关系'];
@@ -50,8 +61,22 @@ export class LocalStore {
     };
     this.store = await relationalStore.getRdbStore(context, config);
     await this.createSchema();
-    await this.scanAll();
+    // 扫描不再阻塞启动：已有索引直接进应用，后台增量补齐；首次启动由调用方先扫一次。
     this.ready = true;
+  }
+
+  /** 库里是否已有可用索引；首次启动为空，需要先扫完再进应用，避免白屏空目录。 */
+  async hasIndexedContent(): Promise<boolean> {
+    const rs = await this.requireStore().querySql('SELECT COUNT(*) FROM pages WHERE deleted=0');
+    let count = 0;
+    if (rs.goToFirstRow()) count = rs.getLong(0);
+    rs.close();
+    if (count > 0) return true;
+    const fileRs = await this.requireStore().querySql('SELECT COUNT(*) FROM files WHERE deleted=0');
+    let files = 0;
+    if (fileRs.goToFirstRow()) files = fileRs.getLong(0);
+    fileRs.close();
+    return files > 0;
   }
 
   isReady(): boolean {
@@ -238,7 +263,9 @@ export class LocalStore {
     } finally {
       fs.closeSync(file);
     }
-    await this.scanAll();
+    const stat = fs.statSync(target);
+    await this.indexFile(rel, '');
+    await this.saveScanStamp({ rel: rel, mtime: stat.mtime, size: stat.size });
     return rel;
   }
 
@@ -303,12 +330,15 @@ export class LocalStore {
     fields.set('摘要', '');
     this.atomicWrite(this.brain + '/' + rel, this.renderMarkdown(fields, ''));
     await this.indexPage(rel, id, clean, type, '[]', '', '', nowText, nowText, 0, 0);
+    const createdStat = fs.statSync(this.brain + '/' + rel);
+    await this.saveScanStamp({ rel: rel, mtime: createdStat.mtime, size: createdStat.size });
     const detail = await this.pageByPath(rel);
     if (detail !== null) return detail.meta;
     throw new Error('创建页面失败');
   }
 
-  async savePage(id: string, title: string, content: string): Promise<PageMeta> {
+  async savePage(id: string, title: string, content: string, tags: string[] | null = null,
+    type: string = '', baseContent: string = ''): Promise<PageMeta> {
     const detail = await this.pageById(id);
     if (detail === null) throw new Error('页面不存在');
     const rel = detail.meta.path;
@@ -316,32 +346,65 @@ export class LocalStore {
     const parsed = this.parseMarkdown(raw);
     const fields = parsed.fields;
     const oldTitle = detail.meta.title;
+    const nextType = type.trim() === '' ? detail.meta.type : type;
+    const nextTags = tags === null ? detail.meta.tags : tags;
+    const oldDir = rel.includes('/') ? rel.substring(0, rel.lastIndexOf('/')) : 'Wiki';
+    const dir = nextType !== detail.meta.type ? this.typeDirectory(nextType) : oldDir;
     let newTitle = title.trim() === '' ? oldTitle : title.trim();
     let newPath = rel;
-    if (newTitle !== oldTitle) {
-      const dir = rel.includes('/') ? rel.substring(0, rel.lastIndexOf('/')) : 'Wiki';
+    if (newTitle !== oldTitle || dir !== oldDir) {
       newTitle = this.uniqueTitle(dir, this.sanitizeName(newTitle), rel);
       newPath = dir + '/' + newTitle + '.md';
-      fields.set('标题', newTitle);
-      this.removeFile(this.brain + '/' + rel);
     }
+    fields.set('标题', newTitle);
+    fields.set('类型', nextType);
+    fields.set('标签', JSON.stringify(nextTags));
     fields.set('更新日期', new Date().toISOString());
     if (!fields.has('id')) fields.set('id', id);
     const body = content.trim();
     this.atomicWrite(this.brain + '/' + newPath, this.renderMarkdown(fields, body));
+    if (newPath !== rel) this.removeFile(this.brain + '/' + rel);
     const wordCount = this.countWords(body);
     const rev = detail.meta.sync_revision === undefined ? 0 : detail.meta.sync_revision;
     await this.requireStore().executeSql('DELETE FROM pages WHERE path=?', [rel]);
-    await this.indexPage(newPath, id, newTitle, detail.meta.type,
-      detail.meta.tags.join(','), detail.meta.summary, '', detail.meta.created_at,
+    await this.indexPage(newPath, id, newTitle, nextType, JSON.stringify(nextTags),
+      detail.meta.summary, '', detail.meta.created_at,
       new Date().toISOString(), wordCount, rev);
+    if (newPath !== rel) {
+      await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
+    }
+    const savedStat = fs.statSync(this.brain + '/' + newPath);
+    await this.saveScanStamp({ rel: newPath, mtime: savedStat.mtime, size: savedStat.size });
     const saved = await this.pageByPath(newPath);
     if (saved !== null) return saved.meta;
     throw new Error('保存页面失败');
   }
 
-  async deletePage(id: string): Promise<void> {
+  /** 归档/取消归档：只改目录，正文与 frontmatter 原样保留。 */
+  async archivePage(id: string, archive: boolean): Promise<PageMeta> {
     const detail = await this.pageById(id);
+    if (detail === null) throw new Error('页面不存在');
+    const rel = detail.meta.path;
+    const inArchive = rel.startsWith('Wiki/归档/');
+    if (archive === inArchive) return detail.meta;
+    const targetDir = archive ? 'Wiki/归档' : this.typeDirectory(detail.meta.type);
+    const title = this.uniqueTitle(targetDir, this.sanitizeName(detail.meta.title), rel);
+    const newPath = targetDir + '/' + title + '.md';
+    this.moveFile(this.brain + '/' + rel, this.brain + '/' + newPath);
+    await this.requireStore().executeSql('DELETE FROM pages WHERE path=?', [rel]);
+    await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
+    await this.indexPage(newPath, id, detail.meta.title, detail.meta.type,
+      JSON.stringify(detail.meta.tags), detail.meta.summary, detail.content,
+      detail.meta.created_at, new Date().toISOString(), detail.meta.word_count,
+      detail.meta.sync_revision === undefined ? 0 : detail.meta.sync_revision);
+    const stat = fs.statSync(this.brain + '/' + newPath);
+    await this.saveScanStamp({ rel: newPath, mtime: stat.mtime, size: stat.size });
+    const saved = await this.pageByPath(newPath);
+    if (saved !== null) return saved.meta;
+    throw new Error('归档失败');
+  }
+
+  async deletePage(id: string): Promise<void> {    const detail = await this.pageById(id);
     if (detail === null) return;
     const rel = detail.meta.path;
     const src = this.brain + '/' + rel;
@@ -350,6 +413,7 @@ export class LocalStore {
     this.moveFile(src, this.brain + '/' + stored);
     await this.requireStore().executeSql('DELETE FROM pages WHERE id=?', [id]);
     await this.requireStore().executeSql('DELETE FROM search_tokens WHERE ref_type=? AND ref_id=?', ['page', id]);
+    await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
   }
 
   async rawPage(path: string): Promise<string> {
@@ -401,10 +465,39 @@ export class LocalStore {
     if (fs.accessSync(file)) fs.unlinkSync(file);
     await this.requireStore().executeSql('DELETE FROM pages WHERE path=?', [path]);
     await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [path]);
+    await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [path]);
   }
 
   fileExists(rel: string): boolean {
     return fs.accessSync(this.brain + '/' + rel);
+  }
+
+  /** 读 scan_state 里按 mtime+size 缓存的 SHA-256；文件变了就返回空串。 */
+  async hashCache(rel: string): Promise<string> {
+    const abs = this.brain + '/' + rel;
+    if (!fs.accessSync(abs)) return '';
+    const stat = fs.statSync(abs);
+    const rs = await this.requireStore().querySql(
+      'SELECT mtime,size,sha256 FROM scan_state WHERE path=?', [rel]);
+    let hash = '';
+    if (rs.goToFirstRow()) {
+      const mtime = rs.getLong(0);
+      const size = rs.getLong(1);
+      const sha = rs.getString(2);
+      if (mtime === stat.mtime && size === stat.size) hash = sha;
+    }
+    rs.close();
+    return hash;
+  }
+
+  async putHashCache(rel: string, hash: string): Promise<void> {
+    const abs = this.brain + '/' + rel;
+    if (!fs.accessSync(abs)) return;
+    const stat = fs.statSync(abs);
+    const values: relationalStore.ValuesBucket = {
+      'path': rel, 'mtime': stat.mtime, 'size': stat.size, 'sha256': hash
+    };
+    await this.requireStore().insert('scan_state', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
   }
 
   fileMtime(rel: string): number {
@@ -424,14 +517,16 @@ export class LocalStore {
     return buffer;
   }
 
-  writeFileBytes(rel: string, data: ArrayBuffer): void {
+  async writeFileBytes(rel: string, data: ArrayBuffer): Promise<void> {
     const path = this.brain + '/' + rel;
     const dir = this.dirName(path);
     if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
     const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
     fs.writeSync(file.fd, data);
     fs.closeSync(file);
-    void this.indexFile(rel, '');
+    await this.indexFile(rel, '');
+    const stat = fs.statSync(path);
+    await this.saveScanStamp({ rel: rel, mtime: stat.mtime, size: stat.size });
   }
 
   async writeSyncedPage(path: string, content: string, revision: number): Promise<void> {
@@ -447,6 +542,8 @@ export class LocalStore {
     await this.indexPage(path, id === undefined || id === '' ? util.generateRandomUUID(true) : id,
       title, type, parsed.fields.get('标签') ?? '[]', parsed.fields.get('摘要') ?? '',
       parsed.body, created, updated, this.countWords(parsed.body), revision);
+    const stat = fs.statSync(file);
+    await this.saveScanStamp({ rel: path, mtime: stat.mtime, size: stat.size });
   }
 
   // ------------------------------------------------------------------
@@ -526,16 +623,32 @@ export class LocalStore {
     }
     this.atomicWrite(this.brain + '/' + rel, content);
     await this.indexFile(rel, '');
+    const stat = fs.statSync(this.brain + '/' + rel);
+    await this.saveScanStamp({ rel: rel, mtime: stat.mtime, size: stat.size });
     return rel;
   }
 
   async stats(): Promise<LocalStats> {
-    const pages = await this.allPages();
-    const files = await this.allFiles();
-    const inbox = await this.inboxItems();
+    // 首页每次加载都会要统计；用聚合查询，避免把整库页面/文件行读出来。
+    const pageRs = await this.requireStore().querySql(
+      'SELECT COUNT(*),COALESCE(SUM(word_count),0) FROM pages WHERE deleted=0');
+    let pages = 0;
     let words = 0;
-    for (const p of pages) words += p.word_count;
-    return { pages: pages.length, files: files.length, inbox: inbox.length, words: words };
+    if (pageRs.goToFirstRow()) {
+      pages = pageRs.getLong(0);
+      words = pageRs.getLong(1);
+    }
+    pageRs.close();
+    const fileRs = await this.requireStore().querySql('SELECT COUNT(*) FROM files WHERE deleted=0');
+    let files = 0;
+    if (fileRs.goToFirstRow()) files = fileRs.getLong(0);
+    fileRs.close();
+    const inboxRs = await this.requireStore().querySql(
+      "SELECT COUNT(*) FROM files WHERE deleted=0 AND path LIKE '收集箱/%'");
+    let inbox = 0;
+    if (inboxRs.goToFirstRow()) inbox = inboxRs.getLong(0);
+    inboxRs.close();
+    return { pages: pages, files: files, inbox: inbox, words: words };
   }
 
   // ------------------------------------------------------------------
@@ -592,7 +705,8 @@ export class LocalStore {
       'word_count': words, 'sync_revision': revision
     };
     await this.requireStore().insert('pages', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
-    await this.reindex('page', id, title + ' ' + tags + ' ' + body);
+    // 搜索走 pages.content / files.text 的 LIKE 查询，search_tokens 目前不参与检索；
+    // 启动扫描时不再逐 token 建索引，避免大库把冷启动拖成分钟级。
   }
 
   private async indexFile(rel: string, text: string): Promise<void> {
@@ -606,46 +720,17 @@ export class LocalStore {
     if (id === '') id = util.generateRandomUUID(true);
     const name = this.baseName(rel);
     const ext = this.extName(name);
-    const preview = text !== '' ? text : (['txt', 'csv', 'json', 'html', 'xml', 'log', 'md'].includes(ext.toLowerCase())
+    const inbox = rel.startsWith('收集箱/');
+    // 收集箱正文刻意不落库，扫描时也不再读一遍文件。
+    const preview = text !== '' ? text : (!inbox &&
+      ['txt', 'csv', 'json', 'html', 'xml', 'log', 'md'].includes(ext.toLowerCase())
       ? this.readTextPreview(abs, 200000) : '');
     const values: relationalStore.ValuesBucket = {
       'id': id, 'path': rel, 'name': name, 'ext': ext, 'size': stat.size,
-      'text': rel.startsWith('收集箱/') ? '' : preview,
+      'text': inbox ? '' : preview,
       'updated_at': new Date(stat.mtime * 1000).toISOString(), 'deleted': 0
     };
     await this.requireStore().insert('files', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
-    await this.reindex('file', id, name + ' ' + (rel.startsWith('收集箱/') ? '' : preview));
-  }
-
-  private async reindex(type: string, id: string, text: string): Promise<void> {
-    await this.requireStore().executeSql('DELETE FROM search_tokens WHERE ref_type=? AND ref_id=?', [type, id]);
-    const tokens = this.tokens(text);
-    for (const term of tokens) {
-      await this.requireStore().executeSql(
-        'INSERT OR IGNORE INTO search_tokens(term,ref_type,ref_id) VALUES(?,?,?)', [term, type, id]);
-    }
-  }
-
-  private tokens(text: string): string[] {
-    const out = new Set<string>();
-    const cjk = text.match(/[\u3400-\u9fff]+/g);
-    if (cjk !== null) {
-      for (const run of cjk) {
-        for (let i = 0; i < run.length; i++) {
-          out.add(run.substring(i, i + 1));
-          if (i + 1 < run.length) out.add(run.substring(i, i + 2));
-        }
-      }
-    }
-    const latin = text.toLowerCase().match(/[a-z0-9_]{2,}/g);
-    if (latin !== null) {
-      for (const word of latin) out.add(word);
-    }
-    const arr: string[] = [];
-    out.forEach((v: string): void => {
-      arr.push(v);
-    });
-    return arr;
   }
 
   // ------------------------------------------------------------------
@@ -653,35 +738,56 @@ export class LocalStore {
   // ------------------------------------------------------------------
 
   async scanAll(): Promise<void> {
-    const pages: string[] = [];
-    const files: string[] = [];
+    const startedAt = Date.now();
+    const pages: WalkEntry[] = [];
+    const files: WalkEntry[] = [];
     this.walk(this.brain, '', pages, files);
-    for (const rel of pages) {
+    const stamps = await this.loadScanStamps();
+    let changed = 0;
+    for (const entry of pages) {
+      const rel = entry.rel;
+      const stamp = stamps.get(rel);
+      if (stamp !== undefined && stamp.mtime === entry.mtime && stamp.size === entry.size) continue;
       if (rel.startsWith('收集箱/')) {
         await this.indexFile(rel, '');
-        continue;
+      } else {
+        await this.indexPageFile(rel);
       }
-      const abs = this.brain + '/' + rel;
-      if (!fs.accessSync(abs)) continue;
-      const stat = fs.statSync(abs);
-      const scan = await this.requireStore().querySql('SELECT mtime FROM scan_state WHERE path=?', [rel]);
-      let lastMtime = -1;
-      if (scan.goToFirstRow()) lastMtime = scan.getLong(0);
-      scan.close();
-      if (lastMtime === stat.mtime) continue;
-      await this.indexPageFile(rel);
-      const values: relationalStore.ValuesBucket = {
-        'path': rel, 'mtime': stat.mtime, 'size': stat.size, 'sha256': ''
-      };
-      await this.requireStore().insert('scan_state', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+      await this.saveScanStamp(entry);
+      changed += 1;
     }
-    for (const rel of files) {
+    for (const entry of files) {
+      const rel = entry.rel;
       if (rel.startsWith('assets/') || rel.startsWith('.trash/')) continue;
+      const stamp = stamps.get(rel);
+      if (stamp !== undefined && stamp.mtime === entry.mtime && stamp.size === entry.size) continue;
       await this.indexFile(rel, '');
+      await this.saveScanStamp(entry);
+      changed += 1;
     }
+    console.info('[engram] scanAll done: ' + pages.length.toString() + ' pages / '
+      + files.length.toString() + ' files, changed ' + changed.toString()
+      + ' in ' + (Date.now() - startedAt).toString() + 'ms');
   }
 
-  private walk(absDir: string, relDir: string, pages: string[], files: string[]): void {
+  private async loadScanStamps(): Promise<Map<string, ScanStamp>> {
+    const out = new Map<string, ScanStamp>();
+    const rs = await this.requireStore().querySql('SELECT path,mtime,size FROM scan_state');
+    while (rs.goToNextRow()) {
+      out.set(rs.getString(0), { mtime: rs.getLong(1), size: rs.getLong(2) });
+    }
+    rs.close();
+    return out;
+  }
+
+  private async saveScanStamp(entry: WalkEntry): Promise<void> {
+    const values: relationalStore.ValuesBucket = {
+      'path': entry.rel, 'mtime': entry.mtime, 'size': entry.size, 'sha256': ''
+    };
+    await this.requireStore().insert('scan_state', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+  }
+
+  private walk(absDir: string, relDir: string, pages: WalkEntry[], files: WalkEntry[]): void {
     let names: string[] = [];
     try {
       names = fs.listFileSync(absDir);
@@ -692,14 +798,25 @@ export class LocalStore {
       if (name.startsWith('.')) continue;
       const abs = absDir + '/' + name;
       const rel = relDir === '' ? name : relDir + '/' + name;
-      const stat = fs.statSync(abs);
-      if (stat.isDirectory()) {
+      let isDir = false;
+      let mtime = 0;
+      let size = 0;
+      try {
+        const stat = fs.statSync(abs);
+        isDir = stat.isDirectory();
+        mtime = stat.mtime;
+        size = stat.size;
+      } catch (e) {
+        continue;
+      }
+      if (isDir) {
         if (name === 'assets') continue;
         this.walk(abs, rel, pages, files);
       } else {
+        const entry: WalkEntry = { rel: rel, mtime: mtime, size: size };
         const ext = this.extName(name).toLowerCase();
-        if (ext === 'md' || ext === 'markdown') pages.push(rel);
-        else files.push(rel);
+        if (ext === 'md' || ext === 'markdown') pages.push(entry);
+        else files.push(entry);
       }
     }
   }
@@ -892,9 +1009,26 @@ export class LocalStore {
     }
   }
 
-  private readTextPreview(path: string, maxBytes: number): string {
-    const text = this.readText(path);
-    return text.length > maxBytes ? text.substring(0, maxBytes) : text;
+  private readTextPreview(path: string, maxChars: number): string {
+    try {
+      if (!fs.accessSync(path)) return '';
+      const stat = fs.statSync(path);
+      // 只读前缀：大文件不再整体读进内存再截断（UTF-8 单字符最多 4 字节）。
+      const size = Math.min(stat.size, maxChars * 4);
+      if (size <= 0) return '';
+      const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      const buffer = new ArrayBuffer(size);
+      try {
+        fs.readSync(file.fd, buffer);
+      } finally {
+        fs.closeSync(file);
+      }
+      const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
+      const text = decoder.decodeToString(new Uint8Array(buffer));
+      return text.length > maxChars ? text.substring(0, maxChars) : text;
+    } catch (e) {
+      return '';
+    }
   }
 
   private atomicWrite(path: string, content: string): void {

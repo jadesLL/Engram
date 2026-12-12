@@ -140,10 +140,11 @@ export class Repo {
     return meta;
   }
 
-  static async savePage(id: string, title: string, content: string): Promise<PageMeta> {
-    if (Repo.isHub()) return await Repo.hub().savePage(id, title, content);
+  static async savePage(id: string, title: string, content: string, tags: string[] | null = null,
+    type: string = '', baseContent: string = ''): Promise<PageMeta> {
+    if (Repo.isHub()) return await Repo.hub().savePage(id, title, content, tags, type, baseContent);
     const before = await Repo.local.pageById(id);
-    const meta = await Repo.local.savePage(id, title, content);
+    const meta = await Repo.local.savePage(id, title, content, tags, type, baseContent);
     if (Repo.session.isMember()) {
       if (before !== null && before.meta.path !== meta.path) {
         await Repo.local.enqueue('move', meta.path, before.meta.path);
@@ -162,6 +163,18 @@ export class Repo {
     await Repo.local.deletePage(id);
     if (Repo.session.isMember() && before !== null) {
       await Repo.local.enqueue('delete', before.meta.path);
+    }
+  }
+
+  static async archivePage(id: string, archive: boolean): Promise<void> {
+    if (Repo.isHub()) {
+      await Repo.hub().archivePage(id, archive);
+      return;
+    }
+    const before = await Repo.local.pageById(id);
+    const meta = await Repo.local.archivePage(id, archive);
+    if (Repo.session.isMember() && before !== null) {
+      await Repo.local.enqueue('move', meta.path, before.meta.path);
     }
   }
 

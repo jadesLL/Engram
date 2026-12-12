@@ -63,14 +63,14 @@ export class HubClient {
   }
 
   async raw(method: http.RequestMethod, path: string, body: string = '',
-    extra: Record<string, string> = {}): Promise<HttpResult> {
+    extra: Record<string, string> = {}, readTimeout: number = 60000): Promise<HttpResult> {
     if (this.baseUrl === '') throw new HubError(0, '未填写中枢地址');
     const request = http.createHttp();
     const options: http.HttpRequestOptions = {
       method: method,
       header: this.headers(extra),
       connectTimeout: 15000,
-      readTimeout: 60000,
+      readTimeout: readTimeout,
       expectDataType: http.HttpDataType.STRING,
       usingCache: false
     };
@@ -172,8 +172,14 @@ export class HubClient {
   }
 
   async json(method: http.RequestMethod, path: string, body: Object | null = null): Promise<string> {
+    return await this.jsonWithTimeout(method, path, body, 60000);
+  }
+
+  /** 长耗时请求（如全文美化）：readTimeout 放宽到调用方指定值。 */
+  async jsonWithTimeout(method: http.RequestMethod, path: string, body: Object | null,
+    readTimeout: number): Promise<string> {
     const text = body === null ? '' : JSON.stringify(body);
-    const result = await this.raw(method, path, text);
+    const result = await this.raw(method, path, text, {}, readTimeout);
     if (result.status < 200 || result.status >= 300) {
       throw new HubError(result.status, this.errorText(result.body, result.status));
     }
@@ -295,6 +301,12 @@ export class HubClient {
     return JSON.parse(text) as PageDetail;
   }
 
+  async related(id: string): Promise<RelatedPayload> {
+    const text = await this.json(http.RequestMethod.GET,
+      '/api/pages/' + encodeURIComponent(id) + '/related');
+    return JSON.parse(text) as RelatedPayload;
+  }
+
   async createPage(dir: string, title: string, type: string): Promise<PageMeta> {
     const body: PageCreateBody = { dir: dir, title: title, type: type };
     const text = await this.json(http.RequestMethod.POST, '/api/pages', body);
@@ -302,8 +314,12 @@ export class HubClient {
     return parsed.meta;
   }
 
-  async savePage(id: string, title: string, content: string): Promise<PageMeta> {
+  async savePage(id: string, title: string, content: string, tags: string[] | null = null,
+    type: string = '', baseContent: string = ''): Promise<PageMeta> {
     const body: PageSaveBody = { title: title, content: content };
+    if (tags !== null) body.tags = tags;
+    if (type !== '') body.type = type;
+    if (baseContent !== '') body.baseContent = baseContent;
     const text = await this.json(http.RequestMethod.PUT, '/api/pages/' + encodeURIComponent(id), body);
     const parsed = JSON.parse(text) as MetaPayload;
     return parsed.meta;
@@ -311,6 +327,12 @@ export class HubClient {
 
   async deletePage(id: string): Promise<void> {
     await this.json(http.RequestMethod.DELETE, '/api/pages/' + encodeURIComponent(id));
+  }
+
+  async archivePage(id: string, archive: boolean): Promise<void> {
+    const action = archive ? 'archive' : 'unarchive';
+    await this.json(http.RequestMethod.POST,
+      '/api/pages/' + encodeURIComponent(id) + '/' + action, null);
   }
 
   async search(query: string): Promise<SearchHit[]> {
@@ -352,6 +374,13 @@ export class HubClient {
   async inboxItems(): Promise<InboxListPayload> {
     const text = await this.json(http.RequestMethod.GET, '/api/inbox/items');
     return JSON.parse(text) as InboxListPayload;
+  }
+
+  /** 抓取网页/视频链接进收集箱；JS 网页由服务端返回需要浏览器渲染的错误。 */
+  async fetchInboxUrl(url: string): Promise<InboxUrlPayload> {
+    const body: InboxUrlBody = { url: url };
+    const text = await this.json(http.RequestMethod.POST, '/api/inbox/fetch-url', body);
+    return JSON.parse(text) as InboxUrlPayload;
   }
 
   async inboxConvert(paths: string[], all: boolean): Promise<InboxConvertResult> {
@@ -404,6 +433,25 @@ export class HubClient {
     return (JSON.parse(text) as ActiveRunsPayload).runs;
   }
 
+  async cancelRun(runId: string): Promise<void> {
+    await this.json(http.RequestMethod.POST,
+      '/api/assistant/runs/' + encodeURIComponent(runId) + '/cancel', null);
+  }
+
+  async retryRun(runId: string): Promise<RunStartPayload> {
+    const text = await this.json(http.RequestMethod.POST,
+      '/api/assistant/runs/' + encodeURIComponent(runId) + '/retry', null);
+    return JSON.parse(text) as RunStartPayload;
+  }
+
+  /** 把一轮对话沉淀进 原始资料/对话/，返回产物路径。 */
+  async ingestRun(runId: string): Promise<string> {
+    const text = await this.json(http.RequestMethod.POST,
+      '/api/assistant/runs/' + encodeURIComponent(runId) + '/ingest', null);
+    const payload = JSON.parse(text) as RunIngestPayload;
+    return payload.meta === undefined || payload.meta.path === undefined ? '' : payload.meta.path;
+  }
+
   async deleteSession(id: string): Promise<void> {
     await this.json(http.RequestMethod.DELETE, '/api/assistant/sessions/' + encodeURIComponent(id));
   }
@@ -447,6 +495,31 @@ export class HubClient {
   async tasksBoard(): Promise<TaskBoardState> {
     const text = await this.json(http.RequestMethod.GET, '/api/tasks/board');
     return JSON.parse(text) as TaskBoardState;
+  }
+
+  async boardConfig(): Promise<BoardConfigPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/tasks/board/config');
+    return JSON.parse(text) as BoardConfigPayload;
+  }
+
+  async saveBoardConfig(days: number): Promise<BoardConfigPayload> {
+    const body: BoardConfigBody = { autoDays: days };
+    const text = await this.json(http.RequestMethod.PUT, '/api/tasks/board/config', body);
+    return JSON.parse(text) as BoardConfigPayload;
+  }
+
+  async settings(): Promise<SettingsPayload> {
+    const text = await this.json(http.RequestMethod.GET, '/api/settings');
+    return JSON.parse(text) as SettingsPayload;
+  }
+
+  async saveSettings(body: SettingsSaveBody): Promise<void> {
+    await this.json(http.RequestMethod.PUT, '/api/settings', body);
+  }
+
+  async changePassword(oldPassword: string, newPassword: string): Promise<void> {
+    const body: PasswordBody = { oldPassword: oldPassword, newPassword: newPassword };
+    await this.json(http.RequestMethod.POST, '/api/auth/password', body);
   }
 
   async tasksRefresh(): Promise<string> {
@@ -608,6 +681,95 @@ interface PageCreateBody {
 interface PageSaveBody {
   title: string;
   content: string;
+  tags?: string[];
+  type?: string;
+  baseContent?: string;
+}
+
+interface InboxUrlBody {
+  url: string;
+}
+
+export interface BoardConfigPayload {
+  autoDays?: number;
+  options?: number[];
+  generatedAt?: string;
+  dueAt?: string;
+  stale?: boolean;
+  running?: boolean;
+}
+
+interface BoardConfigBody {
+  autoDays: number;
+}
+
+export interface SettingsValues {
+  search_synonyms?: string;
+}
+
+export interface SettingsPayload {
+  settings?: SettingsValues;
+}
+
+export interface SettingsSaveBody {
+  search_synonyms?: string;
+}
+
+interface PasswordBody {
+  oldPassword: string;
+  newPassword: string;
+}
+
+export interface RelatedPageItem {
+  id: string;
+  title: string;
+  path: string;
+  type: string;
+  direction?: string;
+  rel?: string;
+}
+
+export interface RelatedEntityItem {
+  name: string;
+  type: string;
+  rel: string;
+}
+
+export interface RelatedPayload {
+  neighbors?: RelatedPageItem[];
+  similar?: RelatedPageItem[];
+  entities?: RelatedEntityItem[];
+}
+
+export interface InboxUrlSaved {
+  path: string;
+  name: string;
+}
+
+export interface InboxVideoLink {
+  platform: string;
+  title: string;
+  link: string;
+}
+
+export interface InboxUrlPayload {
+  saved?: InboxUrlSaved;
+  sourceUrl?: string;
+  videoLink?: InboxVideoLink;
+}
+
+export interface RunStartPayload {
+  run: AgentRunInfo;
+  queued?: boolean;
+}
+
+interface RunIngestMeta {
+  path?: string;
+}
+
+interface RunIngestPayload {
+  ok?: boolean;
+  meta?: RunIngestMeta;
 }
 
 interface SessionCreateBody {

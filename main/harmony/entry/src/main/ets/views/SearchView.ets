@@ -13,6 +13,7 @@ export struct SearchView {
   @State loading: boolean = false;
   @State searched: boolean = false;
   @State error: string = '';
+  @State scope: string = 'all';
 
   aboutToAppear(): void {
     const initial = AppStorage.get<string>('searchQuery');
@@ -60,6 +61,14 @@ export struct SearchView {
       .margin({ left: S.lg, right: S.lg, top: S.lg })
       .alignSelf(ItemAlign.Start)
 
+      Row({ space: 6 }) {
+        this.scopeChip('all', '全部')
+        this.scopeChip('page', '页面')
+        this.scopeChip('file', '原始资料')
+      }
+      .padding({ left: S.lg, right: S.lg, top: 10 })
+      .width('100%')
+
       if (this.loading) {
         LoadingRow({ text: '正在检索…' })
       } else if (this.error !== '') {
@@ -70,17 +79,17 @@ export struct SearchView {
           title: '全库检索',
           detail: '页面正文、原始资料与文件名都会参与匹配。'
         })
-      } else if (this.hits.length === 0) {
-        EmptyState({ icon: 'search', title: '没有匹配结果', detail: '换个关键词试试。' })
+      } else if (this.filteredHits().length === 0) {
+        EmptyState({ icon: 'search', title: '没有匹配结果', detail: '换个关键词或切换范围试试。' })
       } else {
-        Text(this.hits.length.toString() + ' 条结果')
+        Text(this.filteredHits().length.toString() + ' 条结果')
           .fontSize(FS.caption)
           .fontColor(T.ink3(this.dark))
           .width('100%')
           .padding({ left: S.lg + 4, top: S.md, bottom: 6 })
         Scroll() {
           Column() {
-            ForEach(this.hits, (hit: SearchHit, index: number) => {
+            ForEach(this.filteredHits(), (hit: SearchHit, index: number) => {
               Column() {
                 Row({ space: 10 }) {
                   AppIcon({
@@ -122,7 +131,7 @@ export struct SearchView {
                   if (hit.type === 'page') Nav.openPage(hit.id);
                   else Nav.go('reader-file', hit.path);
                 })
-                if (index < this.hits.length - 1) {
+                if (index < this.filteredHits().length - 1) {
                   Divider().color(T.rule(this.dark)).strokeWidth(1).margin({ left: 38 })
                 }
               }
@@ -141,6 +150,23 @@ export struct SearchView {
     .width('100%')
     .height('100%')
     .alignItems(HorizontalAlign.Start)
+  }
+
+  private filteredHits(): SearchHit[] {
+    if (this.scope === 'all') return this.hits;
+    return this.hits.filter((hit: SearchHit): boolean => hit.type === this.scope);
+  }
+
+  @Builder
+  scopeChip(key: string, label: string): void {
+    Text(label)
+      .fontSize(FS.caption)
+      .fontWeight(this.scope === key ? 650 : 500)
+      .fontColor(this.scope === key ? T.ink(this.dark) : T.ink3(this.dark))
+      .backgroundColor(this.scope === key ? T.pane(this.dark) : T.track(this.dark))
+      .borderRadius(R.pill)
+      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+      .onClick((): void => { this.scope = key; })
   }
 
   private async run(): Promise<void> {

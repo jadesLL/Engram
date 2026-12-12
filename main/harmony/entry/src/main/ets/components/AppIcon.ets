@@ -62,6 +62,8 @@ export class IconPath {
         return 'M6 3 L14 3 L18 7 L18 21 L6 21 Z M14 3 L14 8 L18 8 M9 12 L15 12 M9 16 L15 16';
       case 'note':
         return 'M5 4 L19 4 L19 20 L5 20 Z M8 8 L16 8 M8 12 L16 12 M8 16 L13 16';
+      case 'attach':
+        return 'm21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48';
       case 'send':
         return 'M4 12 L20 5 L13 21 L10.5 14 Z';
       case 'trash':

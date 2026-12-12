@@ -151,7 +151,7 @@ export struct ShellView {
         .width(34).height(34)
         .justifyContent(FlexAlign.Center)
         .borderRadius(7)
-        .onClick((): void => { Nav.back(); })
+        .onClick((): void => { Nav.confirmBack(); })
       } else if (this.compact()) {
         Image($r('app.media.app_icon')).width(24).height(24).borderRadius(6)
       }

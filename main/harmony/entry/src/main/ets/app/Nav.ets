@@ -1,3 +1,5 @@
+import { promptAction } from '@kit.ArkUI';
+
 /** 单栈导航：Tab 切换重置栈，页面下钻入栈；系统返回键由 EntryAbility 委托给 handleBack。 */
 export interface NavEntry {
   route: string;
@@ -71,7 +73,28 @@ export class Nav {
     Nav.apply([{ route: 'home', param: '' }, { route: 'reader', param: pageId }]);
   }
 
+  /** 返回上一层；编辑页有未保存内容时先确认，避免误触丢掉正文。 */
+  static confirmBack(): boolean {
+    if (AppStorage.get<boolean>('editorDirty') !== true) return Nav.back();
+    promptAction.showDialog({
+      title: '还有未保存的修改',
+      message: '离开后这次编辑的内容会丢失。',
+      buttons: [
+        { text: '继续编辑', color: '#565247' },
+        { text: '放弃并离开', color: '#B4553F' }
+      ]
+    }).then((result: promptAction.ShowDialogSuccessResponse): void => {
+      if (result.index === 1) {
+        AppStorage.setOrCreate('editorDirty', false);
+        Nav.back();
+      }
+    }).catch((): void => {
+      // 弹窗失败时留在编辑页，避免静默丢内容
+    });
+    return true;
+  }
+
   static handleBack(): boolean {
-    return Nav.back();
+    return Nav.confirmBack();
   }
 }

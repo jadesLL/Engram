@@ -41,6 +41,10 @@ export struct InboxView {
   @State derivedTitle: string = '';
   @State derivedMarkdown: string = '';
   @State derivedPath: string = '';
+  @State showUrlSheet: boolean = false;
+  @State urlInput: string = '';
+  @State urlLoading: boolean = false;
+  @State convertingAll: boolean = false;
   private timer: number = -1;
 
   aboutToAppear(): void {
@@ -128,6 +132,16 @@ export struct InboxView {
               Text(this.counts.all.toString() + ' 项')
                 .fontSize(FS.caption)
                 .fontColor(T.ink3(this.dark))
+              if (this.mode !== 'local' && this.counts.pending > 0) {
+                Text(this.convertingAll ? '转换中…' : '全部转换')
+                  .fontSize(FS.caption)
+                  .fontWeight(600)
+                  .fontColor(T.clayDeep(this.dark))
+                  .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                  .borderRadius(R.pill)
+                  .backgroundColor(T.claySoft(this.dark))
+                  .onClick((): void => { void this.convertAll(); })
+              }
               if (this.uploading) {
                 LoadingProgress().width(16).height(16).color(T.clay(this.dark))
               } else {
@@ -292,6 +306,9 @@ export struct InboxView {
     if (this.showDerived) {
       this.derivedSheet()
     }
+    if (this.showUrlSheet) {
+      this.urlSheet()
+    }
     }
     .width('100%')
     .height('100%')
@@ -313,6 +330,17 @@ export struct InboxView {
         .enterKeyType(EnterKeyType.Send)
         .onChange((value: string): void => { this.capture = value; })
         .onSubmit((): void => { void this.saveCapture(); })
+      if (this.mode !== 'local') {
+        Row() {
+          AppIcon({ name: 'link', iconSize: 17, color: T.ink3(this.dark) })
+        }
+        .width(30).height(30)
+        .justifyContent(FlexAlign.Center)
+        .onClick((): void => {
+          this.urlInput = '';
+          this.showUrlSheet = true;
+        })
+      }
       if (this.sending) {
         LoadingProgress().width(18).height(18).color(T.clay(this.dark))
       } else {
@@ -465,6 +493,86 @@ export struct InboxView {
         Column().height(8)
       }
       .width('100%')
+    }
+  }
+
+  @Builder
+  urlSheet(): void {
+    SheetOverlay({
+      title: '收链接',
+      onClose: (): void => {
+        if (!this.urlLoading) this.showUrlSheet = false;
+      }
+    }) {
+      Column({ space: 10 }) {
+        Text('粘贴网页地址，或 B 站 / 抖音视频链接。视频会先存成链接稿，之后再点「提炼视频」。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(18)
+          .width('100%')
+        TextInput({ placeholder: 'https://…', text: this.urlInput })
+          .fontSize(FS.body)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(42)
+          .padding({ left: 10, right: 10 })
+          .enabled(!this.urlLoading)
+          .onChange((value: string): void => { this.urlInput = value; })
+          .onSubmit((): void => { void this.fetchUrl(); })
+        Row({ space: 8 }) {
+          AppButton({
+            label: '取消',
+            kind: 'secondary',
+            onTap: (): void => { this.showUrlSheet = false; }
+          })
+          AppButton({
+            label: this.urlLoading ? '抓取中…' : '收下',
+            kind: 'primary',
+            disabled: this.urlLoading || this.urlInput.trim() === '',
+            onTap: (): void => { void this.fetchUrl(); }
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private async fetchUrl(): Promise<void> {
+    const url = this.urlInput.trim();
+    if (url === '' || this.urlLoading) return;
+    this.urlLoading = true;
+    try {
+      const payload = await Repo.hub().fetchInboxUrl(url);
+      this.showUrlSheet = false;
+      this.urlInput = '';
+      UI.toast(payload.videoLink === undefined ? '已收进收集箱' : '已收下视频链接');
+      await this.load();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '抓取失败');
+    } finally {
+      this.urlLoading = false;
+    }
+  }
+
+  private async convertAll(): Promise<void> {
+    if (this.convertingAll || this.mode === 'local') return;
+    this.convertingAll = true;
+    try {
+      const result = await Repo.hub().inboxConvert([], true);
+      const queued = Array.isArray(result.queued) ? result.queued.length : 0;
+      UI.toast(queued > 0 ? '已开始转换 ' + queued.toString() + ' 项' : '没有可转换的条目');
+      await this.load();
+      this.startPoll();
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '批量转换失败');
+    } finally {
+      this.convertingAll = false;
     }
   }
 

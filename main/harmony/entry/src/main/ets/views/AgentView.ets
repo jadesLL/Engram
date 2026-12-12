@@ -2,6 +2,7 @@ import { http } from '@kit.NetworkKit';
 import { AppIcon } from '../components/AppIcon';
 import { AppButton, EmptyState, LoadingRow, UI } from '../components/Ui';
 import { SheetOverlay } from '../components/SheetOverlay';
+import { MarkdownView } from '../components/MarkdownView';
 import { Nav } from '../app/Nav';
 import { Repo } from '../data/Repo';
 import { SessionPatchBody } from '../data/HubClient';
@@ -12,6 +13,21 @@ import { FS, R, S, T } from '../theme/Tokens';
 
 interface MessageMeta {
   kind?: string;
+  libraryFiles?: LibraryRef[];
+}
+
+interface LibraryRef {
+  path: string;
+  name: string;
+  kind: string;
+}
+
+interface LibraryEntry {
+  path: string;
+  name: string;
+  kind: string;
+  group: string;
+  detail: string;
 }
 
 interface SnapshotMessage {
@@ -84,6 +100,11 @@ interface StatusPayload {
 
 interface RunBody {
   message: string;
+  context?: RunContext;
+}
+
+interface RunContext {
+  libraryFiles?: LibraryRef[];
 }
 
 interface SessionSection {
@@ -144,6 +165,16 @@ export struct AgentView {
   @State activeQuestion: ChatQuestion | null = null;
   @State questionSelected: string[] = [];
   @State questionCustom: string = '';
+  @State libraryFiles: LibraryRef[] = [];
+  @State showLibraryPicker: boolean = false;
+  @State pickerEntries: LibraryEntry[] = [];
+  @State pickerPicked: string[] = [];
+  @State pickerQuery: string = '';
+  @State pickerLoading: boolean = false;
+  @State pickerError: string = '';
+  @State lastRunId: string = '';
+  @State canRetry: boolean = false;
+  @State ingesting: boolean = false;
   private stream: http.HttpRequest | null = null;
   private pollTimer: number = -1;
   private consumedInitial: boolean = false;
@@ -232,6 +263,9 @@ export struct AgentView {
       }
       if (this.showQuestionSheet) {
         this.questionSheet()
+      }
+      if (this.showLibraryPicker) {
+        this.librarySheet()
       }
     }
     .width('100%')
@@ -433,7 +467,19 @@ export struct AgentView {
         .layoutWeight(1)
         .onClick((): void => { void this.openModelSheet(); })
         if (this.sending) {
-          Text('回复中').fontSize(FS.caption).fontColor(T.clayDeep(this.dark))
+          Text('停止')
+            .fontSize(FS.caption)
+            .fontWeight(600)
+            .fontColor(T.danger(this.dark))
+            .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+            .onClick((): void => { void this.stopRun(); })
+        } else if (this.canRetry && this.lastRunId !== '') {
+          Text('重试')
+            .fontSize(FS.caption)
+            .fontWeight(600)
+            .fontColor(T.clayDeep(this.dark))
+            .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+            .onClick((): void => { void this.retryLast(); })
         }
         Row() {
           AppIcon({ name: 'more', iconSize: 17, color: T.ink3(this.dark) })
@@ -481,22 +527,50 @@ export struct AgentView {
               Row() {
                 if (message.role === 'user') {
                   Blank()
-                  Text(message.content)
-                    .fontSize(FS.body)
-                    .fontColor(T.onAction(this.dark))
-                    .backgroundColor(T.action(this.dark))
-                    .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 12, bottomRight: 4 })
-                    .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-                    .constraintSize({ maxWidth: '82%' })
+                  Column({ space: 4 }) {
+                    if (message.metadata !== undefined && message.metadata.libraryFiles !== undefined &&
+                      message.metadata.libraryFiles.length > 0) {
+                      Row({ space: 4 }) {
+                        ForEach(message.metadata.libraryFiles, (file: LibraryRef) => {
+                          Row({ space: 4 }) {
+                            AppIcon({
+                              name: file.kind === 'page' ? 'book' : 'file',
+                              iconSize: 10,
+                              color: T.onAction(this.dark),
+                              weight: 1.9
+                            })
+                            Text(file.name)
+                              .fontSize(10)
+                              .fontColor(T.onAction(this.dark))
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          }
+                          .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+                          .backgroundColor('rgba(255,255,255,0.16)')
+                          .borderRadius(R.pill)
+                          .constraintSize({ maxWidth: 150 })
+                        }, (file: LibraryRef): string => file.path)
+                      }
+                      .justifyContent(FlexAlign.End)
+                    }
+                    Text(message.content)
+                      .fontSize(FS.body)
+                      .fontColor(T.onAction(this.dark))
+                      .backgroundColor(T.action(this.dark))
+                      .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 12, bottomRight: 4 })
+                      .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+                  }
+                  .alignItems(HorizontalAlign.End)
+                  .constraintSize({ maxWidth: '82%' })
                 } else {
-                  Text(message.content)
-                    .fontSize(FS.body)
-                    .fontColor(T.ink(this.dark))
-                    .backgroundColor(T.pane(this.dark))
-                    .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 4, bottomRight: 12 })
-                    .border({ width: 1, color: T.rule(this.dark) })
-                    .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-                    .constraintSize({ maxWidth: '82%' })
+                  Column() {
+                    MarkdownView({ content: message.content })
+                  }
+                  .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+                  .backgroundColor(T.pane(this.dark))
+                  .borderRadius({ topLeft: 12, topRight: 12, bottomLeft: 4, bottomRight: 12 })
+                  .border({ width: 1, color: T.rule(this.dark) })
+                  .constraintSize({ maxWidth: '82%' })
                   Blank()
                 }
               }
@@ -530,30 +604,75 @@ export struct AgentView {
       .width('100%')
       .scrollBar(BarState.Off)
 
-      Row({ space: 8 }) {
-        TextInput({ placeholder: '发消息给 Agent…', text: this.input })
-          .fontSize(FS.body)
-          .fontColor(T.ink(this.dark))
-          .placeholderColor(T.ink3(this.dark))
-          .caretColor(T.clay(this.dark))
-          .backgroundColor('rgba(0,0,0,0)')
-          .padding(0)
-          .layoutWeight(1)
-          .height(38)
-          .onChange((value: string): void => { this.input = value; })
-          .onSubmit((): void => { void this.send(); })
-        Row() {
-          if (this.sending) {
-            LoadingProgress().width(18).height(18).color(T.clay(this.dark))
-          } else {
-            AppIcon({ name: 'send', iconSize: 18, color: T.clayDeep(this.dark) })
+      Column({ space: 6 }) {
+        if (this.libraryFiles.length > 0) {
+          Scroll() {
+            Row({ space: 6 }) {
+              ForEach(this.libraryFiles, (file: LibraryRef) => {
+                Row({ space: 5 }) {
+                  AppIcon({
+                    name: file.kind === 'page' ? 'book' : 'file',
+                    iconSize: 12,
+                    color: T.clayDeep(this.dark),
+                    weight: 1.8
+                  })
+                  Text(file.name)
+                    .fontSize(FS.caption)
+                    .fontColor(T.clayDeep(this.dark))
+                    .maxLines(1)
+                  Row() {
+                    AppIcon({ name: 'close', iconSize: 11, color: T.ink3(this.dark), weight: 1.8 })
+                  }
+                  .width(18).height(18)
+                  .justifyContent(FlexAlign.Center)
+                  .onClick((): void => { this.removeLibraryFile(file.path); })
+                }
+                .padding({ left: 8, right: 3, top: 4, bottom: 4 })
+                .backgroundColor(T.claySoft(this.dark))
+                .borderRadius(R.pill)
+                .border({ width: 1, color: T.clay(this.dark) })
+              }, (file: LibraryRef): string => file.path)
+            }
           }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
         }
-        .width(34).height(32)
-        .justifyContent(FlexAlign.Center)
-        .onClick((): void => { void this.send(); })
+
+        Row({ space: 8 }) {
+          Row() {
+            AppIcon({ name: 'attach', iconSize: 18, color: T.ink3(this.dark) })
+          }
+          .width(30).height(32)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(6)
+          .onClick((): void => { void this.openLibraryPicker(); })
+
+          TextInput({ placeholder: '发消息给 Agent…', text: this.input })
+            .fontSize(FS.body)
+            .fontColor(T.ink(this.dark))
+            .placeholderColor(T.ink3(this.dark))
+            .caretColor(T.clay(this.dark))
+            .backgroundColor('rgba(0,0,0,0)')
+            .padding(0)
+            .layoutWeight(1)
+            .height(38)
+            .onChange((value: string): void => { this.input = value; })
+            .onSubmit((): void => { void this.send(); })
+          Row() {
+            if (this.sending) {
+              LoadingProgress().width(18).height(18).color(T.clay(this.dark))
+            } else {
+              AppIcon({ name: 'send', iconSize: 18, color: T.clayDeep(this.dark) })
+            }
+          }
+          .width(34).height(32)
+          .justifyContent(FlexAlign.Center)
+          .onClick((): void => { void this.send(); })
+        }
+        .width('100%')
       }
-      .padding({ left: 12, right: 10, top: 6, bottom: 6 })
+      .padding({ left: 8, right: 10, top: 6, bottom: 6 })
       .backgroundColor(T.composer(this.dark))
       .borderRadius(R.card)
       .border({ width: 1, color: T.rule(this.dark) })
@@ -686,6 +805,10 @@ export struct AgentView {
           this.showSessionSheet = false;
           void this.openModelSheet();
         });
+        if (this.lastRunId !== '' && this.active !== null && this.active.id === session.id) {
+          this.actionRow('inbox-arrow', this.ingesting ? '正在沉淀…' : '沉淀到知识库',
+            '把这轮对话写进 原始资料/对话', false, (): void => { void this.ingestLast(); });
+        }
         if (session.systemKey === undefined || session.systemKey === null || session.systemKey === '') {
           this.actionRow('folder', '移动到分组', this.groupNameOf(session), false, (): void => {
             this.showSessionSheet = false;
@@ -1025,6 +1148,269 @@ export struct AgentView {
     }
   }
 
+  @Builder
+  librarySheet(): void {
+    SheetOverlay({
+      title: '引用知识库文件',
+      onClose: (): void => { this.showLibraryPicker = false; }
+    }) {
+      Column({ space: 10 }) {
+        Text('选中后随这条消息交给 Agent 通读整份内容；Wiki 页面可按规则修改，原始资料保持只读。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(18)
+          .width('100%')
+        Row({ space: 8 }) {
+          AppIcon({ name: 'search', iconSize: 15, color: T.ink3(this.dark) })
+          TextInput({ placeholder: '搜索页面标题、文件名或路径', text: this.pickerQuery })
+            .fontSize(FS.small)
+            .fontColor(T.ink(this.dark))
+            .placeholderColor(T.ink3(this.dark))
+            .backgroundColor('rgba(0,0,0,0)')
+            .padding(0)
+            .layoutWeight(1)
+            .height(36)
+            .onChange((value: string): void => { this.pickerQuery = value; })
+        }
+        .padding({ left: 10, right: 10 })
+        .backgroundColor(T.composer(this.dark))
+        .borderRadius(R.control)
+        .border({ width: 1, color: T.rule(this.dark) })
+        .width('100%')
+
+        if (this.pickerLoading) {
+          LoadingRow({ text: '正在读取知识库…' })
+        } else if (this.pickerError !== '') {
+          Text(this.pickerError)
+            .fontSize(FS.small)
+            .fontColor(T.danger(this.dark))
+            .width('100%')
+        } else if (this.visibleLibraryPages().length === 0 && this.visibleLibraryFiles().length === 0) {
+          Text(this.pickerQuery.trim() === ''
+            ? '知识库里还没有可引用的 Wiki 页面或原始资料。'
+            : '没有匹配「' + this.pickerQuery.trim() + '」的文件。')
+            .fontSize(FS.small)
+            .fontColor(T.ink3(this.dark))
+            .padding({ top: 14, bottom: 14 })
+            .width('100%')
+            .textAlign(TextAlign.Center)
+        } else {
+          if (this.visibleLibraryPages().length > 0) {
+            Row({ space: 6 }) {
+              Text('WIKI 页面')
+                .fontSize(10)
+                .fontWeight(650)
+                .letterSpacing(0.6)
+                .fontColor(T.ink3(this.dark))
+              Text(this.visibleLibraryPages().length.toString())
+                .fontSize(10)
+                .fontColor(T.ink3(this.dark))
+            }
+            .width('100%')
+            .padding({ left: 2, top: 2 })
+            ForEach(this.visibleLibraryPages(), (entry: LibraryEntry) => {
+              this.pickerRow(entry)
+            }, (entry: LibraryEntry): string => entry.path)
+          }
+          if (this.visibleLibraryFiles().length > 0) {
+            Row({ space: 6 }) {
+              Text('原始资料')
+                .fontSize(10)
+                .fontWeight(650)
+                .letterSpacing(0.6)
+                .fontColor(T.ink3(this.dark))
+              Text(this.visibleLibraryFiles().length.toString())
+                .fontSize(10)
+                .fontColor(T.ink3(this.dark))
+            }
+            .width('100%')
+            .padding({ left: 2, top: 8 })
+            ForEach(this.visibleLibraryFiles(), (entry: LibraryEntry) => {
+              this.pickerRow(entry)
+            }, (entry: LibraryEntry): string => entry.path)
+          }
+        }
+
+        Row({ space: 8 }) {
+          AppButton({
+            label: '取消',
+            kind: 'secondary',
+            onTap: (): void => { this.showLibraryPicker = false; }
+          })
+          AppButton({
+            label: this.pickerPicked.length > 0
+              ? '引用 ' + this.pickerPicked.length.toString() + ' 份' : '引用文件',
+            kind: 'primary',
+            disabled: this.pickerPicked.length === 0,
+            onTap: (): void => { this.confirmLibraryPick(); }
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        .margin({ top: 4 })
+        Column().height(6)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  pickerRow(entry: LibraryEntry): void {
+    Row({ space: 9 }) {
+      Row() {
+        if (this.pickerPicked.indexOf(entry.path) >= 0) {
+          AppIcon({ name: 'check', iconSize: 12, color: T.onAction(this.dark), weight: 2.2 })
+        }
+      }
+      .width(20).height(20)
+      .borderRadius(5)
+      .justifyContent(FlexAlign.Center)
+      .border({
+        width: 1.5,
+        color: this.pickerPicked.indexOf(entry.path) >= 0 ? T.action(this.dark) : T.rule2(this.dark)
+      })
+      .backgroundColor(this.pickerPicked.indexOf(entry.path) >= 0 ? T.action(this.dark) : 'rgba(0,0,0,0)')
+      AppIcon({
+        name: entry.kind === 'page' ? 'book' : 'file',
+        iconSize: 16,
+        color: entry.kind === 'page' ? T.clay(this.dark) : T.slate(this.dark),
+        weight: 1.7
+      })
+      Column({ space: 2 }) {
+        Text(entry.name)
+          .fontSize(FS.body)
+          .fontWeight(550)
+          .fontColor(T.ink(this.dark))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        Row({ space: 5 }) {
+          Text(entry.path)
+            .fontSize(10)
+            .fontColor(T.ink3(this.dark))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          if (entry.detail !== '') {
+            Text(entry.detail)
+              .fontSize(9)
+              .fontColor(T.ink3(this.dark))
+              .backgroundColor(T.track(this.dark))
+              .borderRadius(R.pill)
+              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+          }
+        }
+        .width('100%')
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 6, right: 6, top: 9, bottom: 9 })
+    .borderRadius(R.control)
+    .backgroundColor(this.pickerPicked.indexOf(entry.path) >= 0 ? T.track(this.dark) : 'rgba(0,0,0,0)')
+    .onClick((): void => { this.toggleLibraryPick(entry.path); })
+  }
+
+  private async openLibraryPicker(): Promise<void> {
+    this.showLibraryPicker = true;
+    this.pickerQuery = '';
+    this.pickerPicked = [];
+    if (this.pickerEntries.length > 0 || this.pickerLoading) return;
+    this.pickerLoading = true;
+    this.pickerError = '';
+    const entries: LibraryEntry[] = [];
+    try {
+      const pages = await Repo.listPages('Wiki');
+      for (const page of pages) {
+        if (!page.path.startsWith('Wiki/')) continue;
+        entries.push({
+          path: page.path, name: page.title, kind: 'page', group: 'page',
+          detail: this.pageTypeLabel(page.type)
+        });
+      }
+    } catch (e) {
+      this.pickerError = e instanceof Error ? e.message : '页面读取失败';
+    }
+    try {
+      const files = await Repo.files('原始资料', '');
+      for (const file of files) {
+        if (!file.path.startsWith('原始资料/')) continue;
+        entries.push({
+          path: file.path, name: file.name, kind: 'file', group: 'raw',
+          detail: file.ext === undefined ? '' : file.ext.toUpperCase()
+        });
+      }
+    } catch (e) {
+      if (this.pickerError === '') {
+        this.pickerError = e instanceof Error ? e.message : '原始资料读取失败';
+      }
+    }
+    this.pickerEntries = entries;
+    this.pickerLoading = false;
+  }
+
+  private visibleLibraryPages(): LibraryEntry[] {
+    const query = this.pickerQuery.trim().toLowerCase();
+    return this.pickerEntries.filter((entry: LibraryEntry): boolean => {
+      if (entry.group !== 'page') return false;
+      if (query === '') return true;
+      return entry.name.toLowerCase().includes(query) || entry.path.toLowerCase().includes(query);
+    });
+  }
+
+  private visibleLibraryFiles(): LibraryEntry[] {
+    const query = this.pickerQuery.trim().toLowerCase();
+    return this.pickerEntries.filter((entry: LibraryEntry): boolean => {
+      if (entry.group !== 'raw') return false;
+      if (query === '') return true;
+      return entry.name.toLowerCase().includes(query) || entry.path.toLowerCase().includes(query);
+    });
+  }
+
+  private toggleLibraryPick(path: string): void {
+    const index = this.pickerPicked.indexOf(path);
+    if (index >= 0) {
+      this.pickerPicked = this.pickerPicked.filter((item: string): boolean => item !== path);
+    } else {
+      this.pickerPicked = this.pickerPicked.concat([path]);
+    }
+  }
+
+  private confirmLibraryPick(): void {
+    const merged: LibraryRef[] = this.libraryFiles.slice(0);
+    for (const entry of this.pickerEntries) {
+      if (this.pickerPicked.indexOf(entry.path) < 0) continue;
+      let exists = false;
+      for (const file of merged) {
+        if (file.path === entry.path) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) merged.push({ path: entry.path, name: entry.name, kind: entry.kind });
+      if (merged.length >= 20) break;
+    }
+    this.libraryFiles = merged;
+    this.showLibraryPicker = false;
+    this.pickerPicked = [];
+  }
+
+  private removeLibraryFile(path: string): void {
+    this.libraryFiles = this.libraryFiles.filter((file: LibraryRef): boolean => file.path !== path);
+  }
+
+  private pageTypeLabel(type: string): string {
+    if (type === 'concept') return '概念';
+    if (type === 'entity') return '实体';
+    if (type === 'person') return '人物';
+    if (type === 'customer') return '客户';
+    if (type === 'org') return '组织';
+    if (type === 'project') return '项目';
+    if (type === 'query') return '查询';
+    return '页面';
+  }
+
   private async loadSessions(openId: string): Promise<void> {
     this.loading = true;
     this.error = '';
@@ -1186,7 +1572,9 @@ export struct AgentView {
 
   private async send(): Promise<void> {
     const text = this.input.trim();
-    if (text === '' || this.sending || this.active === null) return;
+    const files = this.libraryFiles.slice(0);
+    const message = text !== '' ? text : this.defaultLibraryMessage(files);
+    if (message === '' || this.sending || this.active === null) return;
     const session = this.active;
     this.sending = true;
     this.input = '';
@@ -1194,22 +1582,84 @@ export struct AgentView {
     const userMessage: SnapshotMessage = {
       id: 'local-' + Date.now().toString(),
       role: 'user',
-      content: text,
+      content: message,
       createdAt: new Date().toISOString()
     };
+    if (files.length > 0) userMessage.metadata = { libraryFiles: files };
     this.messages = this.messages.concat([userMessage]);
     try {
-      const body: RunBody = { message: text };
+      const body: RunBody = { message: message };
+      if (files.length > 0) body.context = { libraryFiles: files };
       const textResponse = await Repo.session.hub.json(http.RequestMethod.POST,
         '/api/assistant/sessions/' + encodeURIComponent(session.id) + '/runs', body);
       const parsed = JSON.parse(textResponse) as RunResponse;
+      this.lastRunId = parsed.run.id;
+      this.canRetry = false;
+      this.busyText = parsed.queued === true ? '已排队，等上一轮结束…' : 'Agent 正在回复…';
+      this.libraryFiles = [];
+      this.listen(parsed.run.id);
+      this.startPoll();
+    } catch (e) {
+      this.sending = false;
+      this.busyText = '';
+      this.messages = this.messages.filter((item: SnapshotMessage): boolean => item.id !== userMessage.id);
+      this.input = text;
+      UI.toast(e instanceof Error ? e.message : '发送失败');
+    }
+  }
+
+  private defaultLibraryMessage(files: LibraryRef[]): string {
+    if (files.length === 0) return '';
+    return '我引用了知识库里的 ' + files.length.toString() +
+      ' 份文件。请先通读，并简要说明每份文件讲了什么；等我进一步安排。';
+  }
+
+  private async stopRun(): Promise<void> {
+    if (this.lastRunId === '') return;
+    try {
+      await Repo.session.hub.cancelRun(this.lastRunId);
+      UI.toast('已停止');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '停止失败');
+    }
+    this.closeStream();
+    this.stopPoll();
+    this.sending = false;
+    this.busyText = '';
+    this.canRetry = true;
+    await this.refreshSnapshot();
+  }
+
+  private async retryLast(): Promise<void> {
+    if (this.lastRunId === '' || this.sending) return;
+    this.sending = true;
+    this.busyText = '正在重试…';
+    try {
+      const parsed = await Repo.session.hub.retryRun(this.lastRunId);
+      this.lastRunId = parsed.run.id;
+      this.canRetry = false;
       this.busyText = parsed.queued === true ? '已排队，等上一轮结束…' : 'Agent 正在回复…';
       this.listen(parsed.run.id);
       this.startPoll();
     } catch (e) {
       this.sending = false;
       this.busyText = '';
-      UI.toast(e instanceof Error ? e.message : '发送失败');
+      this.canRetry = true;
+      UI.toast(e instanceof Error ? e.message : '重试失败');
+    }
+  }
+
+  private async ingestLast(): Promise<void> {
+    if (this.lastRunId === '' || this.ingesting) return;
+    this.ingesting = true;
+    try {
+      const path = await Repo.session.hub.ingestRun(this.lastRunId);
+      this.showSessionSheet = false;
+      UI.toast(path === '' ? '已沉淀到知识库' : '已写入 ' + path);
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '沉淀失败');
+    } finally {
+      this.ingesting = false;
     }
   }
 
@@ -1250,6 +1700,7 @@ export struct AgentView {
           } else if (event === 'completed' || event === 'error') {
             this.sending = false;
             this.busyText = '';
+            if (event === 'error') this.canRetry = true;
             void this.refreshSnapshot();
             this.stopPoll();
           }
@@ -1261,6 +1712,7 @@ export struct AgentView {
           void this.refreshSnapshot();
         },
         onError: (message: string): void => {
+          this.canRetry = true;
           this.busyText = '事件流中断，正在用快照兜底';
           this.startPoll();
         }
@@ -1315,6 +1767,7 @@ export struct AgentView {
       const found = runs.find((run: AgentRunInfo): boolean => run.sessionId === sessionId &&
         (run.status === 'running' || run.status === 'queued'));
       if (found !== undefined) {
+        this.lastRunId = found.id;
         this.sending = true;
         this.busyText = found.status === 'queued' ? '已排队，等上一轮结束…' : '正在接上运行中的回复…';
         this.listen(found.id);

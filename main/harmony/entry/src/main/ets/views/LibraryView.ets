@@ -10,6 +10,7 @@ import { FS, R, S, T } from '../theme/Tokens';
 export struct LibraryView {
   @Prop @Watch('onRefreshKey') refreshKey: string = '';
   @StorageProp('dark') dark: boolean = false;
+  @StorageProp('dataVersion') @Watch('onDataVersion') dataVersion: number = 0;
   @State tree: TreeNode[] = [];
   @State pages: PageMeta[] = [];
   @State files: FileMeta[] = [];
@@ -23,6 +24,10 @@ export struct LibraryView {
   }
 
   onRefreshKey(): void {
+    void this.load();
+  }
+
+  onDataVersion(): void {
     void this.load();
   }
 

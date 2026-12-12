@@ -22,12 +22,32 @@ export default class EntryAbility extends UIAbility {
 
   private async boot(): Promise<void> {
     try {
+      const startedAt = Date.now();
       await LocalStore.instance.init(this.context);
       await Session.instance.init(this.context);
+      const hasContent = await LocalStore.instance.hasIndexedContent();
+      let scanned: Promise<void> = Promise.resolve();
+      if (!hasContent) {
+        // 首次启动没有索引可展示，先扫完再进应用；之后启动只做后台增量扫描。
+        await LocalStore.instance.scanAll();
+      } else {
+        scanned = LocalStore.instance.scanAll()
+          .then((): void => {
+            AppStorage.setOrCreate('dataVersion', Date.now());
+          })
+          .catch((error: Error): void => {
+            hilog.warn(DOMAIN, TAG, 'background scan failed: %{public}s', error.message);
+          });
+      }
       AppStorage.setOrCreate('bootReady', true);
+      hilog.info(DOMAIN, TAG, 'boot ready in %{public}dms', Date.now() - startedAt);
       if (Session.instance.isMember()) {
-        // 成员端启动即对账；失败只更新顶栏状态，不阻塞进入应用
-        void SyncService.syncNow();
+        // 扫描与同步串行执行，避免两套磁盘/数据库读写同时抢资源。
+        void scanned.then((): void => {
+          void SyncService.syncNow(undefined, true).catch((error: Error): void => {
+            hilog.warn(DOMAIN, TAG, 'foreground sync failed: %{public}s', error.message);
+          });
+        });
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : '初始化失败';
@@ -60,7 +80,8 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     if (Session.instance.isMember()) {
-      void SyncService.syncNow();
+      // 回前台只做节流的增量对账；全量快照留给手动「立即同步」。
+      void SyncService.syncNow(undefined, true);
     }
   }
 

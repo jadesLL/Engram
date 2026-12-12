@@ -10,6 +10,7 @@ import {
   AgentStatus, ConsoleModels, ConsoleStatus, FeatureFlags, SpeechAsrPayload, SpeechProtocol, SpeechStatus,
   UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload
 } from '../data/Models';
+import { BoardConfigPayload } from '../data/HubClient';
 import { FS, R, S, T } from '../theme/Tokens';
 
 interface ThemeOption {
@@ -66,6 +67,18 @@ export struct SettingsView {
   @State asrModel: string = '';
   @State asrName: string = '';
   @State asrKey: string = '';
+  @State synonymsText: string = '';
+  @State synonymsLoadedText: string = '';
+  @State synonymsSaving: boolean = false;
+  @State showSynonyms: boolean = false;
+  @State boardAutoDays: number = -1;
+  @State boardOptions: number[] = [0, 1, 2, 3, 7];
+  @State boardSaving: boolean = false;
+  @State showBoard: boolean = false;
+  @State showPassword: boolean = false;
+  @State oldPassword: string = '';
+  @State newPassword: string = '';
+  @State pwdSaving: boolean = false;
 
   aboutToAppear(): void {
     void this.loadStats();
@@ -139,6 +152,22 @@ export struct SettingsView {
     } catch (e) {
       // 更新服务不可用
     }
+    try {
+      const payload = await Repo.hub().settings();
+      const value = payload.settings === undefined || payload.settings.search_synonyms === undefined
+        ? '' : payload.settings.search_synonyms;
+      this.synonymsText = value;
+      this.synonymsLoadedText = value;
+    } catch (e) {
+      // 设置读取失败时保持空编辑器
+    }
+    try {
+      const board = await Repo.hub().boardConfig();
+      this.boardAutoDays = board.autoDays === undefined ? -1 : board.autoDays;
+      if (board.options !== undefined && board.options.length > 0) this.boardOptions = board.options;
+    } catch (e) {
+      // 看板配置不可用
+    }
     this.remoteLoading = false;
   }
 
@@ -165,6 +194,7 @@ export struct SettingsView {
           if (this.mode !== 'local') {
             this.agentCard()
             this.peripheralCard()
+            this.moreCard()
             this.updateCard()
             if (this.remoteError !== '') {
               Text(this.remoteError)
@@ -187,6 +217,15 @@ export struct SettingsView {
 
       if (this.showAsr) {
         this.asrSheet()
+      }
+      if (this.showSynonyms) {
+        this.synonymsSheet()
+      }
+      if (this.showBoard) {
+        this.boardSheet()
+      }
+      if (this.showPassword) {
+        this.passwordSheet()
       }
     }
     .width('100%')
@@ -453,6 +492,59 @@ export struct SettingsView {
   }
 
   @Builder
+  moreCard(): void {
+    Column({ space: 8 }) {
+      SectionLabel({ text: '更多设置' })
+      EngramPanel({ pad: 14 }) {
+        Column({ space: 2 }) {
+          this.moreRow('search', '搜索同义词',
+            this.synonymsText.trim() === '' ? '未配置' : '已配置 ' + this.synonymsText.split('\n').length.toString() + ' 组',
+            (): void => { this.showSynonyms = true; })
+          this.moreRow('list', '任务看板自动提炼', this.boardLabel(this.boardAutoDays),
+            (): void => { this.showBoard = true; })
+          if (this.mode === 'hub') {
+            this.moreRow('lock', '修改中枢密码', '密码修改后其他设备需要重新登录',
+              (): void => { this.showPassword = true; })
+          }
+        }
+        .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @Builder
+  moreRow(icon: string, label: string, detail: string, action: () => void): void {
+    Row({ space: 10 }) {
+      Row() {
+        AppIcon({ name: icon, iconSize: 17, color: T.ink2(this.dark), weight: 1.7 })
+      }
+      .width(32).height(32)
+      .borderRadius(7)
+      .backgroundColor(T.track(this.dark))
+      .justifyContent(FlexAlign.Center)
+      Column({ space: 2 }) {
+        Text(label)
+          .fontSize(FS.body)
+          .fontWeight(600)
+          .fontColor(T.ink(this.dark))
+        Text(detail)
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      AppIcon({ name: 'chevron-right', iconSize: 16, color: T.ink3(this.dark) })
+    }
+    .width('100%')
+    .padding({ top: 8, bottom: 8 })
+    .onClick((): void => action())
+  }
+
+  @Builder
   updateCard(): void {
     Column({ space: 8 }) {
       SectionLabel({ text: '版本与更新' })
@@ -624,6 +716,228 @@ export struct SettingsView {
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
+  }
+
+  @Builder
+  synonymsSheet(): void {
+    SheetOverlay({
+      title: '搜索同义词',
+      onClose: (): void => {
+        if (!this.synonymsSaving) this.showSynonyms = false;
+      }
+    }) {
+      Column({ space: 10 }) {
+        Text('每行一组，用逗号分隔。搜到任意一个词时，同组其他词也会参与检索。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(18)
+          .width('100%')
+        TextArea({
+          placeholder: '部署,上线,发布\n服务器,主机,服务端,Server',
+          text: this.synonymsText
+        })
+          .fontSize(FS.small)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(190)
+          .width('100%')
+          .padding(10)
+          .enabled(!this.synonymsSaving)
+          .onChange((value: string): void => { this.synonymsText = value; })
+        Row({ space: 8 }) {
+          AppButton({
+            label: '放弃修改',
+            kind: 'secondary',
+            onTap: (): void => {
+              this.synonymsText = this.synonymsLoadedText;
+              this.showSynonyms = false;
+            }
+          })
+          AppButton({
+            label: this.synonymsSaving ? '保存中…' : '保存同义词',
+            kind: 'primary',
+            disabled: this.synonymsSaving || this.synonymsText === this.synonymsLoadedText,
+            onTap: (): void => { void this.saveSynonyms(); }
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  boardSheet(): void {
+    SheetOverlay({
+      title: '任务看板自动提炼',
+      onClose: (): void => {
+        if (!this.boardSaving) this.showBoard = false;
+      }
+    }) {
+      Column({ space: 2 }) {
+        ForEach(this.boardOptions, (days: number) => {
+          Row({ space: 10 }) {
+            Row() {
+              if (this.boardAutoDays === days) {
+                AppIcon({ name: 'check', iconSize: 13, color: T.onAction(this.dark), weight: 2.1 })
+              }
+            }
+            .width(21).height(21)
+            .borderRadius(11)
+            .justifyContent(FlexAlign.Center)
+            .border({ width: 1.5, color: this.boardAutoDays === days ? T.action(this.dark) : T.rule2(this.dark) })
+            .backgroundColor(this.boardAutoDays === days ? T.action(this.dark) : 'rgba(0,0,0,0)')
+            Text(this.boardLabel(days))
+              .fontSize(FS.body)
+              .fontWeight(this.boardAutoDays === days ? 650 : 550)
+              .fontColor(T.ink(this.dark))
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .padding({ left: 8, right: 8, top: 10, bottom: 10 })
+          .borderRadius(R.control)
+          .onClick((): void => { this.boardAutoDays = days; })
+        }, (days: number): string => days.toString())
+        Row({ space: 8 }) {
+          AppButton({
+            label: '取消',
+            kind: 'secondary',
+            onTap: (): void => { this.showBoard = false; }
+          })
+          AppButton({
+            label: this.boardSaving ? '保存中…' : '保存',
+            kind: 'primary',
+            disabled: this.boardSaving || this.boardAutoDays < 0,
+            onTap: (): void => { void this.saveBoard(); }
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        .margin({ top: 8 })
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  passwordSheet(): void {
+    SheetOverlay({
+      title: '修改中枢密码',
+      onClose: (): void => {
+        if (!this.pwdSaving) this.showPassword = false;
+      }
+    }) {
+      Column({ space: 10 }) {
+        TextInput({ placeholder: '原密码', text: this.oldPassword })
+          .type(InputType.Password)
+          .fontSize(FS.body)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(42)
+          .padding({ left: 10, right: 10 })
+          .enabled(!this.pwdSaving)
+          .onChange((value: string): void => { this.oldPassword = value; })
+        TextInput({ placeholder: '新密码（至少 6 位）', text: this.newPassword })
+          .type(InputType.Password)
+          .fontSize(FS.body)
+          .fontColor(T.ink(this.dark))
+          .placeholderColor(T.ink3(this.dark))
+          .backgroundColor(T.composer(this.dark))
+          .borderRadius(R.control)
+          .border({ width: 1, color: T.rule(this.dark) })
+          .height(42)
+          .padding({ left: 10, right: 10 })
+          .enabled(!this.pwdSaving)
+          .onChange((value: string): void => { this.newPassword = value; })
+        Text('修改后其他设备上的登录会失效，需要重新输入新密码。')
+          .fontSize(FS.caption)
+          .fontColor(T.ink3(this.dark))
+          .lineHeight(17)
+          .width('100%')
+        Row({ space: 8 }) {
+          AppButton({
+            label: '取消',
+            kind: 'secondary',
+            onTap: (): void => { this.showPassword = false; }
+          })
+          AppButton({
+            label: this.pwdSaving ? '提交中…' : '修改密码',
+            kind: 'primary',
+            disabled: this.pwdSaving || this.oldPassword === '' || this.newPassword.length < 6,
+            onTap: (): void => { void this.savePassword(); }
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        Column().height(8)
+      }
+      .width('100%')
+    }
+  }
+
+  private boardLabel(days: number): string {
+    if (days < 0) return '未读取到配置';
+    if (days === 0) return '关闭自动提炼';
+    return days.toString() + ' 天后自动重新提炼';
+  }
+
+  private async saveSynonyms(): Promise<void> {
+    if (this.synonymsSaving) return;
+    this.synonymsSaving = true;
+    try {
+      await Repo.hub().saveSettings({ search_synonyms: this.synonymsText });
+      this.synonymsLoadedText = this.synonymsText;
+      this.showSynonyms = false;
+      UI.toast('同义词已保存');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      this.synonymsSaving = false;
+    }
+  }
+
+  private async saveBoard(): Promise<void> {
+    if (this.boardSaving || this.boardAutoDays < 0) return;
+    this.boardSaving = true;
+    try {
+      const next: BoardConfigPayload = await Repo.hub().saveBoardConfig(this.boardAutoDays);
+      this.boardAutoDays = next.autoDays === undefined ? this.boardAutoDays : next.autoDays;
+      this.showBoard = false;
+      UI.toast(this.boardAutoDays === 0 ? '已关闭自动提炼' : '已保存自动提炼档位');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      this.boardSaving = false;
+    }
+  }
+
+  private async savePassword(): Promise<void> {
+    if (this.pwdSaving) return;
+    if (this.newPassword.length < 6) {
+      UI.toast('新密码至少 6 位');
+      return;
+    }
+    this.pwdSaving = true;
+    try {
+      await Repo.hub().changePassword(this.oldPassword, this.newPassword);
+      this.showPassword = false;
+      this.oldPassword = '';
+      this.newPassword = '';
+      UI.toast('密码已修改');
+    } catch (e) {
+      UI.toast(e instanceof Error ? e.message : '修改失败');
+    } finally {
+      this.pwdSaving = false;
+    }
   }
 
   @Builder

@@ -10,6 +10,7 @@ export struct LibrarySidebar {
   @Prop @Watch('onRefreshKey') refreshKey: string = '';
   @Prop paneWidth: number = 280;
   @StorageProp('dark') dark: boolean = false;
+  @StorageProp('dataVersion') @Watch('onDataVersion') dataVersion: number = 0;
   @State tree: TreeNode[] = [];
   @State loading: boolean = true;
   @State error: string = '';
@@ -20,6 +21,10 @@ export struct LibrarySidebar {
   }
 
   onRefreshKey(): void {
+    void this.load();
+  }
+
+  onDataVersion(): void {
     void this.load();
   }
 
