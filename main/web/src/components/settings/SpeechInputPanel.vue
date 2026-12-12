@@ -225,7 +225,7 @@ import AppSelect from '../ui/AppSelect.vue';
 import HelpTip from '../ui/HelpTip.vue';
 import SecretField from '../SecretField.vue';
 import { notify } from '../../lib/notify';
-import { loadRuntimeCapabilities } from '../../lib/capabilities';
+import { loadRuntimeCapabilities, isLocalShellRuntime } from '../../lib/capabilities';
 import { openPageStream } from '../../lib/events';
 import {
   VoiceRecorder,
@@ -677,7 +677,7 @@ onMounted(async () => {
   // 不用手动点「重新检测」才能看到「已配置」。手机的本地 API 与 WebView 同进程，
   // 没有常驻 SSE（同 Home.vue 的口径），跳过订阅。
   const caps = await loadRuntimeCapabilities();
-  if (caps.runtime !== 'android-local') {
+  if (!isLocalShellRuntime(caps.runtime)) {
     closeStream = openPageStream((ev) => {
       if (ev.type !== 'settings-changed') return;
       if (ev.key === 'speech_asr_config') {

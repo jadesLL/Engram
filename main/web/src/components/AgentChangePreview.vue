@@ -81,7 +81,7 @@ import Icon from './Icon.vue';
 import { api } from '../api';
 import { useChatStore } from '../stores/chat';
 import { openPageStream } from '../lib/events';
-import { runtimeCapabilitiesSnapshot } from '../lib/capabilities';
+import { runtimeCapabilitiesSnapshot, isLocalShellRuntime } from '../lib/capabilities';
 import { renderMarkdown } from '../lib/markdown';
 import {
   PAGE_WRITE_ACTIONS,
@@ -447,7 +447,7 @@ onMounted(() => {
   // 已经跑着的轮次：历史工具卡不重放（避免把上一轮的目标又画出来），后续事件照样接
   for (const call of chat.sessionToolCalls) handledCalls.add(call.id);
   // 安卓本机服务没有 /api/events：面板在手机上不订阅，免得 404 重连并弹「实时同步连接断开」
-  if (runtimeCapabilitiesSnapshot().runtime !== 'android-local') {
+  if (!isLocalShellRuntime(runtimeCapabilitiesSnapshot().runtime)) {
     closeStream = openPageStream((ev) => onPageChanged(ev));
   }
 });

@@ -20,7 +20,7 @@
 import { computed } from 'vue';
 import type { SettingsDomainId } from '../../lib/settingsDomains';
 import { syncStatusView } from '../../lib/syncStatus';
-import { useRuntimeCapabilities } from '../../lib/capabilities';
+import { useRuntimeCapabilities, isLocalShellRuntime } from '../../lib/capabilities';
 import { useSyncStore } from '../../stores/sync';
 import { useUpdateStore } from '../../stores/update';
 import { useAppUpdateStore } from '../../stores/appUpdate';
@@ -58,7 +58,7 @@ const { capabilities } = useRuntimeCapabilities();
 
 function syncItem(): StatusItem {
   const phase = syncStatusView(sync.status, {
-    androidLocal: capabilities.value.runtime === 'android-local',
+    androidLocal: isLocalShellRuntime(capabilities.value.runtime),
     updating: serverUpdate.updating,
   });
   if (!phase) {

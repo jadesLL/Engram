@@ -3,7 +3,9 @@ import { common } from '@kit.AbilityKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { util, url } from '@kit.ArkTS';
 import { Repo } from './Repo';
-import { FileMeta, PageDetail, PageMeta } from './Models';
+import { LocalStore } from './LocalStore';
+import { Session } from './Session';
+import { FileMeta, PageDetail, PageMeta, InboxCounts, InboxItem } from './Models';
 
 /**
  * 把同一份 web 构建跑在 ArkWeb 里：自定义 scheme `engram://app/...`
@@ -116,6 +118,149 @@ interface PageSaveBody {
 interface PageCreateBody {
   dir?: string;
   title?: string;
+}
+
+interface CapabilityFeatures {
+  agent: boolean;
+  agentAdmin: boolean;
+  agentConsole: boolean;
+  videoConfig: boolean;
+  agentAccess: boolean;
+  jobs: boolean;
+  onlyOffice: boolean;
+  serverUpdate: boolean;
+  apkUpdate: boolean;
+  ddns: boolean;
+  backup: boolean;
+  fileExtraction: boolean;
+}
+
+interface CapabilitiesPayload {
+  runtime: string;
+  localFirst: boolean;
+  agentMode: string;
+  nativeActions: string[];
+  syncRoles: string[];
+  features: CapabilityFeatures;
+}
+
+interface SearchPayload {
+  hits: WebSearchHit[];
+}
+
+/** 与 server/retrieval/hybrid 的命中结构一致：refType 决定徽标，type 是页面类型 */
+interface WebSearchHit {
+  refType: string;
+  refId: string;
+  title: string;
+  path: string;
+  heading: string;
+  snippet: string;
+  score: number;
+  evidence: string[];
+  updated_at: string;
+  type?: string;
+  tags?: string[];
+  ageDays?: number;
+}
+
+interface InboxPayload {
+  dir: string;
+  derivedDir: string;
+  counts: InboxCounts;
+  items: InboxItem[];
+}
+
+interface BoardPayload {
+  sessionId: string;
+  completedTaskKeys: string[];
+  status: string;
+  answer: string | null;
+  generatedAt: string;
+  updatedAt: string;
+  local: boolean;
+  sourceNodeId: string;
+  sourceNodeLabel: string;
+  stale: boolean;
+  autoDays: number;
+  dueAt: string;
+  runId: string;
+  error: string;
+}
+
+interface GraphNode {
+  id: string;
+  label: string;
+  group: string;
+  raw: boolean;
+  words: number;
+  tags: string[];
+  updatedAt: string;
+}
+
+interface GraphEdge {
+  from: string;
+  to: string;
+  label?: string;
+}
+
+interface GraphMeta {
+  totalPages: number;
+  returnedPages: number;
+  truncated: boolean;
+}
+
+interface GraphPayload {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  meta: GraphMeta;
+}
+
+interface TrashPayload {
+  items: PageMeta[];
+}
+
+interface UpdateStateBody {
+  supported: boolean;
+  reason: string;
+  desktop: boolean;
+  currentVersion: string;
+  commit: string;
+  imageTag: string;
+  busy: boolean;
+  containerName: string;
+}
+
+interface SyncStatusBody {
+  enabled: boolean;
+  role: string;
+  pending: number;
+  peers: PageMeta[];
+}
+
+interface UnsupportedBody {
+  error: string;
+}
+
+interface InboxDeleteBody {
+  path?: string;
+}
+
+interface BoardConfigBody {
+  autoDays: number;
+  options: number[];
+  generatedAt: string;
+  dueAt: string;
+  stale: boolean;
+  running: boolean;
+  runId: string;
+  local: boolean;
+  sourceNodeLabel: string;
+}
+
+interface SyncLogBody {
+  logs: string[];
+  hasMore: boolean;
 }
 
 const MIME: Record<string, string> = {
@@ -360,6 +505,91 @@ export class WebAppScheme {
       const payload: SectionsPayload = { sections: [] };
       return WebAppScheme.json(200, payload);
     }
+    if (method === 'GET' && path === '/api/runtime/capabilities') {
+      return WebAppScheme.json(200, this.capabilities());
+    }
+    if (method === 'GET' && path === '/api/search') {
+      const q = query.get('q') === null ? '' : (query.get('q') as string);
+      return WebAppScheme.json(200, await WebAppScheme.searchPayload(q));
+    }
+    if (method === 'GET' && path === '/api/inbox/items') {
+      return WebAppScheme.json(200, await this.inboxPayload());
+    }
+    if (method === 'DELETE' && path === '/api/inbox/items') {
+      const body = bodyText.trim() === '' ? ({} as InboxDeleteBody) : JSON.parse(bodyText) as InboxDeleteBody;
+      const rel = body.path === undefined ? '' : String(body.path);
+      if (rel === '') {
+        const payload: ErrorPayload = { error: '缺少要删除的路径' };
+        return WebAppScheme.json(400, payload);
+      }
+      await LocalStore.instance.deleteInboxFile(rel);
+      const payload: OkPayload = { ok: true };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'POST' && (path === '/api/inbox/convert' || path === '/api/inbox/adopt' ||
+      path === '/api/inbox/agent-task' || path === '/api/inbox/fetch-url' ||
+      path === '/api/inbox/upload')) {
+      return WebAppScheme.unsupported('本机模式暂不支持该收集箱动作（需要中枢 Agent）');
+    }
+    if (method === 'GET' && path === '/api/tasks/board') {
+      const payload: BoardPayload = {
+        sessionId: '', completedTaskKeys: [], status: 'empty', answer: null,
+        generatedAt: '', updatedAt: '', local: true, sourceNodeId: '', sourceNodeLabel: '',
+        stale: false, autoDays: 0, dueAt: '', runId: '', error: ''
+      };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'GET' && path === '/api/tasks/board/config') {
+      const payload: BoardConfigBody = {
+        autoDays: 0, options: [0, 7, 30, 90], generatedAt: '', dueAt: '', stale: false,
+        running: false, runId: '', local: true, sourceNodeLabel: ''
+      };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'POST' && (path === '/api/tasks/board/refresh' || path === '/api/tasks/board/complete')) {
+      return WebAppScheme.unsupported('任务看板由中枢生成，本机模式不可刷新或勾选');
+    }
+    if (method === 'GET' && path === '/api/trash') {
+      const payload: TrashPayload = { items: [] };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'GET' && path === '/api/update/state') {
+      const payload: UpdateStateBody = {
+        supported: false, reason: '鸿蒙端通过应用市场更新', desktop: false,
+        currentVersion: '1.5.26', commit: '', imageTag: '', busy: false, containerName: ''
+      };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'GET' && path === '/api/sync/status') {
+      const payload: SyncStatusBody = { enabled: false, role: 'none', pending: 0, peers: [] };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'GET' && path === '/api/sync/log') {
+      const payload: SyncLogBody = { logs: [], hasMore: false };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'GET' && path === '/api/graph') {
+      return WebAppScheme.json(200, await this.graph(query));
+    }
+    if (method === 'POST' && path.startsWith('/api/pages/') && path.endsWith('/archive')) {
+      const id = path.substring('/api/pages/'.length, path.length - '/archive'.length);
+      await Repo.archivePage(id, true);
+      const payload: OkPayload = { ok: true };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'POST' && path.startsWith('/api/pages/') && path.endsWith('/unarchive')) {
+      const id = path.substring('/api/pages/'.length, path.length - '/unarchive'.length);
+      await Repo.archivePage(id, false);
+      const payload: OkPayload = { ok: true };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'DELETE' && path.startsWith('/api/pages/') &&
+      path.lastIndexOf('/') === '/api/pages/'.length - 1) {
+      const id = path.substring('/api/pages/'.length);
+      await Repo.deletePage(id);
+      const payload: OkPayload = { ok: true };
+      return WebAppScheme.json(200, payload);
+    }
     if (method === 'GET' && path.startsWith('/api/pages/by-title/')) {
       const title = decodeURIComponent(path.substring('/api/pages/by-title/'.length));
       const pages = await Repo.listPages('');
@@ -442,6 +672,196 @@ export class WebAppScheme {
       const payload: ErrorPayload = { error: e instanceof Error ? e.message : '新建失败' };
       return WebAppScheme.json(500, payload);
     }
+  }
+
+  private static unsupported(message: string): ReplyBody {
+    const payload: UnsupportedBody = { error: message };
+    return WebAppScheme.json(501, payload);
+  }
+
+  /** 运行时能力位：本机 / 成员模式不跑 Agent，中枢绑定后才出现 Agent 相关入口 */
+  private capabilities(): CapabilitiesPayload {
+    const mode = Session.instance.mode;
+    const hasHub = mode === 'hub' || mode === 'member';
+    const features: CapabilityFeatures = {
+      agent: hasHub,
+      agentAdmin: false,
+      agentConsole: false,
+      videoConfig: false,
+      agentAccess: false,
+      jobs: false,
+      onlyOffice: false,
+      serverUpdate: false,
+      apkUpdate: false,
+      ddns: false,
+      backup: false,
+      fileExtraction: false
+    };
+    const payload: CapabilitiesPayload = {
+      runtime: 'harmony-local',
+      localFirst: true,
+      agentMode: hasHub ? 'hub' : 'unavailable',
+      nativeActions: ['share-text', 'share-file', 'file-picker', 'voice-record', 'export'],
+      syncRoles: ['none', 'member'],
+      features: features
+    };
+    return payload;
+  }
+
+  private static async searchPayload(q: string): Promise<SearchPayload> {
+    const hits = await Repo.search(q);
+    const pages = await Repo.listPages('');
+    const byId = new Map<string, PageMeta>();
+    for (const page of pages) byId.set(page.id, page);
+    const out: WebSearchHit[] = [];
+    for (const hit of hits) {
+      const isFile = hit.type === 'file';
+      const meta = byId.get(hit.id);
+      const ageDays = meta === undefined ? 0 : Math.floor(
+        (Date.now() - new Date(meta.updated_at).getTime()) / 86400000);
+      const mapped: WebSearchHit = {
+        refType: isFile ? 'file' : 'page',
+        refId: hit.id,
+        title: hit.title,
+        path: hit.path,
+        heading: '',
+        snippet: hit.snippet,
+        score: 0,
+        evidence: ['关键词'],
+        updated_at: hit.updated_at,
+        type: meta === undefined ? '' : meta.type,
+        tags: meta === undefined ? [] : meta.tags,
+        ageDays: ageDays
+      };
+      out.push(mapped);
+    }
+    const payload: SearchPayload = { hits: out };
+    return payload;
+  }
+
+  private async inboxPayload(): Promise<InboxPayload> {
+    const items = await Repo.local.inboxItems();
+    for (const item of items) {
+      if (item.status === undefined || item.status === '') item.status = 'pending';
+      if (item.capability === undefined) item.capability = WebAppScheme.capabilityOf(item.ext);
+      if (item.mtime === undefined) {
+        const parsed = Date.parse(item.updated_at);
+        item.mtime = Number.isNaN(parsed) ? Date.now() : parsed;
+      }
+    }
+    const counts: InboxCounts = {
+      all: items.length,
+      pending: 0,
+      converted: 0,
+      adopted: 0,
+      converting: 0,
+      failed: 0
+    };
+    for (const item of items) {
+      const status = item.status === undefined ? 'pending' : item.status;
+      if (status === 'converted') counts.converted += 1;
+      else if (status === 'adopted') counts.adopted += 1;
+      else if (status === 'converting') counts.converting += 1;
+      else if (status === 'failed') counts.failed += 1;
+      else counts.pending += 1;
+    }
+    const payload: InboxPayload = {
+      dir: '收集箱',
+      derivedDir: '收集箱/转换结果',
+      counts: counts,
+      items: items
+    };
+    return payload;
+  }
+
+  private static capabilityOf(ext: string): string {
+    const value = ext.toLowerCase();
+    if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(value)) return 'agent-only';
+    if (['mp4', 'mov', 'mkv', 'webm', 'mp3', 'm4a', 'wav'].includes(value)) return 'video';
+    if (['md', 'txt', 'csv', 'json', 'html', 'xml', 'log', 'pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt'].includes(value)) return 'convert';
+    return '';
+  }
+
+  /** 本机图谱：从页面正文的 [[双链]] 现算节点与边（死链画成 dead: 节点） */
+  private async graph(query: url.URLSearchParams): Promise<GraphPayload> {
+    const pages = await Repo.local.allPages();
+    const visible = pages.filter((p: PageMeta): boolean => !p.path.startsWith('AIWorks/'));
+    const byTitle = new Map<string, PageMeta>();
+    for (const page of visible) byTitle.set(page.title.toLowerCase(), page);
+    const nodes: GraphNode[] = [];
+    const ids = new Set<string>();
+    for (const page of visible) {
+      nodes.push({
+        id: page.id,
+        label: page.title,
+        group: page.type,
+        raw: page.path.startsWith('原始资料/'),
+        words: page.word_count,
+        tags: page.tags,
+        updatedAt: page.updated_at === undefined ? '' : page.updated_at.substring(0, 10)
+      });
+      ids.add(page.id);
+    }
+    const edges: GraphEdge[] = [];
+    const dead = new Set<string>();
+    const rows = await Repo.local.pageLinkRows(400);
+    const linkRe = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
+    for (const row of rows) {
+      if (!ids.has(row.id)) continue;
+      // 代码块 / 行内代码里的 [[...]] 只是示例，不当作双链
+      const text = row.content.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`]*`/g, ' ');
+      linkRe.lastIndex = 0;
+      let match = linkRe.exec(text);
+      while (match !== null) {
+        const title = match[1].trim();
+        if (title !== '') {
+          const target = byTitle.get(title.toLowerCase());
+          if (target !== undefined && ids.has(target.id)) {
+            if (target.id !== row.id) {
+              const edge: GraphEdge = { from: row.id, to: target.id };
+              edges.push(edge);
+            }
+          } else {
+            const deadId = 'dead:' + title;
+            if (!dead.has(deadId)) {
+              dead.add(deadId);
+              nodes.push({
+                id: deadId, label: title, group: 'dead', raw: false, words: 0,
+                tags: [], updatedAt: ''
+              });
+            }
+            const edge: GraphEdge = { from: row.id, to: deadId };
+            edges.push(edge);
+          }
+        }
+        match = linkRe.exec(text);
+      }
+    }
+    // 局部模式：scope=page 时只保留该页 2 跳内的节点（简化：保留直接邻居）
+    const scope = query.get('scope');
+    const centerId = query.get('id');
+    if (scope === 'page' && centerId !== null) {
+      const keep = new Set<string>([centerId]);
+      for (const edge of edges) {
+        if (edge.from === centerId) keep.add(edge.to);
+        if (edge.to === centerId) keep.add(edge.from);
+      }
+      const keptNodes = nodes.filter((n: GraphNode): boolean => keep.has(n.id));
+      const keptEdges = edges.filter((e: GraphEdge): boolean =>
+        keep.has(e.from) && keep.has(e.to));
+      const payload: GraphPayload = {
+        nodes: keptNodes,
+        edges: keptEdges,
+        meta: { totalPages: visible.length, returnedPages: keptNodes.length, truncated: false }
+      };
+      return payload;
+    }
+    const payload: GraphPayload = {
+      nodes: nodes,
+      edges: edges,
+      meta: { totalPages: visible.length, returnedPages: nodes.length, truncated: false }
+    };
+    return payload;
   }
 
   private static json(status: number, payload: Object): ReplyBody {

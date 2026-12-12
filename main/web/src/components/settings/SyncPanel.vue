@@ -553,7 +553,7 @@ import { cameraScanSupport } from '../../lib/qrScan';
 import { pendingJoinLink, takePendingJoinLink } from '../../lib/joinLink';
 import SecretField from '../SecretField.vue';
 import { BACKGROUND_SYNC_MINUTES, backgroundSyncView, type BackgroundSyncState } from '../../lib/backgroundSync';
-import { useRuntimeCapabilities } from '../../lib/capabilities';
+import { useRuntimeCapabilities, isLocalShellRuntime } from '../../lib/capabilities';
 import { useSyncStore } from '../../stores/sync';
 import { useServerUpdateStore } from '../../stores/serverUpdate';
 
@@ -871,7 +871,7 @@ const connectionLabel = computed(() => {
   // 中枢不主动连别人（members 连它），connected 恒为 false：这里按角色说话，
   // 否则中枢设置页会顶着一行红字「未连接」，与「中枢运行中」的徽标自相矛盾
   if (status.value?.role === 'hub') return '中枢运行中';
-  if (capabilities.value.runtime !== 'android-local') {
+  if (!isLocalShellRuntime(capabilities.value.runtime)) {
     if (!status.value?.connected) return '未连接';
     // 首次接入要先把整库对账拉全、再从水位补拉，可能持续数分钟：这期间中枢已连上、
     // 内容正在进来，只显示「未连接」会让用户以为没生效（重启后水位已推进才变正常）

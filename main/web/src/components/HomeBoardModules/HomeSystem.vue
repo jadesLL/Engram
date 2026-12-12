@@ -63,7 +63,7 @@ import { APP_VERSION } from '../../version.ts';
 import { useAppStore } from '../../stores/app';
 import { openJobsDrawer } from '../../lib/jobsDrawer';
 import { useSyncStore } from '../../stores/sync';
-import { useRuntimeCapabilities } from '../../lib/capabilities';
+import { useRuntimeCapabilities, isLocalShellRuntime } from '../../lib/capabilities';
 import { formatCount } from '../../lib/homeBoardData.ts';
 import { formatSyncTime, syncStatusView } from '../../lib/syncStatus';
 
@@ -98,6 +98,7 @@ onUnmounted(() => sync.unsubscribe());
 const runtimeLabel = computed(() => {
   const kind = capabilities.value.runtime;
   if (kind === 'android-local') return '手机本地服务';
+  if (kind === 'harmony-local') return '鸿蒙本地服务';
   if (kind === 'desktop') return '桌面端本地服务';
   return '服务器 / Docker';
 });
@@ -124,7 +125,7 @@ const jobs = computed<JobsView>(() => {
 /** 同步：把状态模型的五档压成一行短词；右侧只留最近同步 / 在线成员 / 去开启 */
 const syncView = computed<SystemRowView>(() => {
   const status = sync.status;
-  const state = syncStatusView(status, { androidLocal: capabilities.value.runtime === 'android-local' });
+  const state = syncStatusView(status, { androidLocal: isLocalShellRuntime(capabilities.value.runtime) });
   if (!state) {
     return { value: '未配置', note: '去配置', tone: 'muted', hint: '还没配置多端同步，点这里去设置' };
   }

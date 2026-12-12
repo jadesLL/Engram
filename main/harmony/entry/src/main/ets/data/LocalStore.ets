@@ -420,6 +420,17 @@ export class LocalStore {
     return this.readText(this.brain + '/' + path);
   }
 
+  /** 收集箱条目移入 .trash 并从索引移除（本机模式删除原件）。 */
+  async deleteInboxFile(rel: string): Promise<void> {
+    if (!rel.startsWith('收集箱/')) throw new Error('只能删除收集箱内的文件');
+    const src = this.brain + '/' + rel;
+    const name = rel.substring(rel.lastIndexOf('/') + 1);
+    const stored = '.trash/' + Date.now().toString() + '-' + name;
+    this.moveFile(src, this.brain + '/' + stored);
+    await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [rel]);
+    await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
+  }
+
   async pageRevision(path: string): Promise<number> {
     const rs = await this.requireStore().querySql('SELECT sync_revision FROM pages WHERE path=?', [path]);
     let rev = 0;
@@ -607,6 +618,7 @@ export class LocalStore {
           size: stat.size,
           ext: this.extName(name),
           updated_at: new Date(stat.mtime * 1000).toISOString(),
+          mtime: stat.mtime * 1000,
           kind: this.kindOfExt(this.extName(name))
         });
       }

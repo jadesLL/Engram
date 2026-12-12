@@ -78,7 +78,7 @@ import { api } from '../../api';
 import SecretField from '../SecretField.vue';
 import SettingsGroup from './SettingsGroup.vue';
 import { useAuthStore } from '../../stores/auth';
-import { useRuntimeCapabilities } from '../../lib/capabilities';
+import { useRuntimeCapabilities, isLocalShellRuntime } from '../../lib/capabilities';
 import { biometricStatus, forgetPassword } from '../../lib/biometric';
 import { useSettingsAnchorVisible } from '../../lib/settingsNavVisibility';
 
@@ -145,7 +145,7 @@ const directCopied = ref(false);
 /** 组是否存在：Android 本地版没有直连/隧道这条链路；服务端没通告直连地址时也没有可讲的内容。
  *  探测中（loading）也按不存在算——否则隧道部署下导航里会先闪出一条「连接通道」再消失。 */
 const connectionVisible = computed(
-  () => capabilities.value.runtime !== 'android-local'
+  () => !isLocalShellRuntime(capabilities.value.runtime)
     && (connState.value === 'direct' || connState.value === 'tunnel-ok' || connState.value === 'tunnel'),
 );
 // 导航里的「连接通道」与上面的渲染条件同源（隐藏时二级项一起消失）
@@ -226,7 +226,7 @@ function switchToDirect() {
 
 onMounted(async () => {
   await loadCapabilities();
-  if (capabilities.value.runtime !== 'android-local') probeConn();
+  if (!isLocalShellRuntime(capabilities.value.runtime)) probeConn();
 });
 </script>
 

@@ -30,6 +30,7 @@
       <div class="setting-actions">
         <span v-if="updateStatus" class="setting-value" :class="updateStatusTone">{{ updateStatus }}</span>
         <button
+          v-if="updateMode !== 'market'"
           class="btn"
           :class="{ primary: updatePrimary }"
           type="button"
@@ -65,7 +66,7 @@ import {
   friendlyApplyError,
 } from '../../lib/applyUpdate';
 import { useAppUpdateStore } from '../../stores/appUpdate';
-import { useRuntimeCapabilities } from '../../lib/capabilities';
+import { useRuntimeCapabilities, isHarmonyRuntime } from '../../lib/capabilities';
 
 /**
  * 「本机应用 → 版本信息」分组。
@@ -127,6 +128,8 @@ const runtimeForm = computed(() => {
       return '桌面端 · 浏览器访问';
     case 'android-local':
       return 'Android 应用';
+    case 'harmony-local':
+      return 'HarmonyOS 应用';
     default:
       return '服务器部署';
   }
@@ -146,7 +149,7 @@ const versionNote = computed(() => {
 });
 
 /* ---------- 本机软件更新 ---------- */
-type UpdateMode = 'source' | 'installer' | 'prebuilt' | 'android' | 'server' | 'browser' | 'unknown';
+type UpdateMode = 'source' | 'installer' | 'prebuilt' | 'android' | 'server' | 'browser' | 'market' | 'unknown';
 
 const updateMode = ref<UpdateMode>('unknown');
 const updateChecking = ref(false);
@@ -184,6 +187,8 @@ const updateHint = computed(() => {
       return '浏览器访问桌面本地服务：更新入口在「版本与更新 → 桌面端更新」。';
     case 'server':
       return '服务器部署：更新需要重建容器，到「版本与更新 → 服务器更新」执行。';
+    case 'market':
+      return '鸿蒙端通过应用市场更新：新版本在 AppGallery 内部测试 / 应用市场里安装，应用内不下载安装包。';
     default:
       return '正在识别运行形态…';
   }
@@ -404,6 +409,9 @@ onMounted(async () => {
         /* 主进程未就绪时忽略，版本号照常显示 */
         updateMode.value = capabilities.value.runtime === 'android-local' ? 'android' : 'browser';
       });
+  } else if (isHarmonyRuntime(capabilities.value.runtime)) {
+    // 鸿蒙端只能走应用市场（AGC 内部测试 / AppGallery）更新，应用内不做下载安装
+    updateMode.value = 'market';
   } else if (capabilities.value.runtime === 'android-local') {
     updateMode.value = 'android';
     void appUpdate.refresh();

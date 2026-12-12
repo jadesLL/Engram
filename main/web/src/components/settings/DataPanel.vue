@@ -115,7 +115,7 @@ import { api } from '../../api';
 import { useAppStore } from '../../stores/app';
 import SettingsGroup from './SettingsGroup.vue';
 import { confirmWithPassword } from '../../lib/dangerConfirm';
-import { useRuntimeCapabilities } from '../../lib/capabilities';
+import { useRuntimeCapabilities, isLocalShellRuntime } from '../../lib/capabilities';
 
 const app = useAppStore();
 const { capabilities, load: loadCapabilities } = useRuntimeCapabilities();
@@ -129,7 +129,7 @@ const dirMsg = ref('');
 const dirOk = ref(false);
 /** 局域网访问：桌面端默认关闭（只监听 127.0.0.1），当中枢时在「同步群组」里开启 */
 const lanAccess = ref(false);
-const isAndroidLocal = computed(() => capabilities.value.runtime === 'android-local');
+const isAndroidLocal = computed(() => isLocalShellRuntime(capabilities.value.runtime));
 onMounted(async () => {
   await loadCapabilities();
   if (!wikiDesktop) return;
@@ -278,7 +278,7 @@ async function onRestoreFile(ev: Event) {
       backupOk.value = true;
       backupMsg.value = '备份已暂存，正在重启本地服务使其生效…';
       await wikiDesktop.restartServer();
-    } else if (capabilities.value.runtime === 'android-local') {
+    } else if (isLocalShellRuntime(capabilities.value.runtime)) {
       backupOk.value = true;
       backupMsg.value = '备份已恢复，本地索引已重建。';
       app.bumpSidebar();
