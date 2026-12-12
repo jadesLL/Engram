@@ -98,8 +98,13 @@ export class Nav {
   static handleBack(): boolean {
     // ArkWeb 内容页：先把页面历史退完，再退原生导航栈（与安卓 WebView 一致）
     const webBack = WebContentBack.goBack();
-    console.info('[nav] back depth=' + Nav.depth().toString() + ' web=' + (webBack ? 'consumed' : 'none'));
     if (webBack) return true;
+    // 栈底但不在首页（例如从底部 Tab 直接进的网页内容）：退回首页，
+    // 不要直接退到后台——否则网页内容隐藏原生 chrome 后没有回到设置/首页的路径
+    if (Nav.depth() <= 1 && Nav.current().route !== 'home') {
+      Nav.tab('home');
+      return true;
+    }
     return Nav.confirmBack();
   }
 }
