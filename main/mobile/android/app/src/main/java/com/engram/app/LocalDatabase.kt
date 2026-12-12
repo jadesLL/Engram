@@ -661,20 +661,29 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
             while (c.moveToNext()) {
                 val path = c.getString(1)
                 if (recursive || !path.removePrefix(prefix).contains('/')) out.put(JSONObject().apply {
+                    val updatedAt = c.getString(5)
                     put("id", c.getString(0)); put("path", path); put("name", c.getString(2)); put("ext", c.getString(3))
-                    put("size", c.getLong(4)); put("updated_at", c.getString(5)); put("distilled", distilled.contains(path))
+                    put("size", c.getLong(4)); put("updated_at", updatedAt); put("distilled", distilled.contains(path))
+                    // 侧栏「创建时间」排序需要 created_at：没有页行的资料只能用文件时间兜底
+                    // （Android 的 File 没有 birthtime，和 server 的 birthtime 缺失分支同口径；
+                    //  文件缺失时 lastModified 为 0，退回 updated_at，别排成 1970）
+                    val createdMs = safe(path).lastModified()
+                    put("created_at", if (createdMs > 0) Instant.ofEpochMilli(createdMs).toString() else updatedAt)
                     put("legacy", legacy)
                 })
             }
         }
-        readableDatabase.rawQuery("SELECT id,path FROM pages WHERE deleted=0 AND path LIKE ? ORDER BY title", arrayOf("$prefix%")) .use { c ->
+        readableDatabase.rawQuery("SELECT id,path,created_at FROM pages WHERE deleted=0 AND path LIKE ? ORDER BY title", arrayOf("$prefix%")) .use { c ->
             while (c.moveToNext()) {
                 val path = c.getString(1)
                 if (recursive || !path.removePrefix(prefix).contains('/')) {
                     val file = safe(path)
                     out.put(JSONObject().put("id", c.getString(0)).put("pageId", c.getString(0)).put("path", path)
                         .put("name", file.name).put("ext", file.extension.lowercase()).put("size", file.length())
-                        .put("updated_at", Instant.ofEpochMilli(file.lastModified()).toString()).put("distilled", distilled.contains(path))
+                        .put("updated_at", Instant.ofEpochMilli(file.lastModified()).toString())
+                        // md 的创建时间与 Wiki 侧栏同一口径：pages 行里持久化的创建日期
+                        .put("created_at", c.getString(2))
+                        .put("distilled", distilled.contains(path))
                         .put("legacy", legacy))
                 }
             }

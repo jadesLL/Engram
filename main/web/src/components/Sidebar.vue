@@ -644,6 +644,7 @@ import {
   type SidebarFullColumnKey,
   type SidebarFullFileMark,
 } from '../lib/sidebarFull';
+import { sortSidebarList as sortList } from '../lib/sidebarSort';
 import Icon from './Icon.vue';
 import PageRow from './PageRow.vue';
 import FileRow from './FileRow.vue';
@@ -1558,26 +1559,6 @@ function toggleFullGroups() {
 
 function toggle(key: string) {
   collapsed.value[key] = !collapsed.value[key];
-}
-
-/** 排序：Wiki 页面与原始资料可调（名称/时间），AI 整理日志固定时间最近的在上 */
-function sortList(list: any[], mode: string): any[] {
-  const sorted = [...list];
-  const nameOf = (x: any) => x.title || x.name || '';
-  switch (mode) {
-    case 'name-asc':
-      return sorted.sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'zh-CN'));
-    case 'name-desc':
-      return sorted.sort((a, b) => nameOf(b).localeCompare(nameOf(a), 'zh-CN'));
-    case 'updated-desc':
-      return sorted.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
-    case 'created-desc':
-      return sorted.sort((a, b) =>
-        (b.created_at || b.updated_at || '').localeCompare(a.created_at || a.updated_at || '')
-      );
-    default:
-      return sorted;
-  }
 }
 
 watch(sortFiles, () => {

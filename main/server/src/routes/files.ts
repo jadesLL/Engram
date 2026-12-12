@@ -43,6 +43,15 @@ const CONTENT_TYPES: Record<string, string> = {
   svg: 'image/svg+xml',
 };
 
+/** 文件系统创建时间：Windows / ext4 有 birthtime；不支持 birthtime 的文件系统会给
+ *  1970 epoch 或与 mtime 相同，这种值不能当真排序依据，退回 mtime。 */
+function fileCreatedAt(stat: fs.Stats): string {
+  const birth = stat.birthtime;
+  return birth && Number.isFinite(birth.getTime()) && birth.getTime() > 0
+    ? birth.toISOString()
+    : stat.mtime.toISOString();
+}
+
 /*
  * 重依赖按需加载：pipeline/fileExtraction 静态 import 了 pdfjs-dist，pipeline/office
  * （经 docx.ts）静态 import 了 xlsx / mammoth，jszip 也是纯导出用的包——这些都不该在
@@ -169,9 +178,11 @@ export async function fileRoutes(app: FastifyInstance) {
     // 「已提炼」一次查库打标：逐文件 isDistilledPath 是每行一次 EXISTS 子查询，
     // 资料多时整页要跑几百次（与 pipeline/rawFiles.ts 同一口径，语义完全一致）
     const distilled = distilledSourcePaths();
-    const pageIdByPath = new Map<string, string>();
-    for (const row of db.prepare(`SELECT id, path FROM pages WHERE deleted = 0`).all() as { id: string; path: string }[]) {
-      pageIdByPath.set(row.path, String(row.id));
+    // md 文件同时取 pages 行的创建时间：侧栏「创建时间」排序用它，没有页行（还没入索引）
+    // 或非 md 资料才回落到文件系统创建时间。只查 id 会让「创建时间」退化成更新时间。
+    const pageMetaByPath = new Map<string, { id: string; created_at: string }>();
+    for (const row of db.prepare(`SELECT id, path, created_at FROM pages WHERE deleted = 0`).all() as { id: string; path: string; created_at: string }[]) {
+      pageMetaByPath.set(row.path, { id: String(row.id), created_at: String(row.created_at || '') });
     }
     const extractionByPath = new Map<string, any>();
     for (const row of db
@@ -196,7 +207,8 @@ export async function fileRoutes(app: FastifyInstance) {
       let stat: fs.Stats;
       try { stat = fs.statSync(abs); } catch { return; }
       const ext = path.extname(name).slice(1).toLowerCase();
-      const pageId = ['md', 'markdown'].includes(ext) ? pageIdByPath.get(rel) : undefined;
+      const pageMeta = ['md', 'markdown'].includes(ext) ? pageMetaByPath.get(rel) : undefined;
+      const pageId = pageMeta?.id;
       const extraction = extractionByPath.get(rel);
       const readable = ['md', 'markdown'].includes(ext)
         || ['completed', 'partial'].includes(extraction?.status)
@@ -204,6 +216,9 @@ export async function fileRoutes(app: FastifyInstance) {
       out.push({
         name, path: rel, ext, size: stat.size,
         updated_at: stat.mtime.toISOString(),
+        // 创建时间：md 用 pages 行的创建日期（与 Wiki 侧栏同一口径），其余取文件系统
+        // birthtime（upload/分享进来的资料），拿不到 birthtime 才回落到 mtime
+        created_at: pageMeta?.created_at || fileCreatedAt(stat),
         pageId,
         // 该 md 父项引用的图片张数（侧栏右键「查看引用图片」的徽标）
         assetCount: pageId ? assetCounts.get(String(pageId)) || 0 : 0,

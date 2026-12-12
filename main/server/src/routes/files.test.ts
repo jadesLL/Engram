@@ -45,6 +45,7 @@ test('/api/files/list：distilled 批量预取后逐文件标记仍准确，响�
   fs.mkdirSync(safeJoin('原始资料/文档'), { recursive: true });
   fs.writeFileSync(safeJoin('原始资料/文档/已提炼资料.md'), '# 已提炼资料\n');
   fs.writeFileSync(safeJoin('原始资料/文档/未提炼资料.md'), '# 未提炼资料\n');
+  fs.writeFileSync(safeJoin('原始资料/文档/会议记录.txt'), '会议记录\n');
   // 已提炼 = 存在 active 的来源版本（或 active 页面贡献），与 isDistilledPath 同口径
   db.prepare(
     `INSERT INTO source_versions(id, path, content_hash, status, created_at)
@@ -65,15 +66,22 @@ test('/api/files/list：distilled 批量预取后逐文件标记仍准确，响�
   const files = res.json().files as any[];
   const distilled = files.find((f) => f.path === '原始资料/文档/已提炼资料.md');
   const fresh = files.find((f) => f.path === '原始资料/文档/未提炼资料.md');
+  const txt = files.find((f) => f.path === '原始资料/文档/会议记录.txt');
   assert.equal(distilled?.distilled, true, '有 active 来源版本的资料要标成已提炼');
   assert.equal(distilled?.pageId, 'pg-1', 'md 仍要带 pages 行的 id');
   assert.equal(fresh?.distilled, false, '没有账本记录的资料不得标成已提炼');
+
+  // 「创建时间」排序依赖 created_at：md 取 pages 行（与 Wiki 同一口径），
+  // 非 md 取文件系统创建时间；缺失时侧栏会退化成与「更新时间」同一顺序
+  assert.equal(distilled?.created_at, '2026-01-01', 'md 的创建时间来自 pages 行');
+  assert.ok(!Number.isNaN(Date.parse(fresh?.created_at)), '未入索引的 md 也要有可解析的创建时间');
+  assert.ok(!Number.isNaN(Date.parse(txt?.created_at)), '非 md 资料也要有可解析的创建时间');
 
   // 响应形状是 web 契约（Sidebar / homeBoard 按这些字段渲染）：批量改造不得增删字段
   assert.deepEqual(
     Object.keys(distilled).sort(),
     [
-      'assetCount', 'distilled', 'ext', 'extractionError', 'extractionMethod',
+      'assetCount', 'created_at', 'distilled', 'ext', 'extractionError', 'extractionMethod',
       'extractionOcrPages', 'extractionPageCount', 'extractionSkippedPages',
       'extractionStatus', 'legacy', 'name', 'pageId', 'path', 'readable', 'size', 'updated_at',
     ].sort(),
