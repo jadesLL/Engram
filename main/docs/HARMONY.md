@@ -84,6 +84,13 @@ DEVECO_HOME="/d/DevEco Studio" bash scripts/build-harmony.sh
 - 本地 `local.properties` 不入库；DevEco 用 IDE 里配置的 HarmonyOS SDK，命令行脚本用 `DEVECO_SDK_HOME` 指向 DevEco 自带 SDK。
 - 资源与页面清单：`entry/src/main/resources/base/profile/main_pages.json`。
 
+### 4.4 常见构建报错
+
+- `The root node is not yet available for build`：API 26 仍用 `modelVersion 5.0.0`，或 DevEco 还缓存着旧的 hvigor 5.19（日志里出现 `C:\HarmonyOS	ools\hvigor`）。确认 `hvigor-config.json5` / `oh-package.json5` 是 `6.0.0`，然后重启 DevEco 或 `File → Invalidate Caches` 让它加载自带 hvigor 6.26。
+- `The intersection of the system capability sets ... is empty`：`deviceTypes` 里混入了 OpenHarmony 的 `default`；HarmonyOS 真机构建只保留 `phone / tablet / 2in1`。
+- `spawn java ENOENT`：命令行打包找不到 Java；用 `scripts/build-harmony.sh`（会自动加入 DevEco JBR），或在 DevEco 里构建。
+- Build 面板里仍是旧时间戳的 `BUILD FAILED`：那是切换配置前的历史输出；同步/重新构建成功后会刷新，不需要改代码。
+
 ## 5. 运行验收记录（2026-12-11）
 
 验收环境：OpenHarmony 7.0（x86_64）phone QEMU 镜像 + OpenHarmony 5.0 API 12 SDK 编译的 HAP，用 OpenHarmony 调试证书签名后 `hdc install`。屏幕 400×800 / 700×800 / 1100×700 三档，均通过 `uitest screenCap` 截图核对。
