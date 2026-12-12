@@ -24,6 +24,7 @@ main/harmony/
 │   └── hvigorfile.ts
 ├── scripts/build-harmony.sh     # 用 DevEco 自带 SDK/hvigor/JBR 编译 HarmonyOS 7 HAP（未签名）
 ├── scripts/build-harmony-release.sh  # release 签名：HAP + AGC 可上传的 .app
+├── scripts/install-harmony-wireless.sh # 无线调试/USB 覆盖安装 Debug HAP（hdc install -r，保留全部已同步文件）
 ├── build-profile.json5          # default = HarmonyOS 7 / API 26.0.1
 └── oh-package.json5
 ```
@@ -52,8 +53,15 @@ main/harmony/
 1. 安装 **DevEco Studio 26.0.1**（自带 HarmonyOS 26.0.1 / API 26 SDK 与 hvigor 6.26）。
 2. 用 DevEco 打开 `main/harmony/`（不是 `main/`，也不是 `entry/`）。
 3. `File → Project Structure → Signing Configs`：登录华为账号 → **Automatically generate signature** → 选择已连接真机。华为真机必须用华为调试证书/Profile，OpenHarmony 测试证书签的包装不上。
-4. 构建产品选 **default**，模块选 **entry**；直接 Run 即可编译、签名并安装。
-5. 首次启动进入连接页：可「仅本机使用」，或填中枢地址 + 密码 / 成员令牌。
+4. **无线调试连接真机**：手机与电脑连同一 Wi-Fi，手机「设置 → 系统和更新 → 开发者选项」打开 **无线调试** 并记下 `IP:端口`，在 DevEco Studio 菜单 `Tools → IP Connection` 连接（或命令行 `hdc tconn <IP:端口>`）。
+5. 构建产品选 **default**，模块选 **entry**；确认 `Run → Edit Configurations... → entry` 已勾选 **Keep Application Data**（DevEco Studio 26.0.1 默认已勾选，覆盖安装时不会卸载旧包，本机 `filesDir/engram/brain`、`engram.db` 与 `Prefs` 增量游标 `syncCursor` 全部保留，不会重新全量同步）。直接 **Run** 即可编译、签名并无线安装。
+6. 首次启动进入连接页：可「仅本机使用」，或填中枢地址 + 密码 / 成员令牌。
+
+> 说明：AGC 内部测试包用的是 **Release 签名**，与本地调试用的 **Debug 签名**证书不同。若手机上先前装过 AGC 内部测试版，第一次切到本地 Debug 版时需要手动卸载旧包一次（`local` 模式先做整库备份）；此后保持同一套 Debug 签名覆盖安装都会保留全部已同步文件。命令行无线安装也可直接跑：
+> ```bash
+> cd main/harmony
+> bash scripts/install-harmony-wireless.sh <手机IP>:<端口>
+> ```
 
 ### 4.2 命令行编译验证
 
@@ -94,7 +102,7 @@ DEVECO_HOME="/d/DevEco Studio" bash scripts/build-harmony.sh
 
 ### 4.5 真机分发与随时更新
 
-开发调试用 DevEco Run / `hdc install` 都可以，但真机要「随时更新」必须走应用市场：普通 HarmonyOS 应用没有静默安装 HAP 的权限。当前采用 **AppGallery Connect 内部测试**：首次通过测试链接安装，之后在 AppGallery 上传新版本即可升级，不需要再连电脑。
+开发调试用 DevEco Run（保留 `Keep Application Data`）或 `bash scripts/install-harmony-wireless.sh <IP:端口>`（内部强制 `hdc install -r` 覆盖安装、不卸载，保留全部已同步文件）都可以，但真机脱离电脑「随时更新」必须走应用市场：普通 HarmonyOS 应用没有静默安装 HAP 的权限。当前采用 **AppGallery Connect 内部测试**：首次通过测试链接安装，之后在 AppGallery 上传新版本即可升级，不需要再连电脑。
 
 AGC 只接受 `.app`（App Pack），不接受单个 `.hap`。构建并签名：
 
