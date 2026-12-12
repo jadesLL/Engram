@@ -9,6 +9,7 @@ import { SyncService } from '../data/SyncService';
 import { WindowChrome } from '../theme/WindowChrome';
 import { Notify } from '../data/Notify';
 import { AppLock } from '../data/AppLock';
+import { Prefs } from '../data/Prefs';
 import { handleIncomingWant } from '../data/AppLinks';
 
 const DOMAIN: number = 0x0001;
@@ -55,6 +56,8 @@ export default class EntryAbility extends UIAbility {
       const startedAt = Date.now();
       await LocalStore.instance.init(this.context);
       await Session.instance.init(this.context);
+      const arkWebContent = await Prefs.getBool('arkWebContent', true);
+      AppStorage.setOrCreate('arkWebContent', arkWebContent);
       await AppLock.init();
       if (AppLock.isEnabled() && Session.instance.configured) {
         // 冷启动先上锁；凭证不可用时锁屏上仍有系统验证入口和关闭说明。

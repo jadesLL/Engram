@@ -53,6 +53,7 @@ export struct ShellView {
   @StorageProp('cutoutRight') cutoutRight: number = 0;
   @StorageProp('syncDetail') syncDetail: string = '';
   @StorageLink('editorAgentDock') @Watch('onAgentDock') agentDock: boolean = false;
+  @StorageLink('arkWebContent') arkWebContent: boolean = true;
   @StorageProp('pendingRoute') @Watch('onPendingRoute') pendingRoute: string = '';
   @StorageProp('pendingShare') @Watch('onPendingShare') pendingShare: string = '';
   @StorageProp('pendingJoin') @Watch('onPendingJoin') pendingJoin: string = '';
@@ -115,6 +116,17 @@ export struct ShellView {
     return this.viewWidth < BP.medium;
   }
 
+  /** 阅读/编辑由 ArkWeb 内容层渲染（与 web/安卓同一份构建）；关闭时不显示原生壳层 chrome */
+  private webContent(): boolean {
+    if (!this.arkWebContent) return false;
+    const route = this.route();
+    return route === 'reader' || route === 'editor';
+  }
+
+  private hideChrome(): boolean {
+    return this.route() === 'webapp' || this.webContent();
+  }
+
   private expanded(): boolean {
     return this.viewWidth >= BP.expanded;
   }
@@ -155,14 +167,14 @@ export struct ShellView {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
-        if (this.route() !== 'webapp') {
+        if (!this.hideChrome()) {
           this.topBar()
         }
         Row() {
-          if (!this.compact() && this.route() !== 'webapp') {
+          if (!this.compact() && !this.hideChrome()) {
             this.rail()
           }
-          if (this.expanded() && this.route() !== 'webapp' && this.sidebarVisible()) {
+          if (this.expanded() && !this.hideChrome() && this.sidebarVisible()) {
             LibrarySidebar({
               refreshKey: this.navStackJson + ':' + this.treeVersion.toString(),
               paneWidth: 272,
@@ -180,7 +192,7 @@ export struct ShellView {
         .width('100%')
         .alignItems(VerticalAlign.Top)
 
-        if (this.compact() && this.route() !== 'webapp') {
+        if (this.compact() && !this.hideChrome()) {
           this.bottomTabs()
         }
       }
@@ -543,11 +555,17 @@ export struct ShellView {
     } else if (this.route() === 'library') {
       LibraryView({ refreshKey: this.navStackJson + ':' + this.treeVersion.toString() })
     } else if (this.route() === 'reader') {
-      ReaderView({ pageId: this.param() })
+      if (this.webContent()) {
+        WebAppView({ path: '/page/' + this.param() })
+      } else {
+        ReaderView({ pageId: this.param() })
+      }
     } else if (this.route() === 'reader-file') {
       FileReaderView({ path: this.param() })
     } else if (this.route() === 'editor') {
-      if (this.agentDock && !this.compact() && this.canDock()) {
+      if (this.webContent()) {
+        WebAppView({ path: '/page/' + this.param() })
+      } else if (this.agentDock && !this.compact() && this.canDock()) {
         Row() {
           Column() {
             EditorView({ pageId: this.param() })
