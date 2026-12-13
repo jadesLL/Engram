@@ -3,10 +3,15 @@
     <div v-if="open" class="qr-scanner" role="dialog" aria-modal="true" :aria-label="title">
       <div class="qr-scanner-card">
         <div class="qr-scanner-view">
-          <!-- 取景框：video 铺满，reticle 只是视觉引导（不参与识别） -->
-          <video ref="videoRef" class="qr-scanner-video" playsinline muted autoplay />
-          <div class="qr-scanner-reticle" aria-hidden="true" />
-          <canvas ref="canvasRef" class="qr-scanner-canvas" aria-hidden="true" />
+          <!-- 鸿蒙 ArkWeb（engram:// 自定义 scheme）不是安全上下文，拿不到摄像头：
+               扫码交给系统 ScanKit，这里只显示状态，结果由原生回传给 __engramScanResult -->
+          <p v-if="nativeMode" class="qr-scanner-error">已打开系统扫码，请对准中枢屏幕上的二维码</p>
+          <template v-else>
+            <!-- 取景框：video 铺满，reticle 只是视觉引导（不参与识别） -->
+            <video ref="videoRef" class="qr-scanner-video" playsinline muted autoplay />
+            <div class="qr-scanner-reticle" aria-hidden="true" />
+            <canvas ref="canvasRef" class="qr-scanner-canvas" aria-hidden="true" />
+          </template>
           <p v-if="errorText" class="qr-scanner-error">{{ errorText }}</p>
         </div>
         <div class="qr-scanner-text">
@@ -14,7 +19,7 @@
           <span>{{ hint }}</span>
         </div>
         <div class="qr-scanner-actions">
-          <button class="btn" type="button" :disabled="!ready" @click="switchCamera">换摄像头</button>
+          <button v-if="!nativeMode" class="btn" type="button" :disabled="!ready" @click="switchCamera">换摄像头</button>
           <button class="btn primary" type="button" @click="close">取消</button>
         </div>
       </div>
@@ -32,7 +37,7 @@
  * 返回键（安卓侧滑/返回）会先关掉这一层，见 registerBackHandler。
  */
 import { onUnmounted, ref, watch } from 'vue';
-import { cameraErrorMessage, cameraScanSupport, startCameraScan, type QrCameraSession } from '../../lib/qrScan';
+import { cameraErrorMessage, cameraScanSupport, nativeQrScanner, startCameraScan, type QrCameraSession } from '../../lib/qrScan';
 import { registerBackHandler } from '../../lib/androidBack';
 
 const props = withDefaults(defineProps<{
@@ -50,8 +55,29 @@ const videoRef = ref<HTMLVideoElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const errorText = ref('');
 const ready = ref(false);
+/** 鸿蒙 ArkWeb：摄像头不可用，已切到系统扫码（取景框让位，等原生回传结果） */
+const nativeMode = ref(false);
 let session: QrCameraSession | null = null;
 let unregisterBack: (() => void) | null = null;
+
+/** 原生扫码的回传入口：扫到结果 / 取消（系统扫码面板里返回）都收掉这一层 */
+function installNativeHandlers(): void {
+  window.__engramScanResult = (raw: string): void => {
+    if (!props.open) return;
+    nativeMode.value = false;
+    handleResult(String(raw || ''));
+  };
+  window.__engramScanCancel = (): void => {
+    if (!props.open) return;
+    nativeMode.value = false;
+    close();
+  };
+}
+
+function clearNativeHandlers(): void {
+  window.__engramScanResult = undefined;
+  window.__engramScanCancel = undefined;
+}
 
 /** 取到结果就收工：先关摄像头再交给上层（避免上层弹提示时相机还亮着） */
 function handleResult(text: string): void {
@@ -60,6 +86,23 @@ function handleResult(text: string): void {
 }
 
 async function startSession(): Promise<void> {
+  // 鸿蒙 ArkWeb 跑在自定义 scheme 下，不是安全上下文，navigator.mediaDevices 不存在；
+  // 壳层把系统 ScanKit 暴露为 __engramScan，扫码原文经 __engramScanResult 回传。
+  const native = nativeQrScanner();
+  if (native) {
+    nativeMode.value = true;
+    errorText.value = '';
+    ready.value = false;
+    installNativeHandlers();
+    try {
+      native.start();
+    } catch (e) {
+      nativeMode.value = false;
+      clearNativeHandlers();
+      errorText.value = '打不开系统扫码，请改用手动粘贴邀请链接。';
+    }
+    return;
+  }
   const support = cameraScanSupport();
   if (!support.supported) {
     errorText.value = support.reason;
@@ -97,7 +140,7 @@ function close(): void {
 }
 
 async function switchCamera(): Promise<void> {
-  if (!session) return;
+  if (nativeMode.value || !session) return;
   try {
     await session.switchCamera();
     ready.value = true;
@@ -117,6 +160,8 @@ watch(() => props.open, (open) => {
     unregisterBack?.();
     unregisterBack = null;
     stopSession();
+    nativeMode.value = false;
+    clearNativeHandlers();
   }
 }, { immediate: true });
 
@@ -124,6 +169,7 @@ onUnmounted(() => {
   unregisterBack?.();
   unregisterBack = null;
   stopSession();
+  clearNativeHandlers();
 });
 </script>
 

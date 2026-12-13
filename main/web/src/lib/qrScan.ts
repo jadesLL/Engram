@@ -48,6 +48,34 @@ function loadDecoder(): Promise<JsQrDecoder> {
   return decoderPromise;
 }
 
+/** 鸿蒙 ArkWeb 壳层暴露的系统扫码桥（main/harmony 的 ScanBridge.ets）。 */
+export interface NativeQrScanner {
+  start(): boolean | void;
+}
+
+declare global {
+  interface Window {
+    __engramScan?: NativeQrScanner;
+    /** 系统扫码结果回传（扫码原文） */
+    __engramScanResult?: (raw: string) => void;
+    /** 系统扫码取消 / 失败后回传，界面据此收回浮层 */
+    __engramScanCancel?: () => void;
+  }
+}
+
+/**
+ * 原生扫码可用时返回桥对象（鸿蒙整页网页版）。
+ *
+ * `engram://app/` 不是安全上下文，`navigator.mediaDevices` 不存在，网页自己开摄像头
+ * 必然失败；壳层把系统 ScanKit 暴露成 `__engramScan.start()`，结果异步回传。
+ * 浏览器 / 安卓 Capacitor 仍走 getUserMedia。
+ */
+export function nativeQrScanner(): NativeQrScanner | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = window.__engramScan;
+  return bridge && typeof bridge.start === 'function' ? bridge : null;
+}
+
 /** 这台设备/这个页面能不能调摄像头（不能时界面给出原因，而不是渲染一个点了没反应的按钮） */
 export function cameraScanSupport(): { supported: boolean; reason: string } {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {

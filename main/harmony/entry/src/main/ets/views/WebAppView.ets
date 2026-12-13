@@ -6,6 +6,7 @@ import { WebContentBack } from '../data/WebContentBack';
 import { picker } from '@kit.CoreFileKit';
 import { NativeShellBridge, PageExportBridge } from '../data/NativeBridge';
 import { BackupBridge } from '../data/BackupBridge';
+import { ScanBridge } from '../data/ScanBridge';
 import { T } from '../theme/Tokens';
 
 /**
@@ -27,6 +28,7 @@ export struct WebAppView {
   private controller: webview.WebviewController = new webview.WebviewController();
   private exportBridge: PageExportBridge | null = null;
   private backupBridge: BackupBridge | null = null;
+  private scanBridge: ScanBridge | null = null;
   private shellBridge: NativeShellBridge = new NativeShellBridge();
   private scheme: WebAppScheme | null = null;
 
@@ -36,6 +38,7 @@ export struct WebAppView {
     const context = getContext(this) as common.UIAbilityContext;
     this.exportBridge = new PageExportBridge(context);
     this.backupBridge = new BackupBridge(context);
+    this.scanBridge = new ScanBridge(context);
   }
 
   aboutToDisappear(): void {
@@ -105,6 +108,11 @@ export struct WebAppView {
             if (this.backupBridge !== null) {
               this.controller.registerJavaScriptProxy(this.backupBridge, '__engramBackup',
                 ['exportBackup', 'importBackup']);
+            }
+            // 自定义 scheme 不是安全上下文，网页拿不到摄像头；扫码交给系统 ScanKit
+            if (this.scanBridge !== null) {
+              this.scanBridge.attach(this.controller);
+              this.controller.registerJavaScriptProxy(this.scanBridge, '__engramScan', ['start']);
             }
           }
         })
