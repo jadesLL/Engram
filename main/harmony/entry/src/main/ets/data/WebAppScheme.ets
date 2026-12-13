@@ -242,6 +242,7 @@ interface SyncStatusBody {
   enabled: boolean;
   role: string;
   pending: number;
+  pendingPulls: number;
   peers: PageMeta[];
   hubUrl: string;
   deviceLabel: string;
@@ -335,8 +336,18 @@ interface BoardConfigBody {
   sourceNodeLabel: string;
 }
 
+interface SyncLogEntryReply {
+  id: number;
+  ts: string;
+  level: string;
+  event: string;
+  scope: string;
+  detail: string;
+  outcome: string;
+}
+
 interface SyncLogBody {
-  entries: string[];
+  entries: SyncLogEntryReply[];
   total: number;
   hasMore: boolean;
   newestId: number;
@@ -970,30 +981,65 @@ export class WebAppScheme {
       return WebAppScheme.json(200, payload);
     }
     if (method === 'GET' && path === '/api/sync/log') {
-      // 本机原型不落同步日志，但抽屉靠这份响应里的 status 显示连接/队列；
-      // 缺 status 时它永远停在「读取中…」，看起来像同步卡住了。
-      const byLevel: SyncLogLevelCounts = { info: 0, warn: 0, error: 0 };
-      const byScope: SyncLogScopeCounts = { hub: 0, member: 0, app: 0 };
-      const byOutcome: SyncLogOutcomeCounts = { changed: 0, none: 0, failed: 0 };
+      // 日志落在 LocalStore.sync_log（SyncService 每轮对账/推送都会写一条）：
+      // 抽屉靠这份响应里的 entries 与 status 显示内容，缺任何一项都会停在「读取中…」。
+      const rows = await LocalStore.instance.listSyncLog(200);
+      const entries: SyncLogEntryReply[] = [];
+      let info = 0;
+      let warn = 0;
+      let error = 0;
+      let changed = 0;
+      let none = 0;
+      let failed = 0;
+      for (const row of rows) {
+        entries.push({
+          id: row.id,
+          ts: row.ts,
+          level: row.level,
+          event: row.event,
+          scope: 'member',
+          detail: row.detail,
+          outcome: row.outcome
+        });
+        if (row.level === 'info') info += 1;
+        else if (row.level === 'warn') warn += 1;
+        else if (row.level === 'error') error += 1;
+        if (row.outcome === 'changed') changed += 1;
+        else if (row.outcome === 'failed') failed += 1;
+        else none += 1;
+      }
+      const byLevel: SyncLogLevelCounts = { info: info, warn: warn, error: error };
+      const byScope: SyncLogScopeCounts = { hub: 0, member: entries.length, app: 0 };
+      const byOutcome: SyncLogOutcomeCounts = { changed: changed, none: none, failed: failed };
       const byContent: SyncLogContentCounts = { raw: 0, concept: 0, entity: 0, agent: 0, other: 0 };
       const summary: SyncLogSummaryBody = {
-        total: 0,
+        total: entries.length,
         byLevel: byLevel,
         byScope: byScope,
         byOutcome: byOutcome,
         byContent: byContent,
         byEvent: [],
-        oldest: null,
-        newest: null,
+        oldest: entries.length === 0 ? null : entries[entries.length - 1].ts,
+        newest: entries.length === 0 ? null : entries[0].ts,
         retentionDays: 7,
-        maxEntries: 2000,
+        maxEntries: 200,
         filePath: '',
         fileSize: 0
       };
       const payload: SyncLogBody = {
-        entries: [], total: 0, hasMore: false, newestId: 0, oldestId: 0,
-        summary: summary, status: await this.syncStatus()
+        entries: entries,
+        total: entries.length,
+        hasMore: false,
+        newestId: entries.length === 0 ? 0 : entries[0].id,
+        oldestId: entries.length === 0 ? 0 : entries[entries.length - 1].id,
+        summary: summary,
+        status: await this.syncStatus()
       };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'DELETE' && path === '/api/sync/log') {
+      await LocalStore.instance.clearSyncLog();
+      const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);
     }
     if (method === 'GET' && path === '/api/graph') {
@@ -1617,11 +1663,14 @@ export class WebAppScheme {
       void SyncService.syncNow().catch((): void => {
         // 失败会落到 syncState，下次回前台或定时同步再补
       });
-    }, 800);
+    }, 3000);
   }
 
   /** 本机原型里的同步状态：读当前会话与最近一次同步结果，不再固定返回「未配置」。 */
-  private async syncStatus(): Promise<SyncStatusBody> {    const session = Repo.session;
+  private async syncStatus(): Promise<SyncStatusBody> {
+    // 网页每几秒就会轮询一次状态：顺手补心跳，比依赖 setInterval 更不怕后台冻结
+    SyncService.maybeAutoSync();
+    const session = Repo.session;
     const mode = session.mode;
     const role = mode === 'member' ? 'member' : (mode === 'hub' ? 'hub' : 'none');
     const enabled = role !== 'none';
@@ -1643,6 +1692,7 @@ export class WebAppScheme {
       enabled: enabled,
       role: role,
       pending: pending,
+      pendingPulls: 0,
       peers: [],
       hubUrl: enabled ? session.hubUrl : '',
       deviceLabel: role === 'member' ? (memberName === '' ? session.hubName : memberName) : '本机',

@@ -273,6 +273,16 @@ export interface SyncOutboxItem {
   created_at: string;
 }
 
+/** 本机同步日志一行（LocalStore.sync_log；鸿蒙网页版「同步详情」用） */
+export interface SyncLogRow {
+  id: number;
+  ts: string;
+  level: string;
+  event: string;
+  detail: string;
+  outcome: string;
+}
+
 export interface SyncPeer {
   id: string;
   name: string;
