@@ -2,7 +2,7 @@ import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
-import { FileMeta, InboxItem, LocalStats, PageAsset, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncOutboxItem, TreeNode } from './Models';
+import { FileMeta, InboxItem, LocalStats, PageAsset, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncLogRow, SyncOutboxItem, TreeNode } from './Models';
 
 interface ParsedPage {
   fields: Map<string, string>;
@@ -124,6 +124,11 @@ export class LocalStore {
     await db.executeSql(`CREATE TABLE IF NOT EXISTS sync_log(
       id INTEGER PRIMARY KEY AUTOINCREMENT,ts TEXT NOT NULL,level TEXT NOT NULL,event TEXT NOT NULL,
       detail TEXT NOT NULL DEFAULT '',data TEXT NOT NULL DEFAULT '')`);
+    try {
+      await db.executeSql(`ALTER TABLE sync_log ADD COLUMN outcome TEXT NOT NULL DEFAULT ''`);
+    } catch (e) {
+      // 旧库已经有 outcome 列
+    }
     await db.executeSql(`CREATE TABLE IF NOT EXISTS scan_state(
       path TEXT PRIMARY KEY,mtime INTEGER NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL DEFAULT '')`);
   }
@@ -603,6 +608,40 @@ export class LocalStore {
 
   async ackOutbox(id: number): Promise<void> {
     await this.requireStore().executeSql('DELETE FROM sync_outbox WHERE id=?', [id]);
+  }
+
+  async appendSyncLog(level: string, event: string, detail: string, outcome: string): Promise<void> {
+    const values: relationalStore.ValuesBucket = {
+      'ts': new Date().toISOString(),
+      'level': level,
+      'event': event,
+      'detail': detail,
+      'outcome': outcome,
+      'data': ''
+    };
+    await this.requireStore().insert('sync_log', values);
+  }
+
+  async listSyncLog(limit: number = 200): Promise<SyncLogRow[]> {
+    const rs = await this.requireStore().querySql(
+      'SELECT id,ts,level,event,detail,outcome FROM sync_log ORDER BY id DESC LIMIT ?', [limit]);
+    const out: SyncLogRow[] = [];
+    while (rs.goToNextRow()) {
+      out.push({
+        id: rs.getLong(rs.getColumnIndex('id')),
+        ts: rs.getString(rs.getColumnIndex('ts')),
+        level: rs.getString(rs.getColumnIndex('level')),
+        event: rs.getString(rs.getColumnIndex('event')),
+        detail: rs.getString(rs.getColumnIndex('detail')),
+        outcome: rs.getString(rs.getColumnIndex('outcome'))
+      });
+    }
+    rs.close();
+    return out;
+  }
+
+  async clearSyncLog(): Promise<void> {
+    await this.requireStore().executeSql('DELETE FROM sync_log');
   }
 
   async deleteSyncedPath(path: string): Promise<void> {
