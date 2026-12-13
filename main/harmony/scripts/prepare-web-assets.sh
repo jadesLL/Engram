@@ -14,7 +14,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-WEB_DIR="../../web"
+WEB_DIR="../web"
 ASSET_DIR="entry/src/main/resources/rawfile/web"
 
 if [ "${SKIP_BUILD:-0}" != "1" ]; then

@@ -2,12 +2,28 @@ import axios from 'axios';
 
 export const api = axios.create({ baseURL: '/', withCredentials: true });
 
+/**
+ * 401 时回登录页。两种壳层不能用整页 location.href：
+ * - 鸿蒙 ArkWeb 跑在自定义 scheme + hash 路由下，`location.href = '/login'` 是整页导航，
+ *   会丢掉路由并触发「正在加载页面…」浮层；接口持续 401 时形成首页 ↔ 加载页闪烁。
+ * - 鸿蒙壳内的登录态由原生 Session 管理，网页登录页没有意义，401 交给调用方提示。
+ */
+export function redirectToLogin(): void {
+  if (location.protocol === 'engram:') return;
+  const hash = location.hash || '';
+  if (location.pathname.startsWith('/login') || hash.startsWith('#/login')) return;
+  // hash 路由（鸿蒙构建 VITE_ROUTER_HASH=1）走同文档导航，不重新加载整个页面
+  if (hash.startsWith('#/') || import.meta.env.VITE_ROUTER_HASH === '1') {
+    location.hash = '#/login';
+    return;
+  }
+  location.href = '/login';
+}
+
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401 && !location.pathname.startsWith('/login')) {
-      location.href = '/login';
-    }
+    if (err.response?.status === 401) redirectToLogin();
     return Promise.reject(err);
   }
 );

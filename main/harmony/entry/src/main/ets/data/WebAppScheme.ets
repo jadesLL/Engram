@@ -1059,9 +1059,30 @@ export class WebAppScheme {
     }
   }
 
-  /** 绑定中枢后，这些域直接转发给中枢（页面/文件/搜索/收集箱仍走 Repo 的模式分支） */
+  /**
+   * 绑定中枢后，这些域直接转发给中枢（页面/文件/搜索/收集箱仍走 Repo 的模式分支）。
+   *
+   * member（成员）只持 lsync_ 同步令牌，中枢的 settings / graph / files / trash / update
+   * 等普通接口只认 owner 登录态，转发过去一律 401；网页收到 401 会跳登录页，在 ArkWeb
+   * 自定义 scheme 下变成整页导航，形成「首页 ↔ 正在加载页面」闪烁循环。所以成员端只
+   * 转发服务端 requireAssistantAccess 放行的窄代理面，其余读本地同步数据。
+   */
   private static proxyToHub(path: string): boolean {
-    if (Repo.session.mode === 'local') return false;
+    const mode = Repo.session.mode;
+    if (mode === 'local') return false;
+    if (mode === 'member') {
+      // 旧控制台代理与权限修改是 owner 专属（显式 requireAuth），成员端 UI 不展示也不转发
+      if (path.startsWith('/api/assistant/console') || path === '/api/assistant/permission') return false;
+      // 控制台的高级设置项（settings/:ns）同样只认 owner
+      if (path.startsWith('/api/agent-console/settings/')) return false;
+      // /api/settings 整体只管 owner，但视频提炼配置是 requireAssistantAccess（成员可读）
+      if (path === '/api/settings/video-config') return true;
+      // /api/sync/status、/api/sync/log 等是 owner 视角；成员同步由数据层走 requireSyncAccess 接口，
+      // 页面里的「同步状态」读本地空态即可，不能把整个 /api/sync/ 前缀透传给中枢
+      return path.startsWith('/api/assistant/') || path.startsWith('/api/agent-console/') ||
+        path.startsWith('/api/tasks/') || path.startsWith('/api/customer-research') ||
+        path === '/api/ideas' || path.startsWith('/api/ideas/') || path.startsWith('/api/inbox/');
+    }
     return path.startsWith('/api/assistant/') || path.startsWith('/api/agent-console/') ||
       path.startsWith('/api/tasks/') || path.startsWith('/api/customer-research') ||
       path.startsWith('/api/sync/') || path === '/api/graph' ||
@@ -1297,7 +1318,8 @@ export class WebAppScheme {
       agentConsole: hasHub,
       videoConfig: hasHub,
       agentAccess: false,
-      jobs: hasHub,
+      // 任务队列（/api/jobs）只认 owner 登录态，成员端不展示，避免拉取时 401
+      jobs: mode === 'hub',
       onlyOffice: false,
       serverUpdate: false,
       apkUpdate: false,
