@@ -992,7 +992,7 @@ export class WebAppScheme {
         const payload: ErrorPayload = { error: '当前未绑定中枢成员，无需对账' };
         return WebAppScheme.json(409, payload);
       }
-      void SyncService.syncNow();
+      void SyncService.syncNow(undefined, false, true);
       const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);
     }

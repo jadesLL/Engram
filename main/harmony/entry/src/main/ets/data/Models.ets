@@ -283,6 +283,12 @@ export interface SyncLogRow {
   outcome: string;
 }
 
+/** 本机待对账的一条内容（页面或文件），用于首次接入/换中枢时补推中枢没有的内容 */
+export interface SyncLocalEntry {
+  kind: string;
+  path: string;
+}
+
 export interface SyncPeer {
   id: string;
   name: string;

@@ -2,7 +2,7 @@ import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
-import { FileMeta, InboxItem, LocalStats, PageAsset, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncLogRow, SyncOutboxItem, TreeNode } from './Models';
+import { FileMeta, InboxItem, LocalStats, PageAsset, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncLocalEntry, SyncLogRow, SyncOutboxItem, TreeNode } from './Models';
 
 interface ParsedPage {
   fields: Map<string, string>;
@@ -815,6 +815,45 @@ export class LocalStore {
     await this.saveScanStamp({ rel: rel, mtime: stat.mtime, size: stat.size });
     const detail = await this.pageByPath(rel);
     return detail === null ? null : detail.meta;
+  }
+
+  /** 本机参与同步的页面/文件清单：pages + files + assets（首次接入补推用）。 */
+  async localSyncEntries(): Promise<SyncLocalEntry[]> {
+    const out: SyncLocalEntry[] = [];
+    const pages = await this.requireStore().querySql('SELECT path FROM pages WHERE deleted=0');
+    while (pages.goToNextRow()) {
+      out.push({ kind: 'page', path: pages.getString(0) });
+    }
+    pages.close();
+    const files = await this.requireStore().querySql('SELECT path FROM files WHERE deleted=0');
+    while (files.goToNextRow()) {
+      out.push({ kind: 'file', path: files.getString(0) });
+    }
+    files.close();
+    this.collectAssetEntries('assets', out);
+    return out;
+  }
+
+  private collectAssetEntries(relDir: string, out: SyncLocalEntry[]): void {
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(this.brain + '/' + relDir);
+    } catch (e) {
+      return;
+    }
+    for (const name of names) {
+      if (name.startsWith('.')) continue;
+      const rel = relDir + '/' + name;
+      try {
+        if (fs.statSync(this.brain + '/' + rel).isDirectory()) {
+          this.collectAssetEntries(rel, out);
+        } else {
+          out.push({ kind: 'file', path: rel });
+        }
+      } catch (e) {
+        // 读不到就跳过
+      }
+    }
   }
 
   async inboxItems(): Promise<InboxItem[]> {    const root = this.brain + '/收集箱';

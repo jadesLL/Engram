@@ -121,7 +121,8 @@ export class SyncService {
     AppStorage.setOrCreate('syncDetail', detail);
   }
 
-  static async syncNow(report?: ProgressReporter, auto: boolean = false): Promise<void> {
+  static async syncNow(report?: ProgressReporter, auto: boolean = false,
+    forceFull: boolean = false): Promise<void> {
     const session = AppStorage.get<string>('authMode');
     if (session !== 'member') {
       SyncService.setState('idle', '只有绑定中枢成员后才需要同步');
@@ -140,8 +141,13 @@ export class SyncService {
       if (report !== undefined) report('正在核对中枢目录…');
       await SyncService.pushOutbox(hub, report);
       // 已有游标时先走增量：只拉上次之后的变化，不再每次重算全量快照。
+      // 例外：首次接入 / 换中枢（backfill 标记未写）或超过 15 分钟没全量对账：
+      // 强制走全量，顺便补推本机独有内容、按 mtime 收敛「本机较新」的文件。
+      const backfillDone = await Prefs.get('syncBackfillDone', '');
       const cursor = await Prefs.getNumber('syncCursor', 0);
-      if (cursor > 0) {
+      const lastFullAt = await Prefs.getNumber('syncLastFullAt', 0);
+      const healDue = lastFullAt === 0 || Date.now() - lastFullAt > 15 * 60 * 1000;
+      if (!forceFull && backfillDone === '1' && cursor > 0 && !healDue) {
         const incremental = await SyncService.pullChanges(hub, cursor, report);
         if (incremental !== null) {
           await SyncService.finish(incremental.cursor, '已增量对齐', incremental.changed);
@@ -154,6 +160,7 @@ export class SyncService {
       const pending = await SyncService.local.pendingOutbox();
       for (const item of pending) pendingTargets.add(item.target);
       let done = 0;
+      let applied = 0;
       for (const entry of snapshot.entries) {
         done += 1;
         if (done % 10 === 0) {
@@ -161,11 +168,33 @@ export class SyncService {
           if (report !== undefined) report('正在对账 ' + done.toString() + '/' + snapshot.entries.length.toString());
         }
         if (!pendingTargets.has(entry.path)) {
-          await SyncService.pullEntry(hub, entry, report);
+          if (await SyncService.pullEntry(hub, entry, report)) applied += 1;
         }
       }
+      // 本机 → 中枢：补推中枢从没见过的页面/文件（绑定前就存在的本地库），
+      // 否则这些「之前的文件」只在本机，新文件却因为写入时登记了 outbox 能同步。
+      const hubPaths = new Set<string>();
+      for (const entry of snapshot.entries) hubPaths.add(entry.path);
+      const localEntries = await SyncService.local.localSyncEntries();
+      let backfilled = 0;
+      for (const item of localEntries) {
+        if (hubPaths.has(item.path)) continue;
+        await SyncService.local.enqueue(item.kind, item.path);
+        backfilled += 1;
+      }
+      if (backfilled > 0) {
+        SyncLog.add('info', 'local-backfill',
+          '补推本机独有内容 ' + backfilled.toString() + ' 项', 'changed');
+      }
+      await Prefs.put('syncBackfillDone', '1');
+      await Prefs.put('syncLastFullAt', Date.now());
+      // 对账过程中可能又登记了推送（本机文件更新 / 补推独有内容）：收尾前再推一轮
+      const pendingAfterPull = await SyncService.local.pendingOutbox();
+      if (pendingAfterPull.length > 0) {
+        await SyncService.pushOutbox(hub, report);
+      }
       await SyncService.finish(snapshot.cursor,
-        '已对齐 ' + snapshot.entries.length.toString() + ' 项', snapshot.entries.length);
+        '已对齐 ' + snapshot.entries.length.toString() + ' 项', applied + backfilled);
       if (report !== undefined) report('同步完成：' + snapshot.entries.length.toString() + ' 项');
     } catch (error) {
       const message = error instanceof Error ? error.message : '同步失败';
@@ -312,7 +341,7 @@ export class SyncService {
   }
 
   private static async pullEntry(hub: HubClient, entry: SyncSnapshotEntry,
-    report?: ProgressReporter): Promise<void> {
+    report?: ProgressReporter): Promise<boolean> {
     if (entry.kind === 'page') {
       let localHash = '';
       if (SyncService.local.fileExists(entry.path)) {
@@ -321,25 +350,36 @@ export class SyncService {
       if (localHash === entry.hash) {
         const revision = await SyncService.local.pageRevision(entry.path);
         if (revision !== entry.revision) await SyncService.local.setPageRevision(entry.path, entry.revision);
-        return;
+        return false;
       }
       const text = await hub.json(http.RequestMethod.GET,
         '/api/sync/page-content?path=' + encodeURIComponent(entry.path));
       const payload = JSON.parse(text) as PageContentPayload;
       await SyncService.local.writeSyncedPage(entry.path, payload.content, entry.revision);
       if (report !== undefined) report('已拉取页面：' + entry.path);
-      return;
+      return true;
     }
     if (entry.kind === 'file') {
       let localHash = '';
+      let localMtime = 0;
       if (SyncService.local.fileExists(entry.path)) {
         localHash = await SyncService.localHash(entry.path);
+        localMtime = SyncService.local.fileMtime(entry.path) * 1000;
       }
-      if (localHash === entry.hash) return;
+      if (localHash === entry.hash) return false;
+      // 与桌面「较新者胜」同口径：本机文件更新时间更晚，保留本机内容并排队推送，
+      // 不能让中枢的旧副本无条件覆盖（离线期间/绑定前改过的原始资料都走这条）。
+      if (localHash !== '' && entry.mtime > 0 && localMtime > entry.mtime) {
+        await SyncService.local.enqueue('file', entry.path);
+        SyncLog.add('info', 'local-newer', '本机文件更新，保留并推送：' + entry.path, 'changed');
+        return false;
+      }
       const data = await hub.binary('/api/sync/file?path=' + encodeURIComponent(entry.path));
       await SyncService.local.writeFileBytes(entry.path, data);
       if (report !== undefined) report('已拉取文件：' + entry.path);
+      return true;
     }
+    return false;
   }
 
   private static async pushOutbox(hub: HubClient, report?: ProgressReporter): Promise<void> {
