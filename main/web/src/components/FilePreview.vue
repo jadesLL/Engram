@@ -955,7 +955,10 @@ defineExpose({ downloadFile, openExternal });
 
 @media (max-width: 768px) {
   .fp-head { padding: 8px 12px; align-items: flex-start; }
-  .fp-title { flex-direction: column; align-items: flex-start; gap: 4px; }
+  /* 标题列必须 flex:1 + 文件名 max-width:100%：列向 flex 里 align-items:flex-start 不拉伸，
+     文件名按 max-content 走会伸到「下载」按钮底下，且省略号不生效（外屏实测 344px > 262px） */
+  .fp-title { flex: 1 1 auto; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .fp-name { max-width: 100%; }
   .fp-actions { gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
   .fp-actions .btn { padding-inline: 7px; }
   .fallback-banner { align-items: flex-start; flex-wrap: wrap; }
