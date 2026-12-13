@@ -224,10 +224,6 @@ interface GraphPayload {
   meta: GraphMeta;
 }
 
-interface TrashPayload {
-  items: PageMeta[];
-}
-
 interface UpdateStateBody {
   supported: boolean;
   reason: string;
@@ -989,6 +985,7 @@ export class WebAppScheme {
       await LocalStore.instance.deleteInboxFile(rel);
       if (Repo.session.isMember()) await LocalStore.instance.enqueue('delete', rel);
       this.scheduleSync();
+      AppStorage.setOrCreate('dataVersion', Date.now());
       const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);
     }
@@ -1013,10 +1010,6 @@ export class WebAppScheme {
     }
     if (method === 'POST' && (path === '/api/tasks/board/refresh' || path === '/api/tasks/board/complete')) {
       return WebAppScheme.unsupported('任务看板由中枢生成，本机模式不可刷新或勾选');
-    }
-    if (method === 'GET' && path === '/api/trash') {
-      const payload: TrashPayload = { items: [] };
-      return WebAppScheme.json(200, payload);
     }
     if (method === 'GET' && path === '/api/update/state') {
       const payload: UpdateStateBody = {
@@ -1124,6 +1117,8 @@ export class WebAppScheme {
       path.lastIndexOf('/') === '/api/pages/'.length - 1) {
       const id = path.substring('/api/pages/'.length);
       await Repo.deletePage(id);
+      this.scheduleSync();
+      AppStorage.setOrCreate('dataVersion', Date.now());
       const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);
     }
@@ -1287,6 +1282,7 @@ export class WebAppScheme {
       }
       if (Repo.session.isMember()) await LocalStore.instance.enqueue('delete', rel);
       this.scheduleSync();
+      AppStorage.setOrCreate('dataVersion', Date.now());
       const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);
     }

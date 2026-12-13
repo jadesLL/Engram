@@ -1142,6 +1142,8 @@ export interface FileMetaLite {
   ext: string;
   size: number;
   updated_at: string;
+  /** 原始资料 Markdown 对应的页面 id（中枢 /api/files/list 会给） */
+  pageId?: string;
 }
 
 export interface FilePreviewPayload {

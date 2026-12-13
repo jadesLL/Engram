@@ -37,6 +37,8 @@ export interface FileMeta {
   size: number;
   updated_at: string;
   section?: string;
+  /** 原始资料里的 Markdown 对应页面 id：有值时网页直接进编辑器而不是只读预览 */
+  pageId?: string;
 }
 
 export interface SearchHit {

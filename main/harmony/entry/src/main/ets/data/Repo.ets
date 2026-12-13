@@ -220,7 +220,7 @@ export class Repo {
             seen.add(f.path);
             out.push({
               id: f.id === undefined ? f.path : f.id, path: f.path, name: f.name, ext: f.ext, size: f.size,
-              updated_at: f.updated_at
+              updated_at: f.updated_at, pageId: f.pageId
             });
           }
         } catch (e) {
