@@ -128,6 +128,12 @@ export class Session {
     await Prefs.put('hubUrl', this.hubUrl);
     await Prefs.put('hubToken', this.hubToken);
     await Prefs.put('hubName', this.hubName);
+    // 首次/换中枢：清掉上一个中枢的同步游标与补推标记，
+    // 下一轮强制全量对账，并把本机独有的页面/文件补推到中枢
+    await Prefs.remove('syncCursor');
+    await Prefs.remove('syncLastAt');
+    await Prefs.remove('syncBackfillDone');
+    await Prefs.remove('syncLastFullAt');
     this.publish();
   }
 
