@@ -20,6 +20,9 @@ export struct WebAppView {
   /** 加载浮层延迟出现：本地 rawfile 通常几十毫秒就绪，立即显示反而会闪一下 */
   @State showLoading: boolean = false;
   @State failed: string = '';
+  /** 邀请链接要等页面加载完（App.vue 装好接收器）再投递 */
+  @State webReady: boolean = false;
+  @StorageProp('pendingJoin') @Watch('onPendingJoin') pendingJoin: string = '';
   private loadingTimer: number = -1;
   private controller: webview.WebviewController = new webview.WebviewController();
   private exportBridge: PageExportBridge | null = null;
@@ -52,6 +55,33 @@ export struct WebAppView {
     if (this.loadingTimer >= 0) {
       clearTimeout(this.loadingTimer);
       this.loadingTimer = -1;
+    }
+  }
+
+  onPendingJoin(): void {
+    this.deliverJoin();
+  }
+
+  /**
+   * 深链邀请交给网页消费：web 的 lib/joinLink 会把链接存进 pendingJoinLink 并跳到
+   * 设置 → 多端同步，再由 SyncPanel 调 /api/sync/pairing/join。整页网页模式下没有
+   * 原生 ConnectView 接管这条链接，不投递就等于丢了。
+   */
+  private deliverJoin(): void {
+    const raw = this.pendingJoin;
+    if (raw === '' || !this.webReady) return;
+    try {
+      const arg = JSON.stringify(raw);
+      this.controller.runJavaScript(
+        `(function(){ try { return window.__engramJoinLink ? String(window.__engramJoinLink(${arg})) : '0'; } catch (e) { return '0'; } })();`
+      ).then((result: string): void => {
+        // 网页回 true 表示已接收；仍没装好接收器就留着，下次 onPageEnd / 值变化再投
+        if (result === 'true') AppStorage.setOrCreate('pendingJoin', '');
+      }).catch((): void => {
+        // 页面正在切换时忽略
+      });
+    } catch (e) {
+      // 控制器还没绑定：保持 pending
     }
   }
 
@@ -93,6 +123,8 @@ export struct WebAppView {
           this.loading = false;
           this.showLoading = false;
           this.clearLoadingTimer();
+          this.webReady = true;
+          this.deliverJoin();
           // ArkWeb 加载完会把焦点交给页面布局容器，触发 web 的 :focus-visible 兜底描边，
           // 整页会出现一圈强调色边框。触屏没有键盘焦点，这里只对布局容器去掉描边，
           // 按钮 / 输入框等可交互元素仍保留键盘焦点环。

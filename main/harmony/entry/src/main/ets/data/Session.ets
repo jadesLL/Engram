@@ -131,6 +131,30 @@ export class Session {
     this.publish();
   }
 
+  /**
+   * 解除成员绑定但留在本机库：网页里点「解除绑定」只应回到 local，
+   * 不能走 logout（configured=false 会把整页网页换成原生连接页）。
+   */
+  async unbindMember(): Promise<void> {
+    this.mode = 'local';
+    this.configured = true;
+    this.authed = true;
+    this.hubUrl = '';
+    this.hubName = '';
+    this.hubCookie = '';
+    this.hubToken = '';
+    this.hub.cookie = '';
+    this.hub.bearer = '';
+    this.hub.setBase('');
+    await Prefs.put('mode', 'local');
+    await Prefs.remove('hubUrl');
+    await Prefs.remove('hubCookie');
+    await Prefs.remove('hubToken');
+    await Prefs.remove('hubName');
+    await Prefs.remove('syncMemberName');
+    this.publish();
+  }
+
   async logout(): Promise<void> {
     if (this.mode === 'hub') await this.hub.logout();
     this.mode = 'local';
