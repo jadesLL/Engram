@@ -2,7 +2,7 @@ import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
-import { FileMeta, InboxItem, LocalStats, PageAsset, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncLocalEntry, SyncLogRow, SyncOutboxItem, TreeNode } from './Models';
+import { FileMeta, InboxItem, LocalStats, PageAsset, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncLocalEntry, SyncLogRow, SyncOutboxItem, TrashRestoreResult, TrashRow, TreeNode } from './Models';
 
 interface ParsedPage {
   fields: Map<string, string>;
@@ -409,16 +409,34 @@ export class LocalStore {
     throw new Error('归档失败');
   }
 
-  async deletePage(id: string): Promise<void> {    const detail = await this.pageById(id);
+  async deletePage(id: string): Promise<void> {
+    const detail = await this.pageById(id);
     if (detail === null) return;
     const rel = detail.meta.path;
     const src = this.brain + '/' + rel;
-    const name = rel.substring(rel.lastIndexOf('/') + 1);
-    const stored = '.trash/' + Date.now().toString() + '-' + name;
-    this.moveFile(src, this.brain + '/' + stored);
+    if (fs.accessSync(src)) {
+      const name = rel.substring(rel.lastIndexOf('/') + 1);
+      const stored = '.trash/' + Date.now().toString() + '-' + name;
+      this.moveFile(src, this.brain + '/' + stored);
+      let size = 0;
+      try {
+        size = fs.statSync(this.brain + '/' + stored).size;
+      } catch (e) {
+        size = 0;
+      }
+      await this.recordTrash('page', rel, stored, size);
+    }
     await this.requireStore().executeSql('DELETE FROM pages WHERE id=?', [id]);
     await this.requireStore().executeSql('DELETE FROM search_tokens WHERE ref_type=? AND ref_id=?', ['page', id]);
+    await this.requireStore().executeSql('DELETE FROM page_revisions WHERE path=?', [rel]);
+    // 原始资料里的 md 同时会有 files 行：一起清，避免侧栏按文件口径又列出来
+    await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [rel]);
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
+    try {
+      await this.requireStore().executeSql('DELETE FROM file_extractions WHERE path=?', [rel]);
+    } catch (e) {
+      // 旧库没有该表时忽略
+    }
   }
 
   async rawPage(path: string): Promise<string> {
@@ -566,6 +584,13 @@ export class LocalStore {
     const name = rel.substring(rel.lastIndexOf('/') + 1);
     const stored = '.trash/' + Date.now().toString() + '-' + name;
     this.moveFile(src, this.brain + '/' + stored);
+    let size = 0;
+    try {
+      size = fs.statSync(this.brain + '/' + stored).size;
+    } catch (e) {
+      size = 0;
+    }
+    await this.recordTrash('file', rel, stored, size);
     await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [rel]);
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
   }
@@ -577,12 +602,36 @@ export class LocalStore {
       throw new Error('路径无效');
     }
     const src = this.brain + '/' + clean;
-    if (!fs.accessSync(src)) throw new Error('文件不存在');
-    const trashDir = this.brain + '/.trash';
-    if (!fs.accessSync(trashDir)) fs.mkdirSync(trashDir, true);
-    const name = clean.substring(clean.lastIndexOf('/') + 1);
-    const stored = '.trash/' + Date.now().toString() + '-' + name;
-    this.moveFile(src, this.brain + '/' + stored);
+    const exists = fs.accessSync(src);
+    if (exists) {
+      const trashDir = this.brain + '/.trash';
+      if (!fs.accessSync(trashDir)) fs.mkdirSync(trashDir, true);
+      const name = clean.substring(clean.lastIndexOf('/') + 1);
+      const stored = '.trash/' + Date.now().toString() + '-' + name;
+      this.moveFile(src, this.brain + '/' + stored);
+      let size = 0;
+      try {
+        size = fs.statSync(this.brain + '/' + stored).size;
+      } catch (e) {
+        size = 0;
+      }
+      await this.recordTrash('file', clean, stored, size);
+    }
+    // 原始资料里的 md 可能同时有 pages 行：一起删，否则文件没了侧栏仍会留一行；
+    // 回收站按页面记录，恢复时按页面重建索引。
+    let pageId = '';
+    try {
+      const pr = await this.requireStore().querySql('SELECT id FROM pages WHERE path=?', [clean]);
+      if (pr.goToFirstRow()) pageId = pr.getString(0);
+      pr.close();
+    } catch (e) {
+      pageId = '';
+    }
+    if (pageId !== '') {
+      await this.requireStore().executeSql('DELETE FROM search_tokens WHERE ref_type=? AND ref_id=?', ['page', pageId]);
+      await this.requireStore().executeSql('DELETE FROM pages WHERE id=?', [pageId]);
+      await this.requireStore().executeSql('DELETE FROM page_revisions WHERE path=?', [clean]);
+    }
     await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [clean]);
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [clean]);
     try {
@@ -590,6 +639,182 @@ export class LocalStore {
     } catch (e) {
       // 旧库没有该表时忽略
     }
+  }
+
+  private async recordTrash(kind: string, originalPath: string, storedPath: string, size: number): Promise<void> {
+    const values: relationalStore.ValuesBucket = {
+      'id': util.generateRandomUUID(true),
+      'kind': kind,
+      'original_path': originalPath,
+      'stored_path': storedPath,
+      'deleted_at': new Date().toISOString(),
+      'size': size
+    };
+    await this.requireStore().insert('trash', values);
+  }
+  async listTrash(): Promise<TrashRow[]> {
+    const rs = await this.requireStore().querySql(
+      'SELECT id,kind,original_path,stored_path,deleted_at,size FROM trash ORDER BY deleted_at DESC');
+    const out: TrashRow[] = [];
+    while (rs.goToNextRow()) {
+      out.push({
+        id: rs.getString(rs.getColumnIndex('id')),
+        kind: rs.getString(rs.getColumnIndex('kind')),
+        name: this.baseName(rs.getString(rs.getColumnIndex('original_path'))),
+        originalPath: rs.getString(rs.getColumnIndex('original_path')),
+        storedPath: rs.getString(rs.getColumnIndex('stored_path')),
+        deletedAt: rs.getString(rs.getColumnIndex('deleted_at')),
+        size: rs.getLong(rs.getColumnIndex('size'))
+      });
+    }
+    rs.close();
+    return out;
+  }
+
+  private async trashById(id: string): Promise<TrashRow | null> {
+    const rows = await this.listTrash();
+    for (const row of rows) {
+      if (row.id === id) return row;
+    }
+    return null;
+  }
+
+  /** 恢复回收站条目：移回原路径（重名加序号）并重建索引。 */
+  async restoreTrash(ids: string[]): Promise<TrashRestoreResult[]> {
+    const out: TrashRestoreResult[] = [];
+    for (const id of ids) {
+      const row = await this.trashById(id);
+      if (row === null) continue;
+      const storedAbs = this.brain + '/' + row.storedPath;
+      if (!fs.accessSync(storedAbs)) {
+        await this.removeTrashRow(id);
+        continue;
+      }
+      let target = row.originalPath;
+      if (fs.accessSync(this.brain + '/' + target)) {
+        const dot = target.lastIndexOf('.');
+        const base = dot < 0 ? target : target.substring(0, dot);
+        const ext = dot < 0 ? '' : target.substring(dot);
+        let n = 2;
+        while (fs.accessSync(this.brain + '/' + base + ' (' + n.toString() + ')' + ext)) n += 1;
+        target = base + ' (' + n.toString() + ')' + ext;
+      }
+      this.moveFile(storedAbs, this.brain + '/' + target);
+      const name = this.baseName(target);
+      if (row.kind === 'page' || name.toLowerCase().endsWith('.md') || name.toLowerCase().endsWith('.markdown')) {
+        if (!target.startsWith('收集箱/')) {
+          await this.indexPageFile(target);
+        } else {
+          await this.indexFile(target, '');
+        }
+      } else {
+        await this.indexFile(target, '');
+      }
+      const stat = fs.statSync(this.brain + '/' + target);
+      await this.saveScanStamp({ rel: target, mtime: stat.mtime, size: stat.size });
+      await this.removeTrashRow(id);
+      out.push({ id: row.id, kind: row.kind, name: name, path: target });
+    }
+    return out;
+  }
+
+  async purgeTrash(ids: string[]): Promise<number> {
+    let n = 0;
+    for (const id of ids) {
+      const row = await this.trashById(id);
+      if (row === null) continue;
+      try {
+        fs.unlinkSync(this.brain + '/' + row.storedPath);
+      } catch (e) {
+        // 文件已不在也把行清掉
+      }
+      await this.removeTrashRow(id);
+      n += 1;
+    }
+    return n;
+  }
+
+  async purgeAllTrash(): Promise<number> {
+    const rows = await this.listTrash();
+    const ids: string[] = [];
+    for (const row of rows) ids.push(row.id);
+    return await this.purgeTrash(ids);
+  }
+
+  private async removeTrashRow(id: string): Promise<void> {
+    await this.requireStore().executeSql('DELETE FROM trash WHERE id=?', [id]);
+  }
+
+  /** 知识文件总数（不含 .trash），清库前回报。 */
+  async knowledgeFileCount(): Promise<number> {
+    let count = this.countFilesIn(this.brain);
+    const trashed = this.countFilesIn(this.brain + '/.trash');
+    count -= trashed;
+    return count < 0 ? 0 : count;
+  }
+
+  private countFilesIn(dir: string): number {
+    let n = 0;
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(dir);
+    } catch (e) {
+      return 0;
+    }
+    for (const name of names) {
+      const abs = dir + '/' + name;
+      try {
+        if (fs.statSync(abs).isDirectory()) n += this.countFilesIn(abs);
+        else n += 1;
+      } catch (e) {
+        // 读不到就跳过
+      }
+    }
+    return n;
+  }
+
+  /** 一键清除知识数据：删 brain 内容与索引/队列，重建标准目录（与 Android LocalDatabase.wipe 同口径）。 */
+  async wipeKnowledge(): Promise<number> {
+    const count = await this.knowledgeFileCount();
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(this.brain);
+    } catch (e) {
+      names = [];
+    }
+    for (const name of names) {
+      const abs = this.brain + '/' + name;
+      try {
+        if (fs.statSync(abs).isDirectory()) fs.rmdirSync(abs);
+        else fs.unlinkSync(abs);
+      } catch (e) {
+        // 单个删不掉不影响其余
+      }
+    }
+    this.seedDirectories();
+    for (const table of ['pages', 'files', 'search_tokens', 'trash', 'sync_outbox',
+      'page_revisions', 'file_extractions', 'scan_state']) {
+      await this.requireStore().executeSql('DELETE FROM ' + table);
+    }
+    return count;
+  }
+
+  /** 清空 AI 整理日志（AIWorks/log），保留知识正文（与 Android wipeAiLogs 同口径）。 */
+  async wipeAiLogs(): Promise<number> {
+    const dir = this.brain + '/AIWorks/log';
+    const count = this.countFilesIn(dir);
+    try {
+      fs.rmdirSync(dir);
+    } catch (e) {
+      // 不存在时忽略
+    }
+    if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
+    await this.requireStore().executeSql(
+      `DELETE FROM search_tokens WHERE ref_id IN (SELECT id FROM pages WHERE path LIKE 'AIWorks/log/%')`);
+    for (const table of ['pages', 'files', 'file_extractions', 'page_revisions', 'scan_state']) {
+      await this.requireStore().executeSql(`DELETE FROM ${table} WHERE path LIKE 'AIWorks/log/%'`);
+    }
+    return count;
   }
 
   async pageRevision(path: string): Promise<number> {
@@ -777,29 +1002,38 @@ export class LocalStore {
     const all = await this.allFiles();
     // 原始资料里的 Markdown 在本地被索引成 pages（知识库页面视角），但 web 的原始资料页
     // 按文件口径渲染；合并回来，和中枢 /api/files/list 的统计保持一致。
-    const merged: FileMeta[] = target === undefined || target === '' || target.startsWith('原始资料')
-      ? all.concat(await this.rawPagesAsFiles()) : all;
-    if (target === undefined || target === '') {
-      return merged.filter((f: FileMeta): boolean => f.path.startsWith('原始资料/'));
+    // 同一路径可能同时有 files 行与 pages 行，必须按 path 去重，否则侧栏会出现两份同名资料；
+    // 同时把页面 id 挂到 pageId，网页点资料才能直接进编辑器而不是只读预览。
+    const pageIds = new Map<string, string>();
+    const pageFiles: FileMeta[] = [];
+    if (target === undefined || target === '' || target.startsWith('原始资料')) {
+      const rs = await this.requireStore().querySql(
+        `SELECT id,path,updated_at FROM pages WHERE deleted=0 AND path LIKE '原始资料/%'`);
+      while (rs.goToNextRow()) {
+        const id = rs.getString(0);
+        const path = rs.getString(1);
+        pageIds.set(path, id);
+        pageFiles.push({
+          id: id, path: path, name: this.baseName(path), ext: this.extName(path),
+          size: 0, updated_at: rs.getString(2)
+        });
+      }
+      rs.close();
     }
-    return merged.filter((f: FileMeta): boolean => f.path.startsWith(target + '/'));
-  }
-
-  /** pages 表里落在「原始资料/」下的 Markdown：对文件页来说也是原始资料。 */
-  private async rawPagesAsFiles(): Promise<FileMeta[]> {
-    const rs = await this.requireStore().querySql(
-      `SELECT path,updated_at FROM pages WHERE deleted=0 AND path LIKE '原始资料/%' ORDER BY updated_at DESC`);
+    const merged: FileMeta[] = all.concat(pageFiles);
+    const seen = new Set<string>();
     const out: FileMeta[] = [];
-    while (rs.goToNextRow()) {
-      const path = rs.getString(0);
-      const name = this.baseName(path);
-      out.push({
-        id: path, path: path, name: name, ext: this.extName(name), size: 0,
-        updated_at: rs.getString(1)
-      });
+    for (const f of merged) {
+      if (seen.has(f.path)) continue;
+      seen.add(f.path);
+      const pid = pageIds.get(f.path);
+      if (pid !== undefined) f.pageId = pid;
+      out.push(f);
     }
-    rs.close();
-    return out;
+    if (target === undefined || target === '') {
+      return out.filter((f: FileMeta): boolean => f.path.startsWith('原始资料/'));
+    }
+    return out.filter((f: FileMeta): boolean => f.path.startsWith(target + '/'));
   }
 
   /** 在「原始资料」下新建空 Markdown/TXT（与桌面 /api/files/create 同口径）。 */

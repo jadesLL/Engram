@@ -2,14 +2,12 @@ import { common } from '@kit.AbilityKit';
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
 import { promptAction } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
-import { Prefs } from './Prefs';
 
 /**
  * 暴露给网页的原生桥。
  *
- * - `EngramPageExport` 与安卓同名同签名：web 的导出模块不用改就能把长图交给
- *   系统「另存为」面板；PDF 在鸿蒙没有可用打印/生成 API，明确提示改导出长图。
- * - `__engramNative`：壳级动作（切回原生界面）。
+ * `EngramPageExport` 与安卓同名同签名：web 的导出模块不用改就能把长图交给
+ * 系统「另存为」面板；PDF 在鸿蒙没有可用打印/生成 API，明确提示改导出长图。
  */
 
 function toast(message: string): void {
@@ -62,19 +60,5 @@ export class PageExportBridge {
     } catch (e) {
       toast('保存失败：' + (e instanceof Error ? e.message : String(e)));
     }
-  }
-}
-
-/** 壳级动作：网页设置里「切换到原生界面」的落点 */
-export class NativeShellBridge {
-  useNativeShell(): boolean {
-    AppStorage.setOrCreate('arkWebContent', false);
-    void Prefs.put('arkWebContent', false);
-    toast('已切换回原生界面');
-    return true;
-  }
-
-  env(): string {
-    return 'harmony';
   }
 }

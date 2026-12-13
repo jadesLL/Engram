@@ -37,6 +37,8 @@ export interface FileMeta {
   size: number;
   updated_at: string;
   section?: string;
+  /** 原始资料里的 Markdown 对应页面 id：有值时网页直接进编辑器而不是只读预览 */
+  pageId?: string;
 }
 
 export interface SearchHit {
@@ -286,6 +288,25 @@ export interface SyncLogRow {
 /** 本机待对账的一条内容（页面或文件），用于首次接入/换中枢时补推中枢没有的内容 */
 export interface SyncLocalEntry {
   kind: string;
+  path: string;
+}
+
+/** 回收站一行（LocalStore.trash；网页「知识库数据 → 回收站」用） */
+export interface TrashRow {
+  id: string;
+  kind: string;
+  name: string;
+  originalPath: string;
+  storedPath: string;
+  deletedAt: string;
+  size: number;
+}
+
+/** 回收站恢复结果 */
+export interface TrashRestoreResult {
+  id: string;
+  kind: string;
+  name: string;
   path: string;
 }
 

@@ -4,7 +4,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { WebAppScheme } from '../data/WebAppScheme';
 import { WebContentBack } from '../data/WebContentBack';
 import { picker } from '@kit.CoreFileKit';
-import { NativeShellBridge, PageExportBridge } from '../data/NativeBridge';
+import { PageExportBridge } from '../data/NativeBridge';
 import { BackupBridge } from '../data/BackupBridge';
 import { ScanBridge } from '../data/ScanBridge';
 import { T } from '../theme/Tokens';
@@ -29,7 +29,6 @@ export struct WebAppView {
   private exportBridge: PageExportBridge | null = null;
   private backupBridge: BackupBridge | null = null;
   private scanBridge: ScanBridge | null = null;
-  private shellBridge: NativeShellBridge = new NativeShellBridge();
   private scheme: WebAppScheme | null = null;
 
   aboutToAppear(): void {
@@ -103,8 +102,6 @@ export struct WebAppView {
               this.controller.registerJavaScriptProxy(this.exportBridge, 'EngramPageExport',
                 ['saveImage', 'printPage']);
             }
-            this.controller.registerJavaScriptProxy(this.shellBridge, '__engramNative',
-              ['useNativeShell', 'env']);
             if (this.backupBridge !== null) {
               this.controller.registerJavaScriptProxy(this.backupBridge, '__engramBackup',
                 ['exportBackup', 'importBackup']);
