@@ -289,6 +289,25 @@ export interface SyncLocalEntry {
   path: string;
 }
 
+/** 回收站一行（LocalStore.trash；网页「知识库数据 → 回收站」用） */
+export interface TrashRow {
+  id: string;
+  kind: string;
+  name: string;
+  originalPath: string;
+  storedPath: string;
+  deletedAt: string;
+  size: number;
+}
+
+/** 回收站恢复结果 */
+export interface TrashRestoreResult {
+  id: string;
+  kind: string;
+  name: string;
+  path: string;
+}
+
 export interface SyncPeer {
   id: string;
   name: string;

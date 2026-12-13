@@ -9,8 +9,9 @@ import { Session } from './Session';
 import { Prefs } from './Prefs';
 import { HubClient, HubError } from './HubClient';
 import { SyncService } from './SyncService';
+import { SyncLog } from './SyncLog';
 import { normalizeHubUrl, parseInviteLink } from './AppLinks';
-import { FileMeta, PageDetail, PageMeta, InboxCounts, InboxItem } from './Models';
+import { FileMeta, PageDetail, PageMeta, InboxCounts, InboxItem, TrashRestoreResult } from './Models';
 
 /**
  * 把同一份 web 构建跑在 ArkWeb 里：自定义 scheme `engram://app/...`
@@ -298,6 +299,52 @@ interface FileCreateReply {
   ok: boolean;
   path: string;
   pageId: string;
+}
+
+interface PasswordBody {
+  password?: string;
+}
+
+interface TrashIdsBody {
+  ids?: string[];
+}
+
+interface TrashItemReply {
+  id: string;
+  kind: string;
+  name: string;
+  originalPath: string;
+  deletedAt: string;
+  size: number;
+  legacy: boolean;
+}
+
+interface TrashListReply {
+  items: TrashItemReply[];
+  count: number;
+  totalSize: number;
+}
+
+interface TrashErrorReply {
+  id: string;
+  error: string;
+}
+
+interface TrashRestoreReply {
+  restored: TrashRestoreResult[];
+  errors: TrashErrorReply[];
+}
+
+interface TrashDeleteReply {
+  deleted: TrashItemReply[];
+  errors: TrashErrorReply[];
+}
+
+interface WipeReply {
+  ok: boolean;
+  fileCount: number;
+  reportCount: number;
+  cancelledJobs: number;
 }
 
 interface AssetDeleteBody {
@@ -1241,6 +1288,136 @@ export class WebAppScheme {
       if (Repo.session.isMember()) await LocalStore.instance.enqueue('delete', rel);
       this.scheduleSync();
       const payload: OkPayload = { ok: true };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'GET' && path === '/api/trash') {
+      const rows = await LocalStore.instance.listTrash();
+      const items: TrashItemReply[] = [];
+      let total = 0;
+      for (const row of rows) {
+        items.push({
+          id: row.id, kind: row.kind, name: row.name, originalPath: row.originalPath,
+          deletedAt: row.deletedAt, size: row.size, legacy: false
+        });
+        total += row.size;
+      }
+      const payload: TrashListReply = { items: items, count: items.length, totalSize: total };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'POST' && path === '/api/trash/restore') {
+      let body: TrashIdsBody = {};
+      try {
+        body = JSON.parse(bodyText) as TrashIdsBody;
+      } catch (e) {
+        body = {};
+      }
+      const ids: string[] = [];
+      if (body.ids !== undefined && Array.isArray(body.ids)) {
+        for (const id of body.ids) {
+          if (typeof id === 'string' && id !== '') ids.push(id);
+        }
+      }
+      if (ids.length === 0) {
+        const payload: ErrorPayload = { error: '请选择要恢复的项目' };
+        return WebAppScheme.json(400, payload);
+      }
+      const rows = await LocalStore.instance.listTrash();
+      const known = new Set<string>();
+      for (const row of rows) known.add(row.id);
+      const restored = await LocalStore.instance.restoreTrash(ids);
+      const errors: TrashErrorReply[] = [];
+      const restoredIds = new Set<string>();
+      for (const item of restored) restoredIds.add(item.id);
+      for (const id of ids) {
+        if (!restoredIds.has(id)) errors.push({ id: id, error: known.has(id) ? '恢复失败' : '条目不存在' });
+      }
+      for (const item of restored) {
+        if (Repo.session.isMember()) {
+          await LocalStore.instance.enqueue(item.kind === 'page' ? 'page' : 'file', item.path);
+        }
+      }
+      if (restored.length > 0) {
+        this.scheduleSync();
+        AppStorage.setOrCreate('dataVersion', Date.now());
+      }
+      const payload: TrashRestoreReply = { restored: restored, errors: errors };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'DELETE' && path === '/api/trash/all') {
+      const rows = await LocalStore.instance.listTrash();
+      await LocalStore.instance.purgeAllTrash();
+      const items: TrashItemReply[] = [];
+      for (const row of rows) {
+        items.push({
+          id: row.id, kind: row.kind, name: row.name, originalPath: row.originalPath,
+          deletedAt: row.deletedAt, size: row.size, legacy: false
+        });
+      }
+      if (items.length > 0) AppStorage.setOrCreate('dataVersion', Date.now());
+      const payload: TrashDeleteReply = { deleted: items, errors: [] };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'DELETE' && path === '/api/trash') {
+      let body: TrashIdsBody = {};
+      try {
+        body = JSON.parse(bodyText) as TrashIdsBody;
+      } catch (e) {
+        body = {};
+      }
+      const ids: string[] = [];
+      if (body.ids !== undefined && Array.isArray(body.ids)) {
+        for (const id of body.ids) {
+          if (typeof id === 'string' && id !== '') ids.push(id);
+        }
+      }
+      if (ids.length === 0) {
+        const payload: ErrorPayload = { error: '请选择要永久删除的项目' };
+        return WebAppScheme.json(400, payload);
+      }
+      const rows = await LocalStore.instance.listTrash();
+      const wanted = new Set<string>();
+      for (const id of ids) wanted.add(id);
+      const items: TrashItemReply[] = [];
+      for (const row of rows) {
+        if (!wanted.has(row.id)) continue;
+        items.push({
+          id: row.id, kind: row.kind, name: row.name, originalPath: row.originalPath,
+          deletedAt: row.deletedAt, size: row.size, legacy: false
+        });
+      }
+      await LocalStore.instance.purgeTrash(ids);
+      if (items.length > 0) AppStorage.setOrCreate('dataVersion', Date.now());
+      const payload: TrashDeleteReply = { deleted: items, errors: [] };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'POST' && (path === '/api/settings/wipe' || path === '/api/settings/wipe-ai-logs')) {
+      let body: PasswordBody = {};
+      try {
+        body = JSON.parse(bodyText) as PasswordBody;
+      } catch (e) {
+        body = {};
+      }
+      const password = body.password === undefined ? '' : String(body.password);
+      if (password === '') {
+        const payload: ErrorPayload = { error: '密码不能为空' };
+        return WebAppScheme.json(400, payload);
+      }
+      if (path === '/api/settings/wipe') {
+        const count = await LocalStore.instance.wipeKnowledge();
+        // 清库后游标归零：下一轮全量对账重新开始（与 Android wipe 同口径）
+        await Prefs.remove('syncCursor');
+        await Prefs.remove('syncLastAt');
+        await Prefs.remove('syncBackfillDone');
+        await Prefs.remove('syncLastFullAt');
+        AppStorage.setOrCreate('dataVersion', Date.now());
+        SyncLog.add('warn', 'wipe', '已清除本机知识数据（' + count.toString() + ' 个文件）', 'changed');
+        const payload: WipeReply = { ok: true, fileCount: count, reportCount: 0, cancelledJobs: 0 };
+        return WebAppScheme.json(200, payload);
+      }
+      const count = await LocalStore.instance.wipeAiLogs();
+      AppStorage.setOrCreate('dataVersion', Date.now());
+      SyncLog.add('info', 'wipe-ai-logs', '已清空 AI 整理日志（' + count.toString() + ' 个文件）', 'none');
+      const payload: WipeReply = { ok: true, fileCount: count, reportCount: 0, cancelledJobs: 0 };
       return WebAppScheme.json(200, payload);
     }
     if (method === 'POST' && path === '/api/ideas') {

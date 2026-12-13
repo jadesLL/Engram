@@ -2,7 +2,7 @@ import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
-import { FileMeta, InboxItem, LocalStats, PageAsset, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncLocalEntry, SyncLogRow, SyncOutboxItem, TreeNode } from './Models';
+import { FileMeta, InboxItem, LocalStats, PageAsset, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncLocalEntry, SyncLogRow, SyncOutboxItem, TrashRestoreResult, TrashRow, TreeNode } from './Models';
 
 interface ParsedPage {
   fields: Map<string, string>;
@@ -416,6 +416,13 @@ export class LocalStore {
     const name = rel.substring(rel.lastIndexOf('/') + 1);
     const stored = '.trash/' + Date.now().toString() + '-' + name;
     this.moveFile(src, this.brain + '/' + stored);
+    let size = 0;
+    try {
+      size = fs.statSync(this.brain + '/' + stored).size;
+    } catch (e) {
+      size = 0;
+    }
+    await this.recordTrash('page', rel, stored, size);
     await this.requireStore().executeSql('DELETE FROM pages WHERE id=?', [id]);
     await this.requireStore().executeSql('DELETE FROM search_tokens WHERE ref_type=? AND ref_id=?', ['page', id]);
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
@@ -566,6 +573,13 @@ export class LocalStore {
     const name = rel.substring(rel.lastIndexOf('/') + 1);
     const stored = '.trash/' + Date.now().toString() + '-' + name;
     this.moveFile(src, this.brain + '/' + stored);
+    let size = 0;
+    try {
+      size = fs.statSync(this.brain + '/' + stored).size;
+    } catch (e) {
+      size = 0;
+    }
+    await this.recordTrash('file', rel, stored, size);
     await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [rel]);
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
   }
@@ -583,6 +597,13 @@ export class LocalStore {
     const name = clean.substring(clean.lastIndexOf('/') + 1);
     const stored = '.trash/' + Date.now().toString() + '-' + name;
     this.moveFile(src, this.brain + '/' + stored);
+    let size = 0;
+    try {
+      size = fs.statSync(this.brain + '/' + stored).size;
+    } catch (e) {
+      size = 0;
+    }
+    await this.recordTrash('file', clean, stored, size);
     await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [clean]);
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [clean]);
     try {
@@ -590,6 +611,183 @@ export class LocalStore {
     } catch (e) {
       // 旧库没有该表时忽略
     }
+  }
+
+  private async recordTrash(kind: string, originalPath: string, storedPath: string, size: number): Promise<void> {
+    const values: relationalStore.ValuesBucket = {
+      'id': util.generateRandomUUID(true),
+      'kind': kind,
+      'original_path': originalPath,
+      'stored_path': storedPath,
+      'deleted_at': new Date().toISOString(),
+      'size': size
+    };
+    await this.requireStore().insert('trash', values);
+  }
+
+  async listTrash(): Promise<TrashRow[]> {
+    const rs = await this.requireStore().querySql(
+      'SELECT id,kind,original_path,stored_path,deleted_at,size FROM trash ORDER BY deleted_at DESC');
+    const out: TrashRow[] = [];
+    while (rs.goToNextRow()) {
+      out.push({
+        id: rs.getString(rs.getColumnIndex('id')),
+        kind: rs.getString(rs.getColumnIndex('kind')),
+        name: this.baseName(rs.getString(rs.getColumnIndex('original_path'))),
+        originalPath: rs.getString(rs.getColumnIndex('original_path')),
+        storedPath: rs.getString(rs.getColumnIndex('stored_path')),
+        deletedAt: rs.getString(rs.getColumnIndex('deleted_at')),
+        size: rs.getLong(rs.getColumnIndex('size'))
+      });
+    }
+    rs.close();
+    return out;
+  }
+
+  private async trashById(id: string): Promise<TrashRow | null> {
+    const rows = await this.listTrash();
+    for (const row of rows) {
+      if (row.id === id) return row;
+    }
+    return null;
+  }
+
+  /** 恢复回收站条目：移回原路径（重名加序号）并重建索引。 */
+  async restoreTrash(ids: string[]): Promise<TrashRestoreResult[]> {
+    const out: TrashRestoreResult[] = [];
+    for (const id of ids) {
+      const row = await this.trashById(id);
+      if (row === null) continue;
+      const storedAbs = this.brain + '/' + row.storedPath;
+      if (!fs.accessSync(storedAbs)) {
+        await this.removeTrashRow(id);
+        continue;
+      }
+      let target = row.originalPath;
+      if (fs.accessSync(this.brain + '/' + target)) {
+        const dot = target.lastIndexOf('.');
+        const base = dot < 0 ? target : target.substring(0, dot);
+        const ext = dot < 0 ? '' : target.substring(dot);
+        let n = 2;
+        while (fs.accessSync(this.brain + '/' + base + ' (' + n.toString() + ')' + ext)) n += 1;
+        target = base + ' (' + n.toString() + ')' + ext;
+      }
+      this.moveFile(storedAbs, this.brain + '/' + target);
+      const name = this.baseName(target);
+      if (row.kind === 'page' || name.toLowerCase().endsWith('.md') || name.toLowerCase().endsWith('.markdown')) {
+        if (!target.startsWith('收集箱/')) {
+          await this.indexPageFile(target);
+        } else {
+          await this.indexFile(target, '');
+        }
+      } else {
+        await this.indexFile(target, '');
+      }
+      const stat = fs.statSync(this.brain + '/' + target);
+      await this.saveScanStamp({ rel: target, mtime: stat.mtime, size: stat.size });
+      await this.removeTrashRow(id);
+      out.push({ id: row.id, kind: row.kind, name: name, path: target });
+    }
+    return out;
+  }
+
+  async purgeTrash(ids: string[]): Promise<number> {
+    let n = 0;
+    for (const id of ids) {
+      const row = await this.trashById(id);
+      if (row === null) continue;
+      try {
+        fs.unlinkSync(this.brain + '/' + row.storedPath);
+      } catch (e) {
+        // 文件已不在也把行清掉
+      }
+      await this.removeTrashRow(id);
+      n += 1;
+    }
+    return n;
+  }
+
+  async purgeAllTrash(): Promise<number> {
+    const rows = await this.listTrash();
+    const ids: string[] = [];
+    for (const row of rows) ids.push(row.id);
+    return await this.purgeTrash(ids);
+  }
+
+  private async removeTrashRow(id: string): Promise<void> {
+    await this.requireStore().executeSql('DELETE FROM trash WHERE id=?', [id]);
+  }
+
+  /** 知识文件总数（不含 .trash），清库前回报。 */
+  async knowledgeFileCount(): Promise<number> {
+    let count = this.countFilesIn(this.brain);
+    const trashed = this.countFilesIn(this.brain + '/.trash');
+    count -= trashed;
+    return count < 0 ? 0 : count;
+  }
+
+  private countFilesIn(dir: string): number {
+    let n = 0;
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(dir);
+    } catch (e) {
+      return 0;
+    }
+    for (const name of names) {
+      const abs = dir + '/' + name;
+      try {
+        if (fs.statSync(abs).isDirectory()) n += this.countFilesIn(abs);
+        else n += 1;
+      } catch (e) {
+        // 读不到就跳过
+      }
+    }
+    return n;
+  }
+
+  /** 一键清除知识数据：删 brain 内容与索引/队列，重建标准目录（与 Android LocalDatabase.wipe 同口径）。 */
+  async wipeKnowledge(): Promise<number> {
+    const count = await this.knowledgeFileCount();
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(this.brain);
+    } catch (e) {
+      names = [];
+    }
+    for (const name of names) {
+      const abs = this.brain + '/' + name;
+      try {
+        if (fs.statSync(abs).isDirectory()) fs.rmdirSync(abs);
+        else fs.unlinkSync(abs);
+      } catch (e) {
+        // 单个删不掉不影响其余
+      }
+    }
+    this.seedDirectories();
+    for (const table of ['pages', 'files', 'search_tokens', 'trash', 'sync_outbox',
+      'page_revisions', 'file_extractions', 'scan_state']) {
+      await this.requireStore().executeSql('DELETE FROM ' + table);
+    }
+    return count;
+  }
+
+  /** 清空 AI 整理日志（AIWorks/log），保留知识正文（与 Android wipeAiLogs 同口径）。 */
+  async wipeAiLogs(): Promise<number> {
+    const dir = this.brain + '/AIWorks/log';
+    const count = this.countFilesIn(dir);
+    try {
+      fs.rmdirSync(dir);
+    } catch (e) {
+      // 不存在时忽略
+    }
+    if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
+    await this.requireStore().executeSql(
+      `DELETE FROM search_tokens WHERE ref_id IN (SELECT id FROM pages WHERE path LIKE 'AIWorks/log/%')`);
+    for (const table of ['pages', 'files', 'file_extractions', 'page_revisions', 'scan_state']) {
+      await this.requireStore().executeSql(`DELETE FROM ${table} WHERE path LIKE 'AIWorks/log/%'`);
+    }
+    return count;
   }
 
   async pageRevision(path: string): Promise<number> {
