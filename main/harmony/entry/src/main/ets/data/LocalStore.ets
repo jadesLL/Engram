@@ -714,11 +714,31 @@ export class LocalStore {
       else if (section === 'idea') target = '原始资料/灵感碎片';
     }
     const all = await this.allFiles();
+    // 原始资料里的 Markdown 在本地被索引成 pages（知识库页面视角），但 web 的原始资料页
+    // 按文件口径渲染；合并回来，和中枢 /api/files/list 的统计保持一致。
+    const merged: FileMeta[] = target === undefined || target === '' || target.startsWith('原始资料')
+      ? all.concat(await this.rawPagesAsFiles()) : all;
     if (target === undefined || target === '') {
-      return all.filter((f: FileMeta): boolean => f.path.startsWith('原始资料/') &&
-        f.path.split('/').length === 3);
+      return merged.filter((f: FileMeta): boolean => f.path.startsWith('原始资料/'));
     }
-    return all.filter((f: FileMeta): boolean => f.path.startsWith(target + '/'));
+    return merged.filter((f: FileMeta): boolean => f.path.startsWith(target + '/'));
+  }
+
+  /** pages 表里落在「原始资料/」下的 Markdown：对文件页来说也是原始资料。 */
+  private async rawPagesAsFiles(): Promise<FileMeta[]> {
+    const rs = await this.requireStore().querySql(
+      `SELECT path,updated_at FROM pages WHERE deleted=0 AND path LIKE '原始资料/%' ORDER BY updated_at DESC`);
+    const out: FileMeta[] = [];
+    while (rs.goToNextRow()) {
+      const path = rs.getString(0);
+      const name = this.baseName(path);
+      out.push({
+        id: path, path: path, name: name, ext: this.extName(name), size: 0,
+        updated_at: rs.getString(1)
+      });
+    }
+    rs.close();
+    return out;
   }
 
   async inboxItems(): Promise<InboxItem[]> {
@@ -892,9 +912,14 @@ export class LocalStore {
     let changed = 0;
     for (const entry of pages) {
       const rel = entry.rel;
+      const inbox = rel.startsWith('收集箱/');
       const stamp = stamps.get(rel);
-      if (stamp !== undefined && stamp.mtime === entry.mtime && stamp.size === entry.size) continue;
-      if (rel.startsWith('收集箱/')) {
+      // 只看 mtime/size 会漏掉「同步已落盘、但索引行缺失」的文件（sync 只写盘不建索引，
+      // 旧数据里 scan_state 先于 files/pages 行写入），必须同时确认索引表里有这一行。
+      // 收集箱里的 md 走 indexFile 写 files 表，其余页面写 pages 表。
+      if (stamp !== undefined && stamp.mtime === entry.mtime && stamp.size === entry.size
+        && await this.hasIndexedRow(inbox ? 'files' : 'pages', rel)) continue;
+      if (inbox) {
         await this.indexFile(rel, '');
       } else {
         await this.indexPageFile(rel);
@@ -906,7 +931,8 @@ export class LocalStore {
       const rel = entry.rel;
       if (rel.startsWith('assets/') || rel.startsWith('.trash/')) continue;
       const stamp = stamps.get(rel);
-      if (stamp !== undefined && stamp.mtime === entry.mtime && stamp.size === entry.size) continue;
+      if (stamp !== undefined && stamp.mtime === entry.mtime && stamp.size === entry.size
+        && await this.hasIndexedRow('files', rel)) continue;
       await this.indexFile(rel, '');
       await this.saveScanStamp(entry);
       changed += 1;
@@ -914,6 +940,14 @@ export class LocalStore {
     console.info('[engram] scanAll done: ' + pages.length.toString() + ' pages / '
       + files.length.toString() + ' files, changed ' + changed.toString()
       + ' in ' + (Date.now() - startedAt).toString() + 'ms');
+  }
+
+  private async hasIndexedRow(table: string, rel: string): Promise<boolean> {
+    const rs = await this.requireStore().querySql(
+      'SELECT 1 FROM ' + table + ' WHERE path=? AND deleted=0 LIMIT 1', [rel]);
+    const found = rs.goToFirstRow();
+    rs.close();
+    return found;
   }
 
   private async loadScanStamps(): Promise<Map<string, ScanStamp>> {

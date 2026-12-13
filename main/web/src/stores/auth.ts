@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { api } from '../api';
+import { api, redirectToLogin } from '../api';
 
 export const useAuthStore = defineStore('auth', {
   state: () => ({
@@ -32,7 +32,7 @@ export const useAuthStore = defineStore('auth', {
     async logout() {
       await api.post('/api/auth/logout');
       this.authed = false;
-      location.href = '/login';
+      redirectToLogin();
     },
   },
 });

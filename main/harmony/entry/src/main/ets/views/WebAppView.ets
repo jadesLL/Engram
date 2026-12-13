@@ -17,7 +17,10 @@ export struct WebAppView {
   /** 形如 /page/<id>、/settings、/inbox；空串回首页 */
   @Prop path: string = '';
   @State loading: boolean = true;
+  /** 加载浮层延迟出现：本地 rawfile 通常几十毫秒就绪，立即显示反而会闪一下 */
+  @State showLoading: boolean = false;
   @State failed: string = '';
+  private loadingTimer: number = -1;
   private controller: webview.WebviewController = new webview.WebviewController();
   private exportBridge: PageExportBridge | null = null;
   private backupBridge: BackupBridge | null = null;
@@ -33,7 +36,23 @@ export struct WebAppView {
   }
 
   aboutToDisappear(): void {
+    this.clearLoadingTimer();
     WebContentBack.detach(this.controller);
+  }
+
+  private armLoadingTimer(): void {
+    this.clearLoadingTimer();
+    this.loadingTimer = setTimeout((): void => {
+      this.loadingTimer = -1;
+      if (this.loading) this.showLoading = true;
+    }, 180);
+  }
+
+  private clearLoadingTimer(): void {
+    if (this.loadingTimer >= 0) {
+      clearTimeout(this.loadingTimer);
+      this.loadingTimer = -1;
+    }
   }
 
   build() {
@@ -68,9 +87,12 @@ export struct WebAppView {
         .mixedMode(MixedMode.All)
         .onPageBegin((): void => {
           this.loading = true;
+          this.armLoadingTimer();
         })
         .onPageEnd((): void => {
           this.loading = false;
+          this.showLoading = false;
+          this.clearLoadingTimer();
           // ArkWeb 加载完会把焦点交给页面布局容器，触发 web 的 :focus-visible 兜底描边，
           // 整页会出现一圈强调色边框。触屏没有键盘焦点，这里只对布局容器去掉描边，
           // 按钮 / 输入框等可交互元素仍保留键盘焦点环。
@@ -105,12 +127,14 @@ export struct WebAppView {
           if (event.error) {
             this.failed = event.error.getErrorInfo() + '（' + event.error.getErrorCode().toString() + '）';
             this.loading = false;
+            this.showLoading = false;
+            this.clearLoadingTimer();
           }
         })
         .width('100%')
         .height('100%')
 
-      if (this.loading) {
+      if (this.showLoading) {
         Column({ space: 10 }) {
           LoadingProgress().width(28).height(28).color(T.ink3(this.isDark()))
           Text('正在加载页面…').fontSize(12).fontColor(T.ink3(this.isDark()))
