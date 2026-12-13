@@ -843,7 +843,10 @@ defineExpose({ downloadFile, openExternal });
 .fp-rich-viewer { flex: 1; min-height: 0; }
 .fp-body { flex: 1; overflow: auto; padding: 24px; min-height: 0; }
 .loading-state { display: grid; place-items: center; }
-.fp-body.docx { max-width: var(--content-max); margin: 0 auto; line-height: 1.8; font-size: 15px; }
+/* 宽度必须显式给 100%：列向 flex 容器里的 auto 宽度 + margin: 0 auto 不会 stretch，
+   会按 max-content 计算——一条长代码行就能把正文列撑到屏外（折叠屏外屏 362vp 实测 450px），
+   文字右侧被整块裁掉。宽屏下仍由 max-width 收在 --content-max 并居中 */
+.fp-body.docx { width: 100%; min-width: 0; max-width: var(--content-max); margin: 0 auto; line-height: 1.8; font-size: 15px; }
 .fp-body.docx :deep(h1) { font-size: 1.8em; }
 .fp-body.docx :deep(table) { border-collapse: collapse; }
 .fp-body.docx :deep(td), .fp-body.docx :deep(th) { border: 1px solid var(--border-strong); padding: 4px 10px; }
