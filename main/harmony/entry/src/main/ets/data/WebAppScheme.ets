@@ -867,6 +867,7 @@ export class WebAppScheme {
         return WebAppScheme.json(400, payload);
       }
       await LocalStore.instance.deleteInboxFile(rel);
+      if (Repo.session.isMember()) await LocalStore.instance.enqueue('delete', rel);
       this.scheduleSync();
       const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);
@@ -1287,6 +1288,7 @@ export class WebAppScheme {
     for (const file of files) {
       try {
         const asset = await LocalStore.instance.savePageAssetLocal(parentId, file.filename, file.data);
+        if (Repo.session.isMember()) await LocalStore.instance.enqueue('file', asset.path);
         const item: PageAssetReply = {
           parentId: asset.parentId,
           name: asset.name,
@@ -1327,6 +1329,7 @@ export class WebAppScheme {
       if (part.filename === '') continue;
       try {
         const rel = await LocalStore.instance.importInboxFile(part.filename, part.data);
+        if (Repo.session.isMember()) await LocalStore.instance.enqueue('file', rel);
         const item: InboxUploaded = { path: rel, name: part.filename };
         saved.push(item);
       } catch (e) {
@@ -1351,7 +1354,8 @@ export class WebAppScheme {
         const payload: ErrorPayload = { error: '想法内容不能为空' };
         return WebAppScheme.json(400, payload);
       }
-      const rel = await LocalStore.instance.saveInboxText('想法', content);
+      // 走 Repo 而不是 LocalStore：成员模式下 Repo 会把新文件登记进同步 outbox
+      const rel = await Repo.saveInboxText('想法', content);
       this.scheduleSync();
       const name = rel.substring(rel.lastIndexOf('/') + 1);
       const payload: IdeaReply = { ok: true, path: rel, title: name.replace(/\.md$/, '') };
