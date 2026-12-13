@@ -570,6 +570,28 @@ export class LocalStore {
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
   }
 
+  /** 原始资料等本机文件：移入 .trash 并清索引/提取文本，原件仍可从目录里人工找回。 */
+  async deleteFile(rel: string): Promise<void> {
+    const clean = rel.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (clean === '' || clean.startsWith('.') || clean.indexOf('..') >= 0) {
+      throw new Error('路径无效');
+    }
+    const src = this.brain + '/' + clean;
+    if (!fs.accessSync(src)) throw new Error('文件不存在');
+    const trashDir = this.brain + '/.trash';
+    if (!fs.accessSync(trashDir)) fs.mkdirSync(trashDir, true);
+    const name = clean.substring(clean.lastIndexOf('/') + 1);
+    const stored = '.trash/' + Date.now().toString() + '-' + name;
+    this.moveFile(src, this.brain + '/' + stored);
+    await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [clean]);
+    await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [clean]);
+    try {
+      await this.requireStore().executeSql('DELETE FROM file_extractions WHERE path=?', [clean]);
+    } catch (e) {
+      // 旧库没有该表时忽略
+    }
+  }
+
   async pageRevision(path: string): Promise<number> {
     const rs = await this.requireStore().querySql('SELECT sync_revision FROM pages WHERE path=?', [path]);
     let rev = 0;
@@ -780,8 +802,22 @@ export class LocalStore {
     return out;
   }
 
-  async inboxItems(): Promise<InboxItem[]> {
-    const root = this.brain + '/收集箱';
+  /** 在「原始资料」下新建空 Markdown/TXT（与桌面 /api/files/create 同口径）。 */
+  async createRawFile(dir: string, name: string): Promise<PageMeta | null> {
+    const safe = this.sanitizeName(name);
+    const rel = dir.replace(/\/+$/, '') + '/' + safe;
+    if (fs.accessSync(this.brain + '/' + rel)) {
+      throw new Error('已存在同名文件：' + safe);
+    }
+    this.atomicWrite(this.brain + '/' + rel, '');
+    await this.indexFile(rel, '');
+    const stat = fs.statSync(this.brain + '/' + rel);
+    await this.saveScanStamp({ rel: rel, mtime: stat.mtime, size: stat.size });
+    const detail = await this.pageByPath(rel);
+    return detail === null ? null : detail.meta;
+  }
+
+  async inboxItems(): Promise<InboxItem[]> {    const root = this.brain + '/收集箱';
     const out: InboxItem[] = [];
     this.collectInbox(root, '收集箱', out, 0);
     out.sort((a: InboxItem, b: InboxItem): number => b.updated_at.localeCompare(a.updated_at));

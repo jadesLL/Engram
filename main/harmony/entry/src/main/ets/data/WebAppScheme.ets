@@ -284,6 +284,22 @@ interface InboxDeleteBody {
   path?: string;
 }
 
+interface FileDeleteBody {
+  path?: string;
+}
+
+interface FileCreateBody {
+  name?: string;
+  dir?: string;
+  section?: string;
+}
+
+interface FileCreateReply {
+  ok: boolean;
+  path: string;
+  pageId: string;
+}
+
 interface AssetDeleteBody {
   parentId?: string;
   name?: string;
@@ -1146,6 +1162,85 @@ export class WebAppScheme {
         ],
         defaultDir: '原始资料'
       };
+      return WebAppScheme.json(200, payload);
+    }
+    if (method === 'POST' && path === '/api/files/create') {
+      // 原始资料下新建 .md / .txt：与桌面同一套分类与校验
+      let body: FileCreateBody = {};
+      try {
+        body = JSON.parse(bodyText) as FileCreateBody;
+      } catch (e) {
+        body = {};
+      }
+      const rawName = body.name === undefined ? '' : String(body.name).trim();
+      if (rawName === '') {
+        const payload: ErrorPayload = { error: '文件名为空' };
+        return WebAppScheme.json(400, payload);
+      }
+      const safeName = rawName.substring(rawName.lastIndexOf('/') + 1).replace(/[\\/:*?"<>|]/g, '-');
+      const dot = safeName.lastIndexOf('.');
+      const ext = dot < 0 ? '' : safeName.substring(dot + 1).toLowerCase();
+      if (!(ext === 'md' || ext === 'markdown' || ext === 'txt')) {
+        const payload: ErrorPayload = { error: '仅支持新建 .md / .txt 文件' };
+        return WebAppScheme.json(400, payload);
+      }
+      const section = body.section === undefined ? '' : String(body.section);
+      let dir = body.dir === undefined ? '' : String(body.dir).trim();
+      if (dir === '') {
+        if (section === 'chat') {
+          const payload: ErrorPayload = { error: '「对话」目录专供对话沉积（save_chat），请新建到「文档」或「灵感碎片」' };
+          return WebAppScheme.json(403, payload);
+        }
+        if (section === 'idea') dir = '原始资料/灵感碎片';
+        else if (section === '' || section === 'doc') dir = '原始资料/文档';
+        else {
+          const payload: ErrorPayload = { error: '未知的资料分类：' + section };
+          return WebAppScheme.json(400, payload);
+        }
+      }
+      if (dir !== '原始资料' && !dir.startsWith('原始资料/')) {
+        const payload: ErrorPayload = { error: '文件只能新建在「原始资料」下' };
+        return WebAppScheme.json(403, payload);
+      }
+      try {
+        const meta = await LocalStore.instance.createRawFile(dir, safeName);
+        const rel = meta === null ? dir + '/' + safeName : meta.path;
+        if (Repo.session.isMember()) {
+          await LocalStore.instance.enqueue(ext === 'txt' ? 'file' : 'page', rel);
+        }
+        this.scheduleSync();
+        const payload: FileCreateReply = {
+          ok: true, path: rel, pageId: meta === null ? '' : meta.id
+        };
+        return WebAppScheme.json(200, payload);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : '创建失败';
+        const payload: ErrorPayload = { error: message };
+        return WebAppScheme.json(message.startsWith('已存在同名') ? 409 : 400, payload);
+      }
+    }
+    if (method === 'DELETE' && path === '/api/files') {
+      // 原始资料删除：本机移到 .trash 并清索引；成员模式登记 delete 让中枢也删
+      let body: FileDeleteBody = {};
+      try {
+        body = JSON.parse(bodyText) as FileDeleteBody;
+      } catch (e) {
+        body = {};
+      }
+      const rel = body.path === undefined ? '' : String(body.path);
+      if (rel === '') {
+        const payload: ErrorPayload = { error: '缺少要删除的路径' };
+        return WebAppScheme.json(400, payload);
+      }
+      try {
+        await LocalStore.instance.deleteFile(rel);
+      } catch (e) {
+        const payload: ErrorPayload = { error: e instanceof Error ? e.message : '删除失败' };
+        return WebAppScheme.json(400, payload);
+      }
+      if (Repo.session.isMember()) await LocalStore.instance.enqueue('delete', rel);
+      this.scheduleSync();
+      const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);
     }
     if (method === 'POST' && path === '/api/ideas') {
