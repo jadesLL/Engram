@@ -336,8 +336,54 @@ interface BoardConfigBody {
 }
 
 interface SyncLogBody {
-  logs: string[];
+  entries: string[];
+  total: number;
   hasMore: boolean;
+  newestId: number;
+  oldestId: number;
+  summary: SyncLogSummaryBody;
+  status: SyncStatusBody;
+}
+
+interface SyncLogLevelCounts {
+  info: number;
+  warn: number;
+  error: number;
+}
+
+interface SyncLogScopeCounts {
+  hub: number;
+  member: number;
+  app: number;
+}
+
+interface SyncLogOutcomeCounts {
+  changed: number;
+  none: number;
+  failed: number;
+}
+
+interface SyncLogContentCounts {
+  raw: number;
+  concept: number;
+  entity: number;
+  agent: number;
+  other: number;
+}
+
+interface SyncLogSummaryBody {
+  total: number;
+  byLevel: SyncLogLevelCounts;
+  byScope: SyncLogScopeCounts;
+  byOutcome: SyncLogOutcomeCounts;
+  byContent: SyncLogContentCounts;
+  byEvent: string[];
+  oldest: string | null;
+  newest: string | null;
+  retentionDays: number;
+  maxEntries: number;
+  filePath: string;
+  fileSize: number;
 }
 
 interface FileSectionItem {
@@ -924,7 +970,30 @@ export class WebAppScheme {
       return WebAppScheme.json(200, payload);
     }
     if (method === 'GET' && path === '/api/sync/log') {
-      const payload: SyncLogBody = { logs: [], hasMore: false };
+      // 本机原型不落同步日志，但抽屉靠这份响应里的 status 显示连接/队列；
+      // 缺 status 时它永远停在「读取中…」，看起来像同步卡住了。
+      const byLevel: SyncLogLevelCounts = { info: 0, warn: 0, error: 0 };
+      const byScope: SyncLogScopeCounts = { hub: 0, member: 0, app: 0 };
+      const byOutcome: SyncLogOutcomeCounts = { changed: 0, none: 0, failed: 0 };
+      const byContent: SyncLogContentCounts = { raw: 0, concept: 0, entity: 0, agent: 0, other: 0 };
+      const summary: SyncLogSummaryBody = {
+        total: 0,
+        byLevel: byLevel,
+        byScope: byScope,
+        byOutcome: byOutcome,
+        byContent: byContent,
+        byEvent: [],
+        oldest: null,
+        newest: null,
+        retentionDays: 7,
+        maxEntries: 2000,
+        filePath: '',
+        fileSize: 0
+      };
+      const payload: SyncLogBody = {
+        entries: [], total: 0, hasMore: false, newestId: 0, oldestId: 0,
+        summary: summary, status: await this.syncStatus()
+      };
       return WebAppScheme.json(200, payload);
     }
     if (method === 'GET' && path === '/api/graph') {
