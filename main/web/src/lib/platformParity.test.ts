@@ -192,6 +192,27 @@ test('鸿蒙扫码：系统 ScanKit 桥优先于网页摄像头（自定义 sche
   );
 });
 
+test('鸿蒙本机同步：内容版本号跟随 dataVersion，前台每分钟补一轮增量', () => {
+  const scheme = readMain('harmony/entry/src/main/ets/data/WebAppScheme.ets');
+  assert.match(
+    scheme,
+    /path === '\/api\/events\/state'[\s\S]{0,260}?dataVersion/,
+    '本机 /api/events/state 仍写死 0：同步落地后网页的版本探针看不到变化，界面停在旧列表',
+  );
+  const sync = readMain('harmony/entry/src/main/ets/data/SyncService.ets');
+  assert.match(
+    sync,
+    /static ensurePeriodic\(\): void/,
+    '没有前台周期对账：停在应用里时远端改动永远拉不下来（表现为不同步）',
+  );
+  assert.match(sync, /setInterval\([\s\S]{0,240}?60000/, '周期对账不是 60 秒一轮');
+  assert.match(
+    scheme,
+    /private scheduleSync\(\): void/,
+    '网页保存/上传/删除后没有触发一轮推送：本机改动要等回前台才上行',
+  );
+});
+
 test('设置域手机可达：手机列表与桌面同源（同一套 SETTINGS_DOMAINS，不另维护手机分类）', () => {
   const domainsSrc = readMain('web/src/lib/settingsDomains.ts');
   const domainIds = [...domainsSrc.matchAll(/^\s{4}id: '([a-z]+)',$/gm)].map((m) => m[1]);
