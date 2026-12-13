@@ -73,6 +73,27 @@ export class SyncService {
   private static running: boolean = false;
   private static lastAttemptAt: number = 0;
   private static lastSuccessAt: number = 0;
+  private static timer: number = -1;
+
+  /**
+   * 前台常驻时每分钟补一轮增量：手机不会一直切前后台，远端改动只靠「回前台」触发
+   * 对账会表现为「不同步」。只在 member 且 appForeground 时真正发请求。
+   */
+  static ensurePeriodic(): void {
+    if (SyncService.timer >= 0) return;
+    SyncService.timer = setInterval((): void => {
+      if (AppStorage.get<boolean>('appForeground') !== true) return;
+      if (AppStorage.get<string>('authMode') !== 'member') return;
+      void SyncService.syncNow(undefined, true);
+    }, 60000);
+  }
+
+  static stopPeriodic(): void {
+    if (SyncService.timer >= 0) {
+      clearInterval(SyncService.timer);
+      SyncService.timer = -1;
+    }
+  }
 
   static async nodeId(): Promise<string> {
     if (SyncService.nodeIdCache !== '') return SyncService.nodeIdCache;
@@ -97,6 +118,7 @@ export class SyncService {
       return;
     }
     if (SyncService.running) return;
+    SyncService.ensurePeriodic();
     // 回前台/启动的自动对账节流：30 秒内只跑一次，避免频繁切应用把网络和磁盘打满。
     if (auto && Date.now() - SyncService.lastAttemptAt < 30000) return;
     SyncService.lastAttemptAt = Date.now();

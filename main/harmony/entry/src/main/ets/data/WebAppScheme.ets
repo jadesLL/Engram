@@ -482,6 +482,7 @@ export class WebAppScheme {
   /** 供 javaScriptProxy 之外的原生桥调用方拿控制器（后续接分享 / 通知） */
   private controller: webview.WebviewController | null = null;
   private streams: number[] = [];
+  private syncTimer: number = -1;
 
   constructor(context: common.UIAbilityContext) {
     this.rm = context.resourceManager;
@@ -830,7 +831,10 @@ export class WebAppScheme {
       return WebAppScheme.json(200, payload);
     }
     if (method === 'GET' && path === '/api/events/state') {
-      const payload: RevisionPayload = { revision: 0 };
+      // 网页每 3 秒用它对一次内容版本号：同步落地 / 全量扫描后要变，
+      // 否则远端改动已经写进本机库，侧栏和首页仍停在旧列表上（表现为「不同步」）。
+      const version = AppStorage.get<number>('dataVersion');
+      const payload: RevisionPayload = { revision: version === undefined ? 0 : version };
       return WebAppScheme.json(200, payload);
     }
     if (method === 'GET' && path === '/api/pages/list') {
@@ -863,6 +867,8 @@ export class WebAppScheme {
         return WebAppScheme.json(400, payload);
       }
       await LocalStore.instance.deleteInboxFile(rel);
+      if (Repo.session.isMember()) await LocalStore.instance.enqueue('delete', rel);
+      this.scheduleSync();
       const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);
     }
@@ -967,6 +973,7 @@ export class WebAppScheme {
         return WebAppScheme.json(400, payload);
       }
       LocalStore.instance.deletePageAssetLocal(parentId, name);
+      this.scheduleSync();
       const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);
     }
@@ -1086,6 +1093,7 @@ export class WebAppScheme {
       }
       const base = body.baseContent === undefined ? '' : String(body.baseContent);
       const result = await Repo.savePage(id, title, content, tags, type, base);
+      this.scheduleSync();
       const payload: SavePayload = { meta: result.meta };
       return WebAppScheme.json(200, payload);
     } catch (e) {
@@ -1100,6 +1108,7 @@ export class WebAppScheme {
       const dir = body.dir === undefined ? '' : String(body.dir);
       const title = body.title === undefined ? '未命名页面' : String(body.title);
       const meta = await Repo.createPage(dir, title, '');
+      this.scheduleSync();
       return WebAppScheme.json(200, meta);
     } catch (e) {
       const payload: ErrorPayload = { error: e instanceof Error ? e.message : '新建失败' };
@@ -1279,6 +1288,7 @@ export class WebAppScheme {
     for (const file of files) {
       try {
         const asset = await LocalStore.instance.savePageAssetLocal(parentId, file.filename, file.data);
+        if (Repo.session.isMember()) await LocalStore.instance.enqueue('file', asset.path);
         const item: PageAssetReply = {
           parentId: asset.parentId,
           name: asset.name,
@@ -1299,6 +1309,7 @@ export class WebAppScheme {
       const payload: ErrorPayload = { error: errors.join('；') === '' ? '图片保存失败' : errors.join('；') };
       return WebAppScheme.json(400, payload);
     }
+    this.scheduleSync();
     const payload: AssetUploadReply = { saved: saved, errors: errors, appended: false };
     return WebAppScheme.json(200, payload);
   }
@@ -1318,6 +1329,7 @@ export class WebAppScheme {
       if (part.filename === '') continue;
       try {
         const rel = await LocalStore.instance.importInboxFile(part.filename, part.data);
+        if (Repo.session.isMember()) await LocalStore.instance.enqueue('file', rel);
         const item: InboxUploaded = { path: rel, name: part.filename };
         saved.push(item);
       } catch (e) {
@@ -1329,6 +1341,7 @@ export class WebAppScheme {
       }
     }
     const payload: InboxUploadReply = { saved: saved, skipped: skipped };
+    if (saved.length > 0) this.scheduleSync();
     return WebAppScheme.json(200, payload);
   }
 
@@ -1341,7 +1354,9 @@ export class WebAppScheme {
         const payload: ErrorPayload = { error: '想法内容不能为空' };
         return WebAppScheme.json(400, payload);
       }
-      const rel = await LocalStore.instance.saveInboxText('想法', content);
+      // 走 Repo 而不是 LocalStore：成员模式下 Repo 会把新文件登记进同步 outbox
+      const rel = await Repo.saveInboxText('想法', content);
+      this.scheduleSync();
       const name = rel.substring(rel.lastIndexOf('/') + 1);
       const payload: IdeaReply = { ok: true, path: rel, title: name.replace(/\.md$/, '') };
       return WebAppScheme.json(200, payload);
@@ -1524,9 +1539,20 @@ export class WebAppScheme {
     return payload;
   }
 
+  /** 本机写入落盘后合并成一轮推送：网页保存/上传/删除不该等下一次回前台才同步。 */
+  private scheduleSync(): void {
+    if (Repo.session.mode !== 'member') return;
+    if (this.syncTimer >= 0) clearTimeout(this.syncTimer);
+    this.syncTimer = setTimeout((): void => {
+      this.syncTimer = -1;
+      void SyncService.syncNow().catch((): void => {
+        // 失败会落到 syncState，下次回前台或定时同步再补
+      });
+    }, 800);
+  }
+
   /** 本机原型里的同步状态：读当前会话与最近一次同步结果，不再固定返回「未配置」。 */
-  private async syncStatus(): Promise<SyncStatusBody> {
-    const session = Repo.session;
+  private async syncStatus(): Promise<SyncStatusBody> {    const session = Repo.session;
     const mode = session.mode;
     const role = mode === 'member' ? 'member' : (mode === 'hub' ? 'hub' : 'none');
     const enabled = role !== 'none';
@@ -1619,6 +1645,7 @@ export class WebAppScheme {
       if (Repo.session.mode === 'member') {
         // 网页里「解除绑定」应留在本机库继续用，不能走 logout（那会把界面切到连接页）
         await Session.instance.unbindMember();
+        SyncService.stopPeriodic();
       } else if (Repo.session.mode !== 'local') {
         await Session.instance.logout();
       }
