@@ -114,12 +114,13 @@ test('④ 阅读浮层面板：打开聚焦、Tab 循环、关闭回焦', () => 
 });
 
 /**
- * ⑤ 原始资料正文列在窄屏（折叠屏外屏 362vp）被撑出屏幕。
+ * ⑤ 原始资料预览在窄屏（折叠屏外屏 362vp）被撑出屏幕。
  * `.fp-body.docx` 的 `margin: 0 auto` 在列向 flex 容器里不会参与 stretch，auto 宽度按
  * max-content 计算：Markdown 里一条长代码行（如整段 frontmatter）就能把正文列撑到 450px，
- * 右侧文字整块裁掉。必须显式给 width: 100%，让 max-width 只负责宽屏收栏。
+ * 右侧文字整块裁掉；顶部文件名同理，列向 flex 的 flex-start 不拉伸，344px 的文件名会伸到
+ * 「下载」按钮底下，省略号不生效。两处都必须给确定宽度。
  */
-test('⑤ FilePreview 正文列有确定宽度，不被长代码行撑出窄屏', () => {
+test('⑤ FilePreview 正文列与文件名在窄屏有确定宽度，不被长内容撑出屏幕', () => {
   const preview = read('components/FilePreview.vue');
   const rule = preview.match(/\.fp-body\.docx \{[^}]*\}/)?.[0] ?? '';
   assert.ok(rule, '找不到 .fp-body.docx 规则');
@@ -129,4 +130,7 @@ test('⑤ FilePreview 正文列有确定宽度，不被长代码行撑出窄屏'
     '.fp-body.docx 没有 width:100%：margin:0 auto 取消 flex stretch，长代码行会把正文列撑出屏幕',
   );
   assert.match(rule, /min-width:\s*0/, '.fp-body.docx 没有 min-width:0：flex 子项仍可能被内容最小宽度顶开');
+  const mobile = preview.match(/@media \(max-width: 768px\) \{[\s\S]*?\n\}/)?.[0] ?? '';
+  assert.match(mobile, /\.fp-title \{[^}]*flex:\s*1/, '窄屏 .fp-title 没有 flex:1：文件名会把标题列撑宽');
+  assert.match(mobile, /\.fp-name \{[^}]*max-width:\s*100%/, '窄屏 .fp-name 没有 max-width:100%：省略号不生效，会被「下载」按钮压住');
 });
