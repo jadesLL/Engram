@@ -6,6 +6,10 @@ import { http } from '@kit.NetworkKit';
 import { Repo } from './Repo';
 import { LocalStore } from './LocalStore';
 import { Session } from './Session';
+import { Prefs } from './Prefs';
+import { HubClient, HubError } from './HubClient';
+import { SyncService } from './SyncService';
+import { normalizeHubUrl, parseInviteLink } from './AppLinks';
 import { FileMeta, PageDetail, PageMeta, InboxCounts, InboxItem } from './Models';
 
 /**
@@ -239,6 +243,36 @@ interface SyncStatusBody {
   role: string;
   pending: number;
   peers: PageMeta[];
+  hubUrl: string;
+  deviceLabel: string;
+  deviceLabelSource: string;
+  connected: boolean;
+  syncing: boolean;
+  running: boolean;
+  lastSyncAt: string;
+  lastError: string;
+}
+
+interface SyncJoinBody {
+  link?: string;
+}
+
+interface SyncVerifyReply {
+  ok?: boolean;
+  name?: string;
+}
+
+interface SyncJoinReply {
+  ok: boolean;
+  name: string;
+  hubUrl: string;
+}
+
+interface SyncConfigBody {
+  enabled?: boolean;
+  hub_url?: string;
+  hub_token?: string;
+  role?: string;
 }
 
 interface UnsupportedBody {
@@ -866,7 +900,21 @@ export class WebAppScheme {
       return WebAppScheme.json(200, payload);
     }
     if (method === 'GET' && path === '/api/sync/status') {
-      const payload: SyncStatusBody = { enabled: false, role: 'none', pending: 0, peers: [] };
+      return WebAppScheme.json(200, await this.syncStatus());
+    }
+    if (method === 'POST' && path === '/api/sync/pairing/join') {
+      return await this.joinPairing(bodyText);
+    }
+    if (method === 'POST' && path === '/api/sync/config') {
+      return await this.configureSync(bodyText);
+    }
+    if (method === 'POST' && path === '/api/sync/reconcile') {
+      if (Repo.session.mode !== 'member') {
+        const payload: ErrorPayload = { error: '当前未绑定中枢成员，无需对账' };
+        return WebAppScheme.json(409, payload);
+      }
+      void SyncService.syncNow();
+      const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);
     }
     if (method === 'GET' && path === '/api/sync/log') {
@@ -1474,6 +1522,163 @@ export class WebAppScheme {
       meta: { totalPages: visible.length, returnedPages: nodes.length, truncated: false }
     };
     return payload;
+  }
+
+  /** 本机原型里的同步状态：读当前会话与最近一次同步结果，不再固定返回「未配置」。 */
+  private async syncStatus(): Promise<SyncStatusBody> {
+    const session = Repo.session;
+    const mode = session.mode;
+    const role = mode === 'member' ? 'member' : (mode === 'hub' ? 'hub' : 'none');
+    const enabled = role !== 'none';
+    let pending = 0;
+    if (role === 'member') {
+      try {
+        pending = (await LocalStore.instance.pendingOutbox()).length;
+      } catch (e) {
+        pending = 0;
+      }
+    }
+    const memberName = await Prefs.get('syncMemberName', '');
+    const stateValue = AppStorage.get<string>('syncState');
+    const state = stateValue === undefined ? '' : stateValue;
+    const detailValue = AppStorage.get<string>('syncDetail');
+    const detail = detailValue === undefined ? '' : detailValue;
+    const lastSyncAt = await Prefs.get('syncLastAt', '');
+    const payload: SyncStatusBody = {
+      enabled: enabled,
+      role: role,
+      pending: pending,
+      peers: [],
+      hubUrl: enabled ? session.hubUrl : '',
+      deviceLabel: role === 'member' ? (memberName === '' ? session.hubName : memberName) : '本机',
+      deviceLabelSource: role === 'member' ? 'member-config' : (role === 'hub' ? 'hub' : ''),
+      connected: enabled && state !== 'error',
+      syncing: state === 'syncing',
+      running: state === 'syncing',
+      lastSyncAt: lastSyncAt,
+      lastError: state === 'error' ? detail : ''
+    };
+    return payload;
+  }
+
+  /** 网页「邀请链接配对」：与桌面同一套校验——先让中枢 verify 令牌，再落到本机会话。 */
+  private async joinPairing(bodyText: string): Promise<ReplyBody> {
+    let body: SyncJoinBody = {};
+    try {
+      body = JSON.parse(bodyText) as SyncJoinBody;
+    } catch (e) {
+      body = {};
+    }
+    const invite = parseInviteLink(body.link === undefined ? '' : String(body.link));
+    if (invite === null) {
+      const payload: ErrorPayload = { error: '邀请链接无效，请从中枢重新复制或扫码' };
+      return WebAppScheme.json(400, payload);
+    }
+    if (Repo.session.mode === 'hub') {
+      const payload: ErrorPayload = { error: '本设备已作为中枢，请先退出中枢角色' };
+      return WebAppScheme.json(409, payload);
+    }
+    let name = invite.name;
+    try {
+      const verified = await WebAppScheme.verifyPairing(invite.hubUrl, invite.token);
+      if (verified.name !== undefined && verified.name !== '') name = verified.name;
+    } catch (e) {
+      const payload: ErrorPayload = { error: WebAppScheme.pairingError(e) };
+      return WebAppScheme.json(400, payload);
+    }
+    try {
+      await Session.instance.bindMember(invite.hubUrl, invite.token);
+    } catch (e) {
+      const payload: ErrorPayload = { error: e instanceof Error ? e.message : '绑定失败' };
+      return WebAppScheme.json(400, payload);
+    }
+    await Prefs.put('syncMemberName', name);
+    void SyncService.syncNow();
+    const payload: SyncJoinReply = { ok: true, name: name, hubUrl: invite.hubUrl };
+    return WebAppScheme.json(200, payload);
+  }
+
+  /** 网页「手动绑定 / 解除绑定」：只处理成员绑定相关字段，双栈/局域网等在原型里忽略。 */
+  private async configureSync(bodyText: string): Promise<ReplyBody> {
+    let body: SyncConfigBody = {};
+    try {
+      body = JSON.parse(bodyText) as SyncConfigBody;
+    } catch (e) {
+      body = {};
+    }
+    const ok: OkPayload = { ok: true };
+    const touches = body.role !== undefined || body.enabled !== undefined ||
+      body.hub_url !== undefined || body.hub_token !== undefined;
+    if (!touches) return WebAppScheme.json(200, ok);
+    const role = body.role === undefined ? '' : String(body.role);
+    if (role === 'hub') {
+      const payload: ErrorPayload = { error: '鸿蒙端暂不支持作为同步中枢' };
+      return WebAppScheme.json(400, payload);
+    }
+    if (role === 'none' || (body.enabled !== undefined && body.enabled === false)) {
+      if (Repo.session.mode === 'member') {
+        // 网页里「解除绑定」应留在本机库继续用，不能走 logout（那会把界面切到连接页）
+        await Session.instance.unbindMember();
+      } else if (Repo.session.mode !== 'local') {
+        await Session.instance.logout();
+      }
+      return WebAppScheme.json(200, ok);
+    }
+    const hubUrl = body.hub_url === undefined ? '' : String(body.hub_url).trim();
+    let token = body.hub_token === undefined ? '' : String(body.hub_token).trim();
+    if (hubUrl === '' && Repo.session.mode !== 'member') {
+      const payload: ErrorPayload = { error: '请填写中枢地址与绑定令牌' };
+      return WebAppScheme.json(400, payload);
+    }
+    const targetUrl = hubUrl === '' ? Repo.session.hubUrl : hubUrl;
+    if (token === '' && Repo.session.mode === 'member' &&
+      normalizeHubUrl(targetUrl) === Repo.session.hubUrl) {
+      // 「保存修改」不回显令牌：地址没变就沿用当前绑定
+      token = Repo.session.hubToken;
+    }
+    if (token === '') {
+      const payload: ErrorPayload = { error: '请填写绑定令牌' };
+      return WebAppScheme.json(400, payload);
+    }
+    let name = '';
+    try {
+      const verified = await WebAppScheme.verifyPairing(targetUrl, token);
+      if (verified.name !== undefined) name = verified.name;
+    } catch (e) {
+      const payload: ErrorPayload = { error: WebAppScheme.pairingError(e) };
+      return WebAppScheme.json(400, payload);
+    }
+    try {
+      await Session.instance.bindMember(targetUrl, token);
+    } catch (e) {
+      const payload: ErrorPayload = { error: e instanceof Error ? e.message : '绑定失败' };
+      return WebAppScheme.json(400, payload);
+    }
+    await Prefs.put('syncMemberName', name);
+    void SyncService.syncNow();
+    return WebAppScheme.json(200, ok);
+  }
+
+  /** 用邀请令牌向中枢确认成员身份；401/403 等由 pairingError 翻成用户能懂的提示。 */
+  private static async verifyPairing(hubUrl: string, token: string): Promise<SyncVerifyReply> {
+    const probe = new HubClient();
+    probe.setBase(hubUrl);
+    probe.bearer = token;
+    const text = await probe.json(http.RequestMethod.GET, '/api/sync/pairing/verify');
+    const parsed = JSON.parse(text) as SyncVerifyReply;
+    if (parsed.ok !== true) {
+      throw new HubError(0, '中枢无法确认配对，请检查中枢角色及版本');
+    }
+    return parsed;
+  }
+
+  private static pairingError(error: Object): string {
+    if (error instanceof HubError) {
+      if (error.status === 401 || error.status === 403) return '邀请令牌已失效，请在中枢重新生成邀请';
+      if (error.status === 409) return '目标设备当前不是同步中枢';
+      if (error.message !== '') return error.message;
+    }
+    return '无法连接配对中枢，请检查网络和邀请链接中的地址后重试';
   }
 
   private static json(status: number, payload: Object): ReplyBody {
