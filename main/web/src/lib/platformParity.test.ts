@@ -174,6 +174,24 @@ test('原生桥契约：Web 使用的每个 __engram* 桥都能在 Android / 鸿
   }
 });
 
+test('鸿蒙扫码：系统 ScanKit 桥优先于网页摄像头（自定义 scheme 不是安全上下文）', () => {
+  const overlay = readMain('web/src/components/ui/QrScannerOverlay.vue');
+  assert.match(
+    overlay,
+    /nativeQrScanner\(\)/,
+    '扫码浮层没有检测 __engramScan：鸿蒙整页网页版会走 getUserMedia，提示「只允许 https/localhost」',
+  );
+  assert.match(readMain('web/src/lib/qrScan.ts'), /__engramScanResult/, '扫码结果没有回传入口');
+  const scanBridge = readMain('harmony/entry/src/main/ets/data/ScanBridge.ets');
+  assert.match(scanBridge, /startScanForResult/, '鸿蒙扫码桥没有调用系统 ScanKit');
+  assert.match(scanBridge, /__engramScanResult/, '鸿蒙扫码桥没有把结果回传给网页');
+  assert.match(
+    readMain('harmony/entry/src/main/ets/views/WebAppView.ets'),
+    /registerJavaScriptProxy\(this\.scanBridge, '__engramScan'/,
+    'WebAppView 没有注册 __engramScan：网页点扫码会退回不可用的摄像头路径',
+  );
+});
+
 test('设置域手机可达：手机列表与桌面同源（同一套 SETTINGS_DOMAINS，不另维护手机分类）', () => {
   const domainsSrc = readMain('web/src/lib/settingsDomains.ts');
   const domainIds = [...domainsSrc.matchAll(/^\s{4}id: '([a-z]+)',$/gm)].map((m) => m[1]);
