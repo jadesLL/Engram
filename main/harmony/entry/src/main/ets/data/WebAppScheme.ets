@@ -1492,7 +1492,8 @@ export class WebAppScheme {
       const title = body.title === undefined ? '未命名页面' : String(body.title);
       const meta = await Repo.createPage(dir, title, '');
       this.scheduleSync();
-      return WebAppScheme.json(200, meta);
+      const payload: SavePayload = { meta: meta };
+      return WebAppScheme.json(200, payload);
     } catch (e) {
       const payload: ErrorPayload = { error: e instanceof Error ? e.message : '新建失败' };
       return WebAppScheme.json(500, payload);

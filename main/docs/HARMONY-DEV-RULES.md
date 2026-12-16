@@ -89,6 +89,9 @@ major * 1000000 + minor * 1000 + patch
 - 路由必须读 `@StorageLink navStackJson` 才能驱动正文重建；`@Builder` 不能直接依赖组件内异步 `@State`（统计走 AppStorage + 参数化 builder）。
 - 编辑页标题输入需要 `layoutWeight`，否则挤掉保存按钮；短内容 Scroll 需要 Top 对齐；窗口需关闭系统装饰标题栏。
 - Cookie 解析兼容 `set-cookie` 数组与大小写；`POST /api/assistant/sessions` 返回 `{ session }`；收件箱图片按可预览类型进文件页。
+- cryptoFramework 的 `Md.update()` 不接受 0 字节输入（模拟器 hilog 报 `MdUpdateExecute update failed`）：同步计算文件哈希时，空内容直接返回 SHA-256 空串常量（见 `SyncService.hashBytes`），不要让空 `Uint8Array` 进 `md.update()`。
+- ArkTS `http` 在 `expectDataType: ARRAY_BUFFER` 下遇到 0 字节成功响应时，`result` 不是 `ArrayBuffer` 而是空串/空值：二进制下载要把空响应转成 `new ArrayBuffer(0)`（见 `HubClient.binary`），否则远端空文件会报「下载响应不是二进制」。
+- 网页层自建路由的响应必须对齐桌面契约：`POST /api/pages` 要返回 `{ meta }`（同 `savePage`），返回裸 `meta` 会让网页的 `data.meta.id` 取不到值——页面实际已创建，但界面停在首页不进编辑器。
 - 本机模式不显示同步状态小灰点；主题切换、布局切换后要复验挖孔、底栏、侧栏。
 
 ## 7. 验收与提交

@@ -183,6 +183,10 @@ export class HubClient {
         throw new HubError(response.responseCode, '下载失败（HTTP ' + response.responseCode.toString() + '）');
       }
       if (response.result instanceof ArrayBuffer) return response.result;
+      // 0 字节文件：HTTP 200 且响应体为空时，ArkTS http 返回的不是 ArrayBuffer，而是空串或空值。
+      if (response.result === '' || response.result === null || response.result === undefined) {
+        return new ArrayBuffer(0);
+      }
       throw new HubError(response.responseCode, '下载响应不是二进制');
     } finally {
       request.destroy();

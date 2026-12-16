@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -211,6 +212,45 @@ test('鸿蒙本机同步：内容版本号跟随 dataVersion，前台每分钟�
     /private scheduleSync\(\): void/,
     '网页保存/上传/删除后没有触发一轮推送：本机改动要等回前台才上行',
   );
+});
+
+test('鸿蒙同步：0 字节文件的 SHA-256 在 md.update 前短路，空文件不再阻断增量对账', () => {
+  const sync = readMain('harmony/entry/src/main/ets/data/SyncService.ets');
+  const hashBytes = braceBody(sync, 'static async hashBytes(data: ArrayBuffer): Promise<string>');
+  const guardAt = hashBytes.indexOf('data.byteLength === 0');
+  const updateAt = hashBytes.indexOf('md.update(');
+  assert.ok(guardAt >= 0, 'hashBytes 没有处理 0 字节内容：cryptoFramework 的 md.update 会对空数组报 update failed');
+  assert.ok(updateAt > guardAt, '空字节必须在 md.update 之前短路，否则空文件仍会让同步游标卡死');
+  const returned = pick(hashBytes, /if \(data\.byteLength === 0\)\s*\{?\s*return\s+([A-Za-z0-9_$'"]+)\s*;/);
+  const emptyHash = /^[0-9a-f]{64}$/.test(returned)
+    ? returned
+    : pick(sync, new RegExp(`const ${returned}: string = '([0-9a-f]{64})'`));
+  assert.equal(
+    emptyHash,
+    createHash('sha256').update('').digest('hex'),
+    '0 字节文件返回的哈希不是 SHA-256 空内容摘要，无法与中枢的 e3b0… 对齐',
+  );
+  assert.match(hashBytes, /await md\.update\(\{ data: new Uint8Array\(data\) \}\)/, '非空内容仍应走 cryptoFramework 的 SHA-256');
+});
+
+test('鸿蒙同步：远端 0 字节文件的空响应按 0 字节二进制返回，不报「下载响应不是二进制」', () => {
+  const hub = readMain('harmony/entry/src/main/ets/data/HubClient.ets');
+  const binary = braceBody(hub, 'async binary(path: string): Promise<ArrayBuffer>');
+  assert.match(binary, /if \(response\.result instanceof ArrayBuffer\) return response\.result;/, '正常二进制响应链路被改坏');
+  assert.match(
+    binary,
+    /if \(response\.result === '' \|\| response\.result === null \|\| response\.result === undefined\) \{\s*return new ArrayBuffer\(0\);/,
+    '空响应体没有转成 0 字节 ArrayBuffer：远端新建的空文件会卡住整轮同步',
+  );
+  assert.match(binary, /throw new HubError\(response\.responseCode, '下载响应不是二进制'\);/, '非空且非二进制的异常响应仍应报错');
+});
+
+test('鸿蒙网页层新建页面：返回 { meta } 包装，创建后网页能拿到新页面 id 进入编辑器', () => {
+  const scheme = readMain('harmony/entry/src/main/ets/data/WebAppScheme.ets');
+  const createPage = braceBody(scheme, 'private async createPage(bodyText: string): Promise<ReplyBody>');
+  assert.match(createPage, /const payload: SavePayload = \{ meta: meta \};/, '新建页面没有按桌面契约包成 { meta }');
+  assert.match(createPage, /return WebAppScheme\.json\(200, payload\);/, '新建页面响应没有返回包装后的 { meta }');
+  assert.doesNotMatch(createPage, /return WebAppScheme\.json\(200, meta\);/, '返回裸 meta 会让网页 data.meta.id 报错：页面已创建但停在首页');
 });
 
 test('设置域手机可达：手机列表与桌面同源（同一套 SETTINGS_DOMAINS，不另维护手机分类）', () => {
