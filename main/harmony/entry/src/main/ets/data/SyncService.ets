@@ -63,6 +63,9 @@ interface ChangeResult {
   changed: number;
 }
 
+/** SHA-256 的空内容摘要；0 字节文件不能交给 cryptoFramework 的 md.update（会报 update failed）。 */
+const EMPTY_SHA256: string = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
 /**
  * 成员同步（首版）：全量清单对账 + 页面/文件下行 + 页面/删除/改名上行。
  * 语义与 Android SyncEngine 对齐：Markdown 是事实源、base_revision 由本端记录、
@@ -471,6 +474,7 @@ export class SyncService {
   }
 
   static async hashBytes(data: ArrayBuffer): Promise<string> {
+    if (data.byteLength === 0) return EMPTY_SHA256;
     const md = cryptoFramework.createMd('SHA256');
     await md.update({ data: new Uint8Array(data) });
     const digest = await md.digest();
