@@ -263,6 +263,15 @@ test('鸿蒙启动：始终进入整页 ArkWeb，不再回退旧原生界面', (
   // 旧基础镜像里已被 git rm 的文件仍可能残留；启动路径不再引用它们才是行为门禁。
 });
 
+test('鸿蒙原始资料分档：section=doc 合并根目录历史文档，与服务端 rawSections 同口径', () => {
+  const local = readMain('harmony/entry/src/main/ets/data/LocalStore.ets');
+  const listFiles = braceBody(local, 'async listFiles(dir?: string, section?: string): Promise<FileMeta[]>');
+  assert.match(listFiles, /section === 'doc'[\s\S]{0,160}?includeLegacyDocs = true/, '文档分类没有合并根目录历史资料');
+  assert.match(listFiles, /this\.isRawRootFile\(f\.path\)/, '文档分类没有按根目录历史文件口径筛选');
+  assert.match(listFiles, /f\.legacy = true/, '根目录历史资料没有 legacy 标记');
+  assert.match(local, /private isRawRootFile\(rel: string\): boolean/, '缺少根目录历史文件判定');
+});
+
 test('设置域手机可达：手机列表与桌面同源（同一套 SETTINGS_DOMAINS，不另维护手机分类）', () => {
   const domainsSrc = readMain('web/src/lib/settingsDomains.ts');
   const domainIds = [...domainsSrc.matchAll(/^\s{4}id: '([a-z]+)',$/gm)].map((m) => m[1]);
