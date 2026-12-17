@@ -253,6 +253,16 @@ test('鸿蒙网页层新建页面：返回 { meta } 包装，创建后网页能�
   assert.doesNotMatch(createPage, /return WebAppScheme\.json\(200, meta\);/, '返回裸 meta 会让网页 data.meta.id 报错：页面已创建但停在首页');
 });
 
+test('鸿蒙启动：始终进入整页 ArkWeb，不再回退旧原生界面', () => {
+  const root = readMain('harmony/entry/src/main/ets/app/AppRoot.ets');
+  const ability = readMain('harmony/entry/src/main/ets/entryability/EntryAbility.ets');
+  assert.match(root, /WebAppView\(\{ path: '\/' \}\)/, '已配置启动后没有进入整页 ArkWeb');
+  assert.doesNotMatch(root, /ShellView|arkWebContent/, '旧原生界面或旧偏好回退仍在：升级保留 arkWebContent=false 会回到旧界面');
+  assert.doesNotMatch(ability, /arkWebContent/, '启动仍在读取 arkWebContent 旧偏好，升级用户会被旧数据拉回旧界面');
+  // 不在这里断言旧视图文件不存在：离线回退用 COPY . 覆盖 engram:ci-verify 的 /app 时，
+  // 旧基础镜像里已被 git rm 的文件仍可能残留；启动路径不再引用它们才是行为门禁。
+});
+
 test('设置域手机可达：手机列表与桌面同源（同一套 SETTINGS_DOMAINS，不另维护手机分类）', () => {
   const domainsSrc = readMain('web/src/lib/settingsDomains.ts');
   const domainIds = [...domainsSrc.matchAll(/^\s{4}id: '([a-z]+)',$/gm)].map((m) => m[1]);

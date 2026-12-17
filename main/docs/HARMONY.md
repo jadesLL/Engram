@@ -2,12 +2,12 @@
 
 Engram 的第四个运行壳，采用**原生壳 + ArkWeb 内容层**的混合形态（与微信等大厂鸿蒙版同一思路）：
 
-- **原生 ArkTS / ArkUI**：窗口与系统栏、底部导航 / 侧轨、顶栏与返回栈、新建 / 记想法浮层、收集箱卡片台手势、分享收件、通知、应用锁、语音录制、导出等壳层与手势能力。
-- **ArkWeb**：编辑器、阅读、Agent、设置、任务看板、客户调研、知识图谱、搜索、Agent 控制台等内容密集页，直接加载 `main/web` 的同一份构建，不再做第二套 UI。
+- **原生 ArkTS / ArkUI**：窗口与系统栏、连接页、应用锁、分享收件、通知、系统文件选择器、语音权限、导出等壳层与系统集成能力。
+- **ArkWeb**：首页、知识库、阅读、编辑、收集箱、Agent、设置、任务看板、客户调研、知识图谱、搜索、Agent 控制台等全部已配置内容页，直接加载 `main/web` 的同一份构建，不再做第二套 UI。
 
 视觉令牌、信息架构与数据模型仍以 `main/web` + `main/server` 为唯一事实源。
 
-> 状态（2026-12-13）：**启动默认整页网页应用**（原生只保留连接页、应用锁与系统集成；网页设置提供「切换到原生界面」，原生设置可切回）。ArkWeb 内容层原型打通——自定义 scheme `engram://app/` + `WebSchemeHandler` 静态资源与 `/api/*` 全部走 ArkTS 数据层（`Repo` / `LocalStore` / `HubClient`），阅读页（表格 / 双链 / 目录 / 字号）与 Vditor 编辑页已在 Mate X8 模拟器实测通过，页面保存（PUT）链路可用。设置 → 关于 →「实验：ArkWeb 阅读页」为当前入口；其余内容页与原生桥按 `HARMONY-SYNC-LEDGER.md` 逐步接入。
+> 状态（2026-12-17）：**启动固定整页 ArkWeb 应用**（原生只保留连接页、应用锁与系统集成）。自定义 scheme `engram://app/` + `WebSchemeHandler` 让静态资源与 `/api/*` 全部走 ArkTS 数据层（`Repo` / `LocalStore` / `HubClient`），内容页复用同一份 web 构建。旧原生壳 `ShellView`、旧原生内容页与「网页内容层」开关已删除：覆盖升级保留的 `arkWebContent=false` 旧偏好不会再影响启动。真实分享收件、通知与滚动性能仍按 `HARMONY-SYNC-LEDGER.md` 在真机复验。
 
 > 状态（2026-12-12）：原生壳与核心页面已落地，完成 v1.5.24 / v1.5.25 能力对齐（AI 首页、Agent 会话整理、任务看板、客户调研、收集箱、Canvas 图谱、设置页、语音、并排 Agent）。构建基线为 **HarmonyOS 7 / API 26.0.1 + DevEco Studio 26.0.1**，真机分发走 **AGC 内部测试**。滞后清单见 [`HARMONY-SYNC-LEDGER.md`](./HARMONY-SYNC-LEDGER.md)。开发规则见 [`HARMONY-DEV-RULES.md`](./HARMONY-DEV-RULES.md)。
 
@@ -32,10 +32,10 @@ main/harmony/
 │   │   ├── ets/
 │   │   │   ├── entryability/    # UIAbility 入口、系统返回、首次启动
 │   │   │   ├── app/             # AppRoot / 导航栈
-│   │   │   ├── components/      # 图标、按钮、输入、Markdown、侧栏、新页面浮层
+│   │   │   ├── components/      # 图标、按钮、输入等基础组件
 │   │   │   ├── data/            # LocalStore / HubClient / SyncService / Session / Repo / WebAppScheme
 │   │   │   ├── theme/           # 设计令牌（来自 web/src/styles/claude-code.css）
-│   │   │   └── views/           # 首页 / 知识库 / 阅读 / 编辑 / 搜索 / 收集箱 / Agent / 任务 / 调研 / 图谱 / 设置 / WebAppView
+│   │   │   └── views/           # ConnectView（连接页）/ WebAppView（整页 ArkWeb 内容宿主）；旧原生页面已删除
 │   │   ├── resources/           # module.json5、字符串、颜色、页面清单、图标；rawfile/web/ 放 ArkWeb 用的 web 产物（不入库）
 │   │   └── module.json5
 │   ├── build-profile.json5
@@ -180,6 +180,8 @@ bash scripts/build-harmony-release.sh
 仍待真机复验：扫码相机的实际取景与系统 PDF/Office 阅读器是否安装；通知需中枢配置可用模型并触发真实提问后才能看到完整链路。
 
 ## 6. 当前能力与路线图
+
+> 2026-12-17：旧原生页面（`ShellView` / `HomeView` / `SettingsView` 等）已从工程删除；以下能力由 `WebAppView` + `web` 构建 + `WebAppScheme` 提供。
 
 已落地：
 
