@@ -134,3 +134,29 @@ test('⑤ FilePreview 正文列与文件名在窄屏有确定宽度，不被长�
   assert.match(mobile, /\.fp-title \{[^}]*flex:\s*1/, '窄屏 .fp-title 没有 flex:1：文件名会把标题列撑宽');
   assert.match(mobile, /\.fp-name \{[^}]*max-width:\s*100%/, '窄屏 .fp-name 没有 max-width:100%：省略号不生效，会被「下载」按钮压住');
 });
+
+/**
+ * ⑥ 内置 Agent 控制台窄屏（362vp 手机）：四个分区按钮总宽 380px，容器只有 323px；
+ *    原来靠 overflow-x:auto 横滚，首屏「高级」只露出半截，点一下才滚进视野。
+ *    窄屏改成换行后四个入口都完整可见。
+ */
+test('⑥ 内置 Agent 控制台窄屏分区按钮换行，不把「高级」挤出屏幕', () => {
+  const view = read('views/AgentConsoleView.vue');
+  const mobile = view.match(/@media \(max-width: 768px\) \{[\s\S]*?\.console-nav \{([\s\S]*?)\n  \}/);
+  assert.ok(mobile, '找不到窄屏 .console-nav 规则');
+  const rule = mobile[1];
+  assert.match(rule, /flex-wrap:\s*wrap/, '窄屏分区按钮没有换行：第四个「高级」会超出屏幕');
+  assert.match(rule, /overflow:\s*visible/, '窄屏分区按钮仍依赖横滚，首屏会只露出半截');
+  assert.doesNotMatch(rule, /overflow-x:\s*auto/, '窄屏分区按钮又切回横向滚动，点一下才滚进视野');
+});
+
+/**
+ * ⑦ 选择模型等下拉的选项常是异步加载的：展开后选项从 1 个变成多个，宽度/高度变化
+ *    但首次 place() 已经算完，菜单会停在屏外；重新落位才能保证始终在视口内。
+ */
+test('⑦ 下拉选项异步更新后重新落位，首次打开不会停在视口外', () => {
+  const select = read('components/ui/AppSelect.vue');
+  const optionsWatch = select.match(/watch\(\s*\(\) => props\.options,[\s\S]*?\n\);/)?.[0] ?? '';
+  assert.ok(optionsWatch, 'AppSelect 没有监听 options 变化');
+  assert.match(optionsWatch, /place\(\)/, '选项变化后没有重新 place()：首次展开可能停在屏幕外');
+});

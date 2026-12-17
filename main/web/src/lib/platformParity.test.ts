@@ -272,6 +272,25 @@ test('鸿蒙原始资料分档：section=doc 合并根目录历史文档，与�
   assert.match(local, /private isRawRootFile\(rel: string\): boolean/, '缺少根目录历史文件判定');
 });
 
+test('鸿蒙同步内容：状态返回 categories、config 能保存，同步引擎按分类过滤', () => {
+  const scheme = readMain('harmony/entry/src/main/ets/data/WebAppScheme.ets');
+  const service = readMain('harmony/entry/src/main/ets/data/SyncService.ets');
+  const status = braceBody(scheme, 'private async syncStatus(');
+  assert.match(status, /categories:\s*await SyncService\.syncCategories\(\)/, '同步状态没有返回 categories：网页的同步内容开关会被禁用');
+  const config = braceBody(scheme, 'private async configureSync(');
+  assert.match(config, /SyncService\.saveSyncCategories\(/, '同步配置没有接收 categories：点开关不会保存');
+  assert.match(service, /static async syncCategories\(\): Promise<Record<string, boolean>>/, '缺少同步分类读取');
+  assert.match(service, /static async saveSyncCategories\(input: Object\): Promise<string>/, '缺少同步分类保存');
+  assert.match(service, /static syncAllowed\(categories: Record<string, boolean>/, '缺少同步分类放行判断');
+  const syncNow = braceBody(service, 'static async syncNow(');
+  assert.match(syncNow, /const categories = await SyncService\.syncCategories\(\)/, '同步轮次未读取分类配置');
+  assert.match(syncNow, /SyncService\.syncAllowed\(categories, entry\.kind, entry\.path\)/, '快照拉取没有按分类过滤');
+  const apply = braceBody(service, 'private static async applyChange(');
+  assert.match(apply, /SyncService\.syncAllowed\(categories, op\.kind, op\.target, op\.old_path\)/, '增量变更没有按分类过滤');
+  const push = braceBody(service, 'private static async pushOutbox(');
+  assert.match(push, /SyncService\.syncAllowed\(categories, item\.kind, item\.target, item\.old_path\)/, '推送队列没有按分类过滤');
+});
+
 test('设置域手机可达：手机列表与桌面同源（同一套 SETTINGS_DOMAINS，不另维护手机分类）', () => {
   const domainsSrc = readMain('web/src/lib/settingsDomains.ts');
   const domainIds = [...domainsSrc.matchAll(/^\s{4}id: '([a-z]+)',$/gm)].map((m) => m[1]);

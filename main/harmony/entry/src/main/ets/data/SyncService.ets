@@ -66,6 +66,11 @@ interface ChangeResult {
 /** SHA-256 的空内容摘要；0 字节文件不能交给 cryptoFramework 的 md.update（会报 update failed）。 */
 const EMPTY_SHA256: string = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
+const SYNC_CATEGORY_KEYS: string[] = [
+  'knowledge', 'materials', 'assets', 'aiWorkspace', 'sessions', 'board',
+  'customerResearch', 'homeCards', 'settings'
+];
+
 /**
  * 成员同步（首版）：全量清单对账 + 页面/文件下行 + 页面/删除/改名上行。
  * 语义与 Android SyncEngine 对齐：Markdown 是事实源、base_revision 由本端记录、
@@ -108,6 +113,78 @@ export class SyncService {
     void SyncService.syncNow(undefined, true);
   }
 
+  private static defaultCategories(): Record<string, boolean> {
+    const defaults: Record<string, boolean> = {};
+    defaults['knowledge'] = true;
+    defaults['materials'] = true;
+    defaults['assets'] = true;
+    defaults['aiWorkspace'] = true;
+    defaults['sessions'] = true;
+    defaults['board'] = true;
+    defaults['customerResearch'] = true;
+    defaults['homeCards'] = false;
+    defaults['settings'] = false;
+    return defaults;
+  }
+
+  /** 同步内容分类；默认与桌面端 CATEGORY_DEFAULTS 同口径。 */
+  static async syncCategories(): Promise<Record<string, boolean>> {
+    const categories = SyncService.defaultCategories();
+    const raw = await Prefs.get('syncCategories', '');
+    if (raw === '') return categories;
+    try {
+      const saved = JSON.parse(raw) as Record<string, boolean>;
+      for (const key of SYNC_CATEGORY_KEYS) {
+        const value = saved[key];
+        if (typeof value === 'boolean') categories[key] = value;
+      }
+    } catch (e) {
+      // 坏数据回退默认值
+    }
+    return categories;
+  }
+
+  /** 保存网页「同步内容」开关；返回空串表示成功。 */
+  static async saveSyncCategories(input: Object): Promise<string> {
+    if (input === null || input === undefined || typeof input !== 'object' || Array.isArray(input)) {
+      return '同步分类配置无效';
+    }
+    const patch = input as Record<string, boolean>;
+    const categories = await SyncService.syncCategories();
+    for (const key of Object.keys(patch)) {
+      if (!SYNC_CATEGORY_KEYS.includes(key)) return '未知的同步分类：' + key;
+      if (typeof patch[key] !== 'boolean') return '同步分类开关无效：' + key;
+      categories[key] = patch[key];
+    }
+    await Prefs.put('syncCategories', JSON.stringify(categories));
+    return '';
+  }
+
+  private static categoryFor(kind: string, target: string): string {
+    if (kind === 'session') return 'sessions';
+    if (kind === 'board') return 'board';
+    if (kind === 'research') return 'customerResearch';
+    if (kind === 'preference') return 'settings';
+    if (!(kind === 'page' || kind === 'file' || kind === 'delete' || kind === 'move')) return '';
+    const root = target.replace(/\\/g, '/').split('/')[0];
+    if (root === '原始资料') return 'materials';
+    if (root === 'AIWorks') return 'aiWorkspace';
+    if (root === 'assets') return 'assets';
+    return 'knowledge';
+  }
+
+  /** 与服务端 sync/categories.ts 的路径分类同口径；移动要两端分类都开启。 */
+  static syncAllowed(categories: Record<string, boolean>, kind: string, target: string,
+    oldPath: string = ''): boolean {
+    const category = SyncService.categoryFor(kind, target);
+    if (category === '' || categories[category] !== true) return false;
+    if (oldPath !== '') {
+      const oldCategory = SyncService.categoryFor(kind, oldPath);
+      if (oldCategory === '' || categories[oldCategory] !== true) return false;
+    }
+    return true;
+  }
+
   static async nodeId(): Promise<string> {
     if (SyncService.nodeIdCache !== '') return SyncService.nodeIdCache;
     let id = await Prefs.get('syncNodeId', '');
@@ -139,10 +216,11 @@ export class SyncService {
     SyncService.running = true;
     SyncLog.add('info', 'sync-start', '开始与中枢核对');
     const hub = Session.instance.hub;
+    const categories = await SyncService.syncCategories();
     try {
       SyncService.setState('syncing', '正在核对中枢目录…');
       if (report !== undefined) report('正在核对中枢目录…');
-      await SyncService.pushOutbox(hub, report);
+      await SyncService.pushOutbox(hub, categories, report);
       // 已有游标时先走增量：只拉上次之后的变化，不再每次重算全量快照。
       // 例外：首次接入 / 换中枢（backfill 标记未写）或超过 15 分钟没全量对账：
       // 强制走全量，顺便补推本机独有内容、按 mtime 收敛「本机较新」的文件。
@@ -151,7 +229,7 @@ export class SyncService {
       const lastFullAt = await Prefs.getNumber('syncLastFullAt', 0);
       const healDue = lastFullAt === 0 || Date.now() - lastFullAt > 15 * 60 * 1000;
       if (!forceFull && backfillDone === '1' && cursor > 0 && !healDue) {
-        const incremental = await SyncService.pullChanges(hub, cursor, report);
+        const incremental = await SyncService.pullChanges(hub, cursor, categories, report);
         if (incremental !== null) {
           await SyncService.finish(incremental.cursor, '已增量对齐', incremental.changed);
           return;
@@ -170,6 +248,9 @@ export class SyncService {
           SyncService.setState('syncing', '正在对账 ' + done.toString() + '/' + snapshot.entries.length.toString());
           if (report !== undefined) report('正在对账 ' + done.toString() + '/' + snapshot.entries.length.toString());
         }
+        if (!SyncService.syncAllowed(categories, entry.kind, entry.path)) {
+          continue;
+        }
         if (!pendingTargets.has(entry.path)) {
           if (await SyncService.pullEntry(hub, entry, report)) applied += 1;
         }
@@ -181,6 +262,7 @@ export class SyncService {
       const localEntries = await SyncService.local.localSyncEntries();
       let backfilled = 0;
       for (const item of localEntries) {
+        if (!SyncService.syncAllowed(categories, item.kind, item.path)) continue;
         if (hubPaths.has(item.path)) continue;
         await SyncService.local.enqueue(item.kind, item.path);
         backfilled += 1;
@@ -194,7 +276,7 @@ export class SyncService {
       // 对账过程中可能又登记了推送（本机文件更新 / 补推独有内容）：收尾前再推一轮
       const pendingAfterPull = await SyncService.local.pendingOutbox();
       if (pendingAfterPull.length > 0) {
-        await SyncService.pushOutbox(hub, report);
+        await SyncService.pushOutbox(hub, categories, report);
       }
       await SyncService.finish(snapshot.cursor,
         '已对齐 ' + snapshot.entries.length.toString() + ' 项', applied + backfilled);
@@ -229,6 +311,7 @@ export class SyncService {
    * 只处理页面/文件/删除/改名，会话与看板仍走中枢窄代理。
    */
   private static async pullChanges(hub: HubClient, cursor: number,
+    categories: Record<string, boolean>,
     report?: ProgressReporter): Promise<ChangeResult | null> {
     let since = cursor;
     let applied = 0;
@@ -250,7 +333,7 @@ export class SyncService {
       }
       for (const key of order) {
         const op = latest.get(key);
-        if (op !== undefined && await SyncService.applyChange(hub, op)) changed += 1;
+        if (op !== undefined && await SyncService.applyChange(hub, op, categories)) changed += 1;
       }
       // 全部成功应用后才推进游标：中途抛错时保留旧游标，下一轮重试，不丢改动。
       for (const op of ops) {
@@ -264,7 +347,9 @@ export class SyncService {
   }
 
   /** 应用一条增量 op；返回是否真的改了本地内容。网络错误向上抛，404 视为已删除。 */
-  private static async applyChange(hub: HubClient, op: SyncChangeOp): Promise<boolean> {
+  private static async applyChange(hub: HubClient, op: SyncChangeOp,
+    categories: Record<string, boolean>): Promise<boolean> {
+    if (!SyncService.syncAllowed(categories, op.kind, op.target, op.old_path)) return false;
     if (op.kind === 'delete') {
       await SyncService.local.deleteSyncedPath(op.target);
       return true;
@@ -385,7 +470,8 @@ export class SyncService {
     return false;
   }
 
-  private static async pushOutbox(hub: HubClient, report?: ProgressReporter): Promise<void> {
+  private static async pushOutbox(hub: HubClient, categories: Record<string, boolean>,
+    report?: ProgressReporter): Promise<void> {
     const items = await SyncService.local.pendingOutbox();
     if (items.length === 0) {
       AppStorage.setOrCreate('syncPending', 0);
@@ -396,6 +482,11 @@ export class SyncService {
     const nodeId = await SyncService.nodeId();
     for (const item of items) {
       try {
+        if (!SyncService.syncAllowed(categories, item.kind, item.target, item.old_path)) {
+          await SyncService.local.ackOutbox(item.id);
+          SyncLog.add('info', 'push-skip', '同步分类关闭，跳过：' + item.target, 'none');
+          continue;
+        }
         if (item.kind === 'page') {
           const raw = await SyncService.local.rawPage(item.target);
           if (raw === '') {
