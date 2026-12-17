@@ -10,7 +10,11 @@ import { APP_VERSION } from '../version';
 
 export interface UpdateCheckResult {
   currentVersion: string;
+  /** 当前运行的构建提交号（短） */
+  commit?: string;
   latestVersion: string | null;
+  /** main 分支最新源码提交号（短） */
+  latestCommit?: string;
   releaseTag: string;
   releaseNotes: string;
   imageTag?: string;
@@ -48,6 +52,8 @@ export const useUpdateStore = defineStore('update', {
     hasNewVersion(state): boolean {
       const r = state.lastResult;
       if (!r || !r.hasUpdate) return false;
+      // main 通道的版本号不随构建变化；若拿版本号做忽略键，新的源码更新会被旧忽略记录藏起来
+      if (r.imageTag === 'main') return true;
       if (!r.latestVersion) return true;
       return r.latestVersion !== state.dismissedVersion;
     },
@@ -73,6 +79,16 @@ export const useUpdateStore = defineStore('update', {
       } finally {
         this.checking = false;
       }
+    },
+    /** 设置页手动检查的结果同步回全局：状态总览与首页更新入口立刻使用同一份结果 */
+    acceptResult(result: UpdateCheckResult) {
+      this.lastResult = result;
+      this.checkedAt = Date.now();
+    },
+    /** 更新通道切换后旧结果作废，避免通道已变仍显示上一个通道的检查结论 */
+    clearResult() {
+      this.lastResult = null;
+      this.checkedAt = 0;
     },
     dismiss() {
       if (this.lastResult?.latestVersion) {

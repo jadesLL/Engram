@@ -26,6 +26,12 @@ import { useUpdateStore } from '../../stores/update';
 import { useAppUpdateStore } from '../../stores/appUpdate';
 import { useServerUpdateStore } from '../../stores/serverUpdate';
 import { APP_VERSION } from '../../version';
+import {
+  serverCheckDetail,
+  serverCheckSummary,
+  serverCheckTone,
+  sourceBehind,
+} from '../../lib/serverUpdateDisplay';
 
 /**
  * 设置页顶部的「状态总览」。
@@ -111,15 +117,21 @@ function updateItem(): StatusItem {
   }
   if (serverUpdate.updating) return { key: 'update', domain: 'update', label: '更新', value: '更新中', tone: 'accent' };
   if (update.checking) return { key: 'update', domain: 'update', label: '更新', value: '检查中', tone: 'accent' };
-  if (update.hasNewVersion) {
-    const latest = update.lastResult?.latestVersion;
+  const result = update.lastResult;
+  if (result && (update.hasNewVersion || sourceBehind(result))) {
     return {
       key: 'update', domain: 'update', label: '更新',
-      value: latest ? 'v' + latest + ' 可更新' : '有新版本',
+      value: serverCheckSummary(result),
       tone: 'warn',
+      detail: serverCheckDetail(result),
     };
   }
-  return { key: 'update', domain: 'update', label: '更新', value: '已是最新', tone: 'ok' };
+  return {
+    key: 'update', domain: 'update', label: '更新',
+    value: result && serverCheckTone(result) === 'tone-muted' ? '待确认' : '已是最新',
+    tone: result && serverCheckTone(result) === 'tone-muted' ? 'muted' : 'ok',
+    detail: result ? serverCheckDetail(result) : undefined,
+  };
 }
 
 const items = computed<StatusItem[]>(() => {

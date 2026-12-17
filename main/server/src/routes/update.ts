@@ -18,8 +18,9 @@ import {
   type UpdateEnv,
 } from '../lib/updateConfig.js';
 import {
-  fetchLatestRelease,
+  branchHeadUrl,
   latestReleaseUrl,
+  parseBranchHeadResponse,
   parseLatestReleaseResponse,
   repoAuthHeaders,
   type LatestRelease,
@@ -54,6 +55,58 @@ function resolveUpdateTarget(cfg: UpdateEnv, currentImage: string): { imageRef: 
     imageRef: deriveDefaultImageRef(currentImage) || '',
     tag: cfg.imageTag || deriveDefaultImageTag(currentImage),
   };
+}
+
+/**
+ * 拉取仓库 API（Release 与分支共用）：
+ * 先容器内直连；失败（容器网络受限，如 IPv6-only 域名）时 Docker 环境改借宿主机
+ * 网络的探针容器代查（与镜像 pull 同理），普通环境保持直连不变。
+ */
+async function fetchRepoApi(
+  url: string,
+  auth: RepoAuth,
+  desktop: boolean,
+  sock: boolean,
+): Promise<{ status: number; body: string }> {
+  const headers = repoAuthHeaders(auth);
+  try {
+    const res = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(20_000),
+      redirect: 'follow',
+    });
+    return { status: res.status, body: await res.text() };
+  } catch (directError) {
+    if (desktop || !sock) throw directError;
+    const inspect = await docker.inspectContainer(selfContainerId());
+    const probeImage = inspect?.Config.Image || '';
+    if (!probeImage) throw directError;
+    try {
+      return await docker.fetchViaHostNetwork({
+        image: probeImage,
+        url,
+        authorization: headers.Authorization,
+      });
+    } catch (probeError) {
+      throw new Error(`${describeError(directError)}；宿主机网络代查也失败: ${describeError(probeError)}`);
+    }
+  }
+}
+
+/**
+ * 读取远端 main 分支 HEAD 提交号（短），用于 main 源码通道的「有没有新源码」展示。
+ * 分支不存在返回空串；网络/接口错误向上抛，由调用方汇总为检查结果的 warning。
+ */
+export async function fetchMainBranchCommit(
+  giteaUrl: string,
+  repo: string,
+  auth: RepoAuth,
+  desktop: boolean,
+  sock: boolean,
+): Promise<string> {
+  const res = await fetchRepoApi(branchHeadUrl(giteaUrl, repo, 'main'), auth, desktop, sock);
+  const head = parseBranchHeadResponse(res.status, res.body, 'main');
+  return head ? head.commit.slice(0, 7) : '';
 }
 
 /**
@@ -158,9 +211,14 @@ export async function updateRoutes(app: FastifyInstance) {
     const desktop = isDesktopMode();
     const sock = dockerSocketAvailable();
     const ver = currentVersion();
+    const identity = codeIdentity();
     const result: {
       currentVersion: string;
+      /** 当前运行的构建提交号（短）；版本号只在发版时变，源码通道看它 */
+      commit: string;
       latestVersion: string | null;
+      /** main 分支最新源码提交号（短）；仅源码通道且仓库可达时有值 */
+      latestCommit: string;
       releaseTag: string;
       releaseNotes: string;
       hasUpdate: boolean;
@@ -171,7 +229,9 @@ export async function updateRoutes(app: FastifyInstance) {
       error?: string;
     } = {
       currentVersion: ver,
+      commit: identity.commit,
       latestVersion: null,
+      latestCommit: '',
       releaseTag: '',
       releaseNotes: '',
       hasUpdate: false,
@@ -181,48 +241,53 @@ export async function updateRoutes(app: FastifyInstance) {
       exeAsset: null,
     };
 
+    // 先解析当前容器镜像与生效的更新通道：main 通道要额外查远端 main 源码提交号，
+    // 这里查到的容器镜像也供下方 registry 检查复用，避免重复 inspect。
+    let currentImage = '';
+    if (!desktop && sock) {
+      const inspect = await docker.inspectContainer(selfContainerId());
+      currentImage = inspect?.Config.Image || '';
+      result.imageTag = resolveUpdateTarget(cfg, currentImage).tag;
+    }
+    const sourceChannel = result.imageTag === 'main';
+
+    const auth: RepoAuth = cfg.giteaAuthType === 'password'
+      ? { type: 'password', username: cfg.giteaUsername, password: cfg.giteaPassword }
+      : { type: 'token', token: cfg.giteaToken };
+
     // 1) 远端仓库 Releases：最新版本号（Docker 版与桌面版共用信号源）
-    //    直连失败（容器网络受限，如 IPv6-only 域名）时，Docker 环境改借宿主机网络
-    //    的探针容器代查（与镜像 pull 同理），普通环境保持直连不变。
     let giteaError = '';
     if (cfg.giteaUrl && cfg.giteaRepo) {
-      const auth: RepoAuth = cfg.giteaAuthType === 'password'
-        ? { type: 'password', username: cfg.giteaUsername, password: cfg.giteaPassword }
-        : { type: 'token', token: cfg.giteaToken };
-      let release: LatestRelease | null;
       try {
-        release = await fetchLatestRelease(cfg.giteaUrl, cfg.giteaRepo, auth);
-      } catch (directError) {
-        release = null;
-        if (desktop || !sock) {
-          giteaError = describeError(directError);
-        } else {
-          try {
-            const inspect = await docker.inspectContainer(selfContainerId());
-            const probeImage = inspect?.Config.Image || '';
-            if (!probeImage) throw directError;
-            const headers = repoAuthHeaders(auth);
-            const probed = await docker.fetchViaHostNetwork({
-              image: probeImage,
-              url: latestReleaseUrl(cfg.giteaUrl, cfg.giteaRepo),
-              authorization: headers.Authorization,
-            });
-            release = parseLatestReleaseResponse(probed.status, probed.body);
-          } catch (probeError) {
-            giteaError = `${describeError(directError)}；宿主机网络代查也失败: ${describeError(probeError)}`;
+        const res = await fetchRepoApi(latestReleaseUrl(cfg.giteaUrl, cfg.giteaRepo), auth, desktop, sock);
+        const release: LatestRelease | null = parseLatestReleaseResponse(res.status, res.body);
+        if (release) {
+          result.releaseTag = release.tag;
+          result.latestVersion = release.version;
+          result.releaseNotes = release.notes;
+          result.exeAsset = release.assets.find((a) => a.name.endsWith('.exe')) || null;
+          // main 通道跟踪的是主分支滚动镜像，Release 版本号通常与当前版本相同；
+          // 版本号不能作为「有没有新源码」的判据（交给镜像 digest 与源码提交号）。
+          if (!sourceChannel && release.version) {
+            result.hasUpdate = compareVersions(ver, release.version) < 0;
           }
+        } else {
+          giteaError = '远端仓库上尚无 Release';
         }
+      } catch (e) {
+        giteaError = describeError(e);
       }
-      if (release && !giteaError) {
-        result.releaseTag = release.tag;
-        result.latestVersion = release.version;
-        result.releaseNotes = release.notes;
-        result.exeAsset = release.assets.find((a) => a.name.endsWith('.exe')) || null;
-        if (release.version) {
-          result.hasUpdate = compareVersions(ver, release.version) < 0;
-        }
-      } else if (!release && !giteaError) {
-        giteaError = '远端仓库上尚无 Release';
+    }
+
+    // 1b) main（源码）通道：读取远端 main 分支 HEAD 提交号。
+    //     版本号在 main 通道不会变，必须告诉用户具体的源码版本（当前构建 → 远端最新）。
+    let sourceError = '';
+    if (sourceChannel && cfg.giteaUrl && cfg.giteaRepo) {
+      try {
+        result.latestCommit = await fetchMainBranchCommit(cfg.giteaUrl, cfg.giteaRepo, auth, desktop, sock);
+        if (!result.latestCommit) sourceError = '远端仓库上未找到 main 分支';
+      } catch (e) {
+        sourceError = `远端 main 源码版本: ${describeError(e)}`;
       }
     }
 
@@ -232,8 +297,7 @@ export async function updateRoutes(app: FastifyInstance) {
     //    凭据不经过应用：daemon 用宿主机 docker login 的登录态。
     let registryError = '';
     if (!desktop && sock) {
-      const inspect = await docker.inspectContainer(selfContainerId());
-      const { imageRef, tag } = resolveUpdateTarget(cfg, inspect?.Config.Image || '');
+      const { imageRef, tag } = resolveUpdateTarget(cfg, currentImage);
       result.imageTag = tag;
       if (imageRef) {
         try {
@@ -271,6 +335,7 @@ export async function updateRoutes(app: FastifyInstance) {
 
     const errors: string[] = [];
     if (giteaError) errors.push(`远端仓库: ${giteaError}`);
+    if (sourceError) errors.push(sourceError);
     if (registryError) errors.push(`Registry: ${registryError}`);
     if (errors.length && !result.latestVersion && result.digestMatch === null) {
       return reply.code(502).send({ ...result, error: errors.join('；') });
