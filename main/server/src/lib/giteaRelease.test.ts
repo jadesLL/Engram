@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  branchHeadUrl,
   repoAuthHeaders,
   latestReleaseUrl,
+  parseBranchHeadResponse,
   parseLatestReleaseResponse,
   type RepoAuth,
 } from './giteaRelease.js';
@@ -35,6 +37,33 @@ test('latestReleaseUrl 拼接并容忍末尾斜杠', () => {
     latestReleaseUrl('https://gitea.xxx.com/', 'example/Engram'),
     'https://gitea.xxx.com/api/v1/repos/example/Engram/releases/latest',
   );
+});
+
+test('branchHeadUrl 拼接分支路径并转义分支名', () => {
+  assert.equal(
+    branchHeadUrl('https://gitea.xxx.com/', 'example/Engram', 'main'),
+    'https://gitea.xxx.com/api/v1/repos/example/Engram/branches/main',
+  );
+  assert.equal(
+    branchHeadUrl('https://gitea.xxx.com', 'example/Engram', 'release/1.0'),
+    'https://gitea.xxx.com/api/v1/repos/example/Engram/branches/release%2F1.0',
+  );
+});
+
+test('parseBranchHeadResponse 读取 main 分支 HEAD 提交号', () => {
+  const sha = 'abcdef0123456789abcdef0123456789abcdef01';
+  const r = parseBranchHeadResponse(200, JSON.stringify({ name: 'main', commit: { id: sha } }));
+  assert.deepEqual(r, { branch: 'main', commit: sha });
+});
+
+test('parseBranchHeadResponse 404 返回 null，非 2xx 与缺提交号抛错', () => {
+  assert.equal(parseBranchHeadResponse(404, '{}'), null);
+  assert.throws(
+    () => parseBranchHeadResponse(403, JSON.stringify({ message: '无权限' })),
+    /仓库 API 403: 无权限/,
+  );
+  assert.throws(() => parseBranchHeadResponse(200, JSON.stringify({ name: 'main' })), /commit\.id/);
+  assert.throws(() => parseBranchHeadResponse(200, JSON.stringify({ commit: { id: 'not-a-sha' } })), /commit\.id/);
 });
 
 test('parseLatestReleaseResponse 正常响应解析版本号与附件', () => {

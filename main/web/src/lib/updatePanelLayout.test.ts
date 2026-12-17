@@ -65,3 +65,16 @@ test('自动更新与手动下载不允许并发（同一落盘文件），新�
   assert.ok(vue.includes('downloading || installing || autoDownloading'), '自动更新下载/安装中要禁用「下载并安装」按钮');
   assert.ok(vue.includes('isAutoDownloading(autoState.value)'), '禁用条件来自 lib/updatePanelState.ts，逻辑有单测');
 });
+
+test('服务器更新检查结果必须展示：版本通道给版本号，main 通道给源码提交号', () => {
+  // 2026-12 v1.5.26 的设置页重做曾把本地服务器检查结果文案删掉，只剩更新通道 main，
+  // 用户无法知道检查到了新版本还是新源码。这里锁住「检查后必须显示结果」与展示口径。
+  assert.ok(vue.includes('serverCheckLabel(checkResult.value)'), '本地服务器检查结果要有展示文案');
+  assert.ok(vue.includes('serverCheckLabel(hubCheckResult.value)'), '同步服务器检查结果要有展示文案');
+  assert.ok(vue.includes('serverCheckTone(checkResult)'), '本地服务器结果要按通道着色');
+  assert.ok(vue.includes('serverLatestRow(checkResult.value)'), 'main 通道要显示最新源码版本行');
+  assert.ok(!vue.includes('hubCheckResult?.ok'), '服务端 check 结果本来就没有 ok 字段，不能因它隐藏结果');
+  const serverBadge = vue.slice(vue.indexOf('const serverBadge'), vue.indexOf('const desktopBadge'));
+  assert.ok(!/r\?\.ok/.test(serverBadge), '服务器分组徽标不能依赖不存在的 ok 字段');
+  assert.ok(vue.includes('最新源码'), '设置页要显示最新源码提交号');
+});

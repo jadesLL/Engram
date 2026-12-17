@@ -90,6 +90,12 @@ import { useRuntimeCapabilities } from '../lib/capabilities';
 import { appUpdateCheckedLabel, appUpdateStatusText } from '../lib/appUpdate';
 import { releaseNoteSections } from '../lib/releaseNotes';
 import {
+  isSourceChannel,
+  serverUpdateSubtitle,
+  serverUpdateTitle,
+  sourceBehind,
+} from '../lib/serverUpdateDisplay';
+import {
   applyDesktopInstallerUpdate,
   applyServerUpdate,
   applySourceUpdate,
@@ -181,17 +187,17 @@ const apkHasUpdate = computed(() => apkMode.value && (appUpdate.hasUpdate || app
 const releaseHasUpdate = computed(() => !sourceMode.value && !apkMode.value && updateStore.hasNewVersion);
 /** 有更新就一直挂着这枚绿色图标：不再自动弹面板，也没有「把入口藏起来」的忽略态 */
 const hasUpdate = computed(() => sourceHasUpdate.value || apkHasUpdate.value || releaseHasUpdate.value);
-const mainImageUpdate = computed(() => !sourceMode.value && !apkMode.value && updateStore.lastResult?.imageTag === 'main' && updateStore.lastResult?.digestMatch === false);
+const mainImageUpdate = computed(() => !sourceMode.value && !apkMode.value && isSourceChannel(updateStore.lastResult) && Boolean(updateStore.lastResult?.hasUpdate));
 
 /** 图标按钮的读屏文案：图标本身不写字，用 aria-label 说清「有什么更新」 */
 const triggerHint = computed(() => {
   if (apkMode.value) return appUpdate.installPending ? '新版本已下载，可以去安装' : '有新版本可下载';
   if (sourceMode.value) return `有更新：远端领先 ${Number(sourceState.value.behind) || 0} 个新提交`;
-  return mainImageUpdate.value ? '主分支镜像有更新' : '有可用新版本';
+  return updateStore.lastResult ? serverUpdateTitle(updateStore.lastResult) : '有可用新版本';
 });
 const title = computed(() => {
   if (apkMode.value) return appUpdate.installPending ? '新版本已下载' : 'Engram 有新版本';
-  return sourceMode.value ? '源码有新更新' : mainImageUpdate.value ? '主分支镜像有更新' : 'Engram 有新版本';
+  return sourceMode.value ? '源码有新更新' : serverUpdateTitle(updateStore.lastResult);
 });
 const subtitle = computed(() => {
   if (apkMode.value) {
@@ -206,7 +212,7 @@ const subtitle = computed(() => {
   }
   const result = updateStore.lastResult;
   if (!result) return '';
-  if (mainImageUpdate.value) return 'main 通道发现新镜像构建';
+  if (mainImageUpdate.value) return serverUpdateSubtitle(result);
   return result.latestVersion
     ? `v${result.latestVersion} 已可更新 · 当前 v${result.currentVersion}`
     : '远端镜像发现新内容';
@@ -469,7 +475,13 @@ const changeSections = computed<ChangeGroup[]>(() => {
       ? `本次更新包含 ${behind} 个新提交（以内部改进为主），可前往软件更新查看提交号并更新。`
       : '远端已有新提交，可前往软件更新查看提交号并更新。');
   }
-  if (mainImageUpdate.value) return fallbackGroup('main 通道有新的镜像构建，可前往软件更新查看并升级。');
+  if (mainImageUpdate.value) {
+    const result = updateStore.lastResult;
+    const detail = serverUpdateSubtitle(result);
+    return fallbackGroup(sourceBehind(result)
+      ? `main 分支有新源码：${detail}，可前往软件更新查看并升级。`
+      : 'main 通道有新的镜像构建，可前往软件更新查看并升级。');
+  }
   const groups = toGroups(updateStore.lastResult?.releaseNotes || '');
   return groups.length ? groups : fallbackGroup('此版本尚未提供更新说明，可前往软件更新查看版本与更新方式。');
 });

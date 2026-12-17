@@ -73,6 +73,53 @@ test('GET /api/update/state 的提交号来自 ENGRAM_GIT_SHA 注入', async () 
   }
 });
 
+test('fetchMainBranchCommit 读取 main 分支 HEAD 提交号并带仓库凭据', async () => {
+  const prev = globalThis.fetch;
+  let seenUrl = '';
+  let seenAuth = '';
+  globalThis.fetch = (async (input: any, init: any) => {
+    seenUrl = String(input);
+    seenAuth = String((init?.headers as Record<string, string> | undefined)?.Authorization || '');
+    return new Response(JSON.stringify({
+      name: 'main',
+      commit: { id: 'abcdef0123456789abcdef0123456789abcdef01' },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  try {
+    const { fetchMainBranchCommit } = await import('./update.js');
+    const commit = await fetchMainBranchCommit(
+      'https://gitea.xxx.com/',
+      'example/Engram',
+      { type: 'token', token: 'tk' },
+      true,
+      false,
+    );
+    assert.equal(commit, 'abcdef0');
+    assert.equal(seenUrl, 'https://gitea.xxx.com/api/v1/repos/example/Engram/branches/main');
+    assert.equal(seenAuth, 'token tk');
+  } finally {
+    globalThis.fetch = prev;
+  }
+});
+
+test('fetchMainBranchCommit 分支不存在时返回空串（不抛错）', async () => {
+  const prev = globalThis.fetch;
+  globalThis.fetch = (async () => new Response('{}', { status: 404 })) as typeof fetch;
+  try {
+    const { fetchMainBranchCommit } = await import('./update.js');
+    const commit = await fetchMainBranchCommit(
+      'https://gitea.xxx.com',
+      'example/Engram',
+      { type: 'token', token: '' },
+      true,
+      false,
+    );
+    assert.equal(commit, '');
+  } finally {
+    globalThis.fetch = prev;
+  }
+});
+
 test('PUT /api/update/config 写入 .env 且 GET 明文回显（所见即所得）', async () => {
   const put = await app.inject({
     method: 'PUT',
@@ -134,6 +181,9 @@ test('POST /api/update/check 未配置远端仓库时返回可判定结果（无
   const data = res.json();
   assert.equal(data.hasUpdate, false);
   assert.equal(data.latestVersion, null);
+  // 检查结果自带当前构建身份：main 通道的版本号不变，界面靠 commit 判断是不是最新源码
+  assert.equal(typeof data.commit, 'string');
+  assert.equal(data.latestCommit, '');
 });
 
 test('POST /api/update/check 远端不可达时错误带 cause 链展开（不再是光秃秃 fetch failed）', async () => {

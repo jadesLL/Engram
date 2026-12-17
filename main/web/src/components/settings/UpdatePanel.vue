@@ -37,9 +37,9 @@
               <span class="value-label">更新通道</span>
               <span class="value-text is-muted">{{ hubState?.imageTag || '—' }}</span>
             </li>
-            <li v-if="hubCheckResult?.hasUpdate && hubCheckResult.latestVersion" class="value-row">
-              <span class="value-label">最新版本</span>
-              <span class="value-text">{{ 'v' + hubCheckResult.latestVersion }}</span>
+            <li v-if="hubLatest" class="value-row">
+              <span class="value-label">{{ hubLatest.label }}</span>
+              <span class="value-text">{{ hubLatest.value }}</span>
             </li>
           </ul>
 
@@ -48,7 +48,7 @@
               <strong>检查更新</strong>
             </div>
             <div class="setting-actions">
-              <span v-if="hubCheckResult?.ok" class="setting-value" :class="hubCheckResult.hasUpdate ? 'tone-warn' : 'tone-ok'">
+              <span v-if="hubCheckResult" class="setting-value" :class="serverCheckTone(hubCheckResult)">
                 {{ hubCheckLabel }}
               </span>
               <button class="btn" type="button" :disabled="hubChecking" @click="doHubCheck">
@@ -116,9 +116,9 @@
             <span class="value-label">当前版本</span>
             <span class="value-text">{{ serverVersionText }}</span>
           </li>
-          <li v-if="checkResult?.hasUpdate && checkResult.latestVersion" class="value-row">
-            <span class="value-label">最新版本</span>
-            <span class="value-text">{{ 'v' + checkResult.latestVersion }}</span>
+          <li v-if="serverLatest" class="value-row">
+            <span class="value-label">{{ serverLatest.label }}</span>
+            <span class="value-text">{{ serverLatest.value }}</span>
           </li>
         </ul>
 
@@ -126,7 +126,7 @@
           <div class="setting-copy">
             <span class="setting-title-row">
               <strong>更新通道</strong>
-              <HelpTip title="更新通道" text="latest 跟随正式发版；main 跟随主分支滚动构建。" />
+              <HelpTip title="更新通道" text="latest 跟随正式发版，显示新版本号；main 跟随主分支滚动构建，显示源码提交号。" />
             </span>
           </div>
           <div class="setting-actions">
@@ -146,6 +146,9 @@
             <strong>检查更新</strong>
           </div>
           <div class="setting-actions">
+            <span v-if="checkResult" class="setting-value" :class="serverCheckTone(checkResult)">
+              {{ serverCheckText }}
+            </span>
             <button class="btn" type="button" :disabled="checking" @click="doCheck">
               <AppSpinner v-if="checking" :size="11" />
               <template v-else>检查更新</template>
@@ -646,6 +649,13 @@ import {
   isAutoDownloading,
 } from '../../lib/updatePanelState';
 import {
+  isSourceChannel,
+  serverCheckLabel,
+  serverCheckTone,
+  serverLatestRow,
+  sourceBehind,
+} from '../../lib/serverUpdateDisplay';
+import {
   applyDesktopInstallerUpdate,
   applyServerUpdate,
   applySourceUpdate,
@@ -655,6 +665,7 @@ import {
 } from '../../lib/applyUpdate';
 import { markServerUpdatePending, shortCommit } from '../../lib/serverUpdateFeedback';
 import { useServerUpdateStore } from '../../stores/serverUpdate';
+import { useUpdateStore } from '../../stores/update';
 
 interface UpdateStateInfo {
   supported: boolean;
@@ -719,7 +730,7 @@ const checking = ref(false);
 const checkResult = ref<any>(null);
 const checkError = ref('');
 /** 更新说明：Release 正文由 CHANGELOG 版本段落生成，按「更新 / 优化 / 修复」分组展示 */
-const serverNoteSections = computed(() => (checkResult.value?.hasUpdate
+const serverNoteSections = computed(() => (checkResult.value?.hasUpdate && !isSourceChannel(checkResult.value)
   ? releaseNoteSections(String(checkResult.value?.releaseNotes || ''), 20)
   : []));
 
@@ -732,6 +743,8 @@ const updateLog = ref<string[]>([]);
  * 设置页同步摘要）据此统一显示「服务器更新中」，而不是过期的「已连接」或红色「连接中断」。
  */
 const serverUpdate = useServerUpdateStore();
+/** 全局更新结果：设置页手动检查后同步给状态总览与首页更新入口 */
+const updateStore = useUpdateStore();
 
 /** 版本 + 提交号的可读后缀：版本号仅随发版变化，提交号才说明「构建到哪一次」 */
 function identityText(version: string, commit: string): string {
@@ -756,6 +769,7 @@ async function checkAlreadyLatest(log: (line: string) => void) {
   try {
     const { data } = await api.post('/api/update/check', {});
     checkResult.value = data;
+    updateStore.acceptResult(data);
     return { latest: isServerAlreadyLatest(data), data };
   } catch (e: any) {
     const reason = e.response?.data?.error || e.response?.data?.warning || e?.message || '未知错误';
@@ -824,7 +838,7 @@ const channelSaved = ref(false);
 const channelOptions: Array<{ value: string; label: string }> = [
   { value: '', label: '自动（按当前镜像判断）' },
   { value: 'latest', label: 'latest（正式发版线）' },
-  { value: 'main', label: 'main（主分支滚动，测试用）' },
+  { value: 'main', label: 'main（主分支滚动，看源码提交号）' },
 ];
 
 // 源码模式（非打包形态）：更新 = 增量拉源码 + 重新构建，不使用安装包
@@ -903,9 +917,11 @@ const serverBadge = computed<{ text: string; tone: 'ok' | 'warn' | 'muted' | 'ac
   if (updating.value || hubUpdating.value) return { text: '更新中', tone: 'accent' };
   if (healthTimeout.value || hubTimeout.value) return { text: '更新超时', tone: 'danger' };
   if (checkError.value || hubCheckError.value) return { text: '检查失败', tone: 'danger' };
-  const r = checkResult.value;
-  if (r?.ok && r.hasUpdate) return { text: '有新版', tone: 'warn' };
-  if (r?.ok) return { text: '已是最新', tone: 'ok' };
+  const results = [hubCheckResult.value, checkResult.value].filter(Boolean);
+  if (results.some((r) => r.hasUpdate)) return { text: '有新版', tone: 'warn' };
+  if (results.some((r) => sourceBehind(r))) return { text: '新源码', tone: 'warn' };
+  if (results.some((r) => serverCheckTone(r) === 'tone-muted')) return { text: '待确认', tone: 'muted' };
+  if (results.length) return { text: '已是最新', tone: 'ok' };
   return { text: '', tone: 'muted' };
 });
 const desktopBadge = computed<{ text: string; tone: 'ok' | 'warn' | 'muted' | 'accent' | 'danger' }>(() => {
@@ -1121,17 +1137,15 @@ function onBandClick(event: MouseEvent, anchor: string) {
 /** 源码模式检查更新结果：`已是最新（本地 0fbe4e2）` / `落后 3 个提交：0fbe4e2 → a1b2c3d` */
 const sourceCheckText = computed(() => (srcResult.value?.ok ? formatSourceCheckLabel(srcResult.value) : ''));
 
-/** 检查更新结果文案：main 通道无 Release 版本可比，只说「主分支镜像有更新」 */
-function fmtCheckLabel(r: any): string {
-  if (!r) return '';
-  if (!r.hasUpdate) return '已是最新';
-  // main 通道更新由镜像 digest 驱动，Release 版本号与本地相同，不能拿它当「新版本」
-  if (r.imageTag === 'main') return '主分支镜像有更新';
-  if (r.latestVersion) return `有新版本 v${r.latestVersion}`;
-  return '远端镜像有更新';
-}
-
-const hubCheckLabel = computed(() => fmtCheckLabel(hubCheckResult.value));
+/**
+ * 检查更新结果：版本通道给版本号，main（源码）通道给「当前 → 远端」提交号。
+ * 纯逻辑与单测见 lib/serverUpdateDisplay.ts。
+ */
+const serverCheckText = computed(() => serverCheckLabel(checkResult.value));
+const hubCheckLabel = computed(() => serverCheckLabel(hubCheckResult.value));
+/** 「最新版本 / 最新源码」行：main 通道不再把相同版本号当作新版 */
+const serverLatest = computed(() => serverLatestRow(checkResult.value));
+const hubLatest = computed(() => serverLatestRow(hubCheckResult.value));
 
 /** 源码模式自动检查状态文字：只提示，不自动升级（重启时机由用户点「更新并重启」决定） */
 const sourceAutoStatus = computed(() => {
@@ -1247,6 +1261,7 @@ async function doCheck() {
   try {
     const { data } = await api.post('/api/update/check', {});
     checkResult.value = data;
+    updateStore.acceptResult(data);
   } catch (e: any) {
     checkResult.value = null;
     checkError.value = e.response?.data?.error || e.response?.data?.warning || '检查失败，请确认远端仓库配置';
@@ -1533,6 +1548,10 @@ async function saveChannel() {
   try {
     await api.put('/api/update/config', { imageTag: form.imageTag });
     await load();
+    // 旧检查结果是上一个通道的结论（例如 main 的「有新源码」），切通道后立即作废
+    checkResult.value = null;
+    checkError.value = '';
+    updateStore.clearResult();
     channelSaved.value = true;
     setTimeout(() => (channelSaved.value = false), 2000);
   } catch (e: any) {
