@@ -994,10 +994,16 @@ export class LocalStore {
 
   async listFiles(dir?: string, section?: string): Promise<FileMeta[]> {
     let target = dir;
+    let includeLegacyDocs = false;
     if ((target === undefined || target === '') && section !== undefined && section !== '') {
-      if (section === 'doc') target = '原始资料/文档';
+      if (section === 'doc') {
+        target = '原始资料/文档';
+        // 服务端 rawSections 口径：二级分类上线前直接放在 原始资料/ 根目录的文件也归「文档」。
+        includeLegacyDocs = true;
+      }
       else if (section === 'chat') target = '原始资料/对话';
       else if (section === 'idea') target = '原始资料/灵感碎片';
+      else return [];
     }
     const all = await this.allFiles();
     // 原始资料里的 Markdown 在本地被索引成 pages（知识库页面视角），但 web 的原始资料页
@@ -1033,7 +1039,22 @@ export class LocalStore {
     if (target === undefined || target === '') {
       return out.filter((f: FileMeta): boolean => f.path.startsWith('原始资料/'));
     }
-    return out.filter((f: FileMeta): boolean => f.path.startsWith(target + '/'));
+    const targetPrefix = target + '/';
+    return out.filter((f: FileMeta): boolean => {
+      if (f.path.startsWith(targetPrefix)) return true;
+      if (includeLegacyDocs && this.isRawRootFile(f.path)) {
+        f.legacy = true;
+        return true;
+      }
+      return false;
+    });
+  }
+
+  /** 原始资料根目录下直接挂着的文件（历史遗留，服务端也按「文档」分类）。 */
+  private isRawRootFile(rel: string): boolean {
+    if (!rel.startsWith('原始资料/')) return false;
+    const rest = rel.substring('原始资料/'.length);
+    return rest !== '' && rest.indexOf('/') < 0;
   }
 
   /** 在「原始资料」下新建空 Markdown/TXT（与桌面 /api/files/create 同口径）。 */

@@ -39,6 +39,8 @@ export interface FileMeta {
   section?: string;
   /** 原始资料里的 Markdown 对应页面 id：有值时网页直接进编辑器而不是只读预览 */
   pageId?: string;
+  /** 二级分类上线前留在 原始资料/ 根目录的历史资料：归入「文档」分组展示，磁盘不动 */
+  legacy?: boolean;
 }
 
 export interface SearchHit {

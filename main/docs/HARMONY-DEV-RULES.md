@@ -88,6 +88,7 @@ major * 1000000 + minor * 1000 + patch
 - 前摄挖孔：读 `TYPE_CUTOUT` 与 `display.getCutoutInfo().boundingRects`，顶栏右侧控件让位；**切主题时不要重算/清零挖孔 insets**，否则深色切换后按钮又被摄像头遮住。
 - 路由必须读 `@StorageLink navStackJson` 才能驱动正文重建；`@Builder` 不能直接依赖组件内异步 `@State`（统计走 AppStorage + 参数化 builder）。
 - 覆盖升级会保留 `Prefs`：2026-12-17 起启动固定进入整页 `WebAppView`，不要再读取或写入 `arkWebContent`，也不要把旧 `ShellView` / 原生内容页/开关加回来。旧版曾写入 `arkWebContent=false`，读取它会让升级用户一直停在已废弃的原生界面。
+- 原始资料分组不能只看二级目录：服务端 `rawSections` 把 `原始资料/` 根目录的历史文件也算「文档」；鸿蒙 `/api/files/list?section=doc` 必须把根目录文件合回并标 `legacy`，否则真机侧栏只显示 `原始资料/文档/` 里的文件（真机曾表现为文档只显示 40 篇，实际本地还平铺着 105 篇）。
 - 编辑页标题输入需要 `layoutWeight`，否则挤掉保存按钮；短内容 Scroll 需要 Top 对齐；窗口需关闭系统装饰标题栏。
 - Cookie 解析兼容 `set-cookie` 数组与大小写；`POST /api/assistant/sessions` 返回 `{ session }`；收件箱图片按可预览类型进文件页。
 - cryptoFramework 的 `Md.update()` 不接受 0 字节输入（模拟器 hilog 报 `MdUpdateExecute update failed`）：同步计算文件哈希时，空内容直接返回 SHA-256 空串常量（见 `SyncService.hashBytes`），不要让空 `Uint8Array` 进 `md.update()`。
