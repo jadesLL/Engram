@@ -187,7 +187,7 @@ test('Agent 大类门控接线：手机绑定中枢后可渲染，「外部接�
 });
 
 test('运行期才能判断的锚点：隐藏后导航里不登记（否则就是点不动的死锚点）', () => {
-  const hidden = new Set(['sync-lan', 'sync-dualstack', 'sync-ddns', 'app-uninstall', 'account-connection']);
+  const hidden = new Set(['sync-lan', 'sync-dualstack', 'sync-ddns', 'app-uninstall', 'account-connection', 'panel-update-source']);
   const domains = visibleSettingsDomains(FULL, hidden);
   const ids = domains.flatMap((domain) => domain.groups.map((group) => group.id));
   for (const id of hidden) assert.equal(ids.includes(id), false, `隐藏的锚点 ${id} 仍出现在导航里`);
@@ -202,6 +202,7 @@ test('运行期才能判断的锚点：隐藏后导航里不登记（否则就�
     ['sync-ddns', 'SyncPanel.vue'],
     ['app-uninstall', 'UninstallSection.vue'],
     ['account-connection', 'AccountPanel.vue'],
+    ['panel-update-source', 'UpdatePanel.vue'],
   ] as const) {
     const body = fs.readFileSync(path.join(settingsDir, file), 'utf8');
     assert.match(body, new RegExp(`useSettingsAnchorVisible\\('${anchor}'`), `${file} 没有登记 ${anchor} 的显隐`);
@@ -387,6 +388,29 @@ test('桌面端更新：预构建安装不能落进 git 更新入口（防回归
   assert.match(updatePanel, /!env\.prebuilt/, 'sourceMode 必须排除预构建安装，否则又会跑 git 检查');
   assert.match(updatePanel, /desktopSourceRemoteGet/, '源码模式应支持读取并配置 Git 更新源');
   assert.match(updatePanel, /desktopSourceRemoteSet/, '源码模式应支持保存并验证 Git 更新源');
+});
+
+test('桌面源码模式只显示本机 Git 更新源；发布更新源仅在需要时出现（防重复两套更新源）', () => {
+  // 用户 2026-12 截图：源码模式下「Git 更新源」（.git/config）与「更新源配置」（.env）同屏且内容相似，
+  // 误以为两套配置冲突。实际源码更新只读前者，后者只服务服务器/安装包/同步成员。
+  const updatePanel = fs.readFileSync(path.join(settingsDir, 'UpdatePanel.vue'), 'utf8');
+  assert.match(
+    updatePanel,
+    /const showReleaseSource = computed\(\(\) => !sourceMode\.value \|\| syncStatus\.value\?\.role === 'hub'\)/,
+    '源码模式应隐藏不生效的「更新源配置」，同步中枢除外',
+  );
+  assert.match(
+    updatePanel,
+    /useSettingsAnchorVisible\('panel-update-source', showReleaseSource\)/,
+    '「更新源配置」的渲染与导航显隐必须同源，不能留死锚点',
+  );
+  assert.match(
+    updatePanel,
+    /<section v-if="showReleaseSource" id="panel-update-source"/,
+    '「更新源配置」必须按 showReleaseSource 条件渲染',
+  );
+  assert.match(updatePanel, /仅用于本机源码更新/, 'Git 更新源应写明只服务本机源码更新');
+  assert.match(updatePanel, /两处独立保存/, '同步中枢保留发布更新源时要说明两套配置互不影响');
 });
 
 test('锚点 → 大类：设置页内跳转不再靠调用方写死大类', () => {

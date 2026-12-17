@@ -424,7 +424,7 @@
           <template v-if="sourceRemoteSupported && sourceRemoteLoaded">
             <div class="setting-row">
               <div class="setting-copy">
-                <strong>Git 更新源</strong>
+                <strong>Git 更新源（本机源码）</strong>
                 <span>
                   <template v-if="sourceRemoteInfo?.configured">
                     {{ sourceRemoteInfo.url }}
@@ -432,6 +432,7 @@
                   </template>
                   <template v-else>尚未配置：填好远端仓库地址即可在应用内拉取更新。</template>
                 </span>
+                <span>写入本机 .git/config，仅用于本机源码更新；不会改动服务器、安装包或同步成员的发布更新源。</span>
               </div>
               <div class="setting-actions">
                 <button class="btn" type="button" @click="sourceRemoteEditing = !sourceRemoteEditing">
@@ -516,7 +517,7 @@
        归属「本机应用」大类（方案 A）。更新分组只谈版本，本机应用行为不在这里。 -->
 
   <!-- ============ 更新源配置 ============ -->
-  <section id="panel-update-source" class="settings-panel settings-native settings-group level-normal">
+  <section v-if="showReleaseSource" id="panel-update-source" class="settings-panel settings-native settings-group level-normal">
     <div class="group-card" :class="{ 'is-collapsed': sourceCollapsed }">
       <div class="group-band collapsible" @click="onBandClick($event, 'panel-update-source')">
         <span class="group-ico" aria-hidden="true"><Icon name="globe" :size="16" /></span>
@@ -525,10 +526,10 @@
             <span class="group-title">更新源配置</span>
             <HelpTip
               title="更新源配置"
-              text="配置写入服务器数据目录的 .env 文件并随数据卷持久化；公开仓库无需填写访问凭据。"
+              text="用于服务器镜像与桌面安装包的 Release 检查；同步中枢会把仓库地址（不含凭据）提供给成员设备。不会修改本机源码的 Git 更新源。"
             />
           </span>
-          <span class="group-hint">远端仓库地址与访问凭据</span>
+          <span class="group-hint">服务器、安装包与同步成员使用</span>
         </span>
         <span v-if="configLoaded && !state.giteaConfigured" class="group-badge tone-warn">未配置</span>
         <button
@@ -542,6 +543,9 @@
         </button>
       </div>
       <div v-show="!sourceCollapsed" class="group-body flush">
+      <p v-if="sourceMode" class="setting-note">
+        这里的地址用于服务器、安装包更新，并会提供给同步成员（如安卓端）；本机源码更新只读取上方「Git 更新源」，两处独立保存。
+      </p>
 
       <div class="setting-row setting-row-form repo-row">
         <div class="setting-copy">
@@ -625,6 +629,7 @@ import HelpTip from '../ui/HelpTip.vue';
 import Icon from '../Icon.vue';
 import SecretField from '../SecretField.vue';
 import { isGroupCollapsed, toggleGroupCollapsed } from '../../lib/settingsCollapse';
+import { useSettingsAnchorVisible } from '../../lib/settingsNavVisibility';
 import { confirmDialog } from '../../lib/confirm';
 import { notify } from '../../lib/notify';
 import { formatSourceCheckLabel, type GitIdentity } from '../../lib/buildLabel';
@@ -866,6 +871,14 @@ const syncHubUrl = computed(() =>
     ? syncStatus.value.hubUrl
     : ''
 );
+/**
+ * 桌面源码模式的本机更新只读「Git 更新源」（本机 .git/config）；下面的「更新源配置」
+ * 写入数据目录 .env，只服务服务器/安装包更新与同步成员。源码模式下若再展示它，同一页就会
+ * 出现两套长得很像、却互不生效的仓库地址与凭据。仅担任同步中枢时保留——成员设备（如安卓端）
+ * 需要从它的 .env 里取发布仓库地址。
+ */
+const showReleaseSource = computed(() => !sourceMode.value || syncStatus.value?.role === 'hub');
+useSettingsAnchorVisible('panel-update-source', showReleaseSource);
 const syncHubHost = computed(() => {
   try {
     return new URL(syncHubUrl.value).host;
