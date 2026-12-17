@@ -89,6 +89,8 @@ major * 1000000 + minor * 1000 + patch
 - 路由必须读 `@StorageLink navStackJson` 才能驱动正文重建；`@Builder` 不能直接依赖组件内异步 `@State`（统计走 AppStorage + 参数化 builder）。
 - 覆盖升级会保留 `Prefs`：2026-12-17 起启动固定进入整页 `WebAppView`，不要再读取或写入 `arkWebContent`，也不要把旧 `ShellView` / 原生内容页/开关加回来。旧版曾写入 `arkWebContent=false`，读取它会让升级用户一直停在已废弃的原生界面。
 - 原始资料分组不能只看二级目录：服务端 `rawSections` 把 `原始资料/` 根目录的历史文件也算「文档」；鸿蒙 `/api/files/list?section=doc` 必须把根目录文件合回并标 `legacy`，否则真机侧栏只显示 `原始资料/文档/` 里的文件（真机曾表现为文档只显示 40 篇，实际本地还平铺着 105 篇）。
+- 多端同步状态 `/api/sync/status` 必须返回 `categories`，`/api/sync/config` 必须保存 `categories` 并让 `SyncService` 在快照、增量、推送三处按分类过滤；只返回 `{ok:true}` 会让网页「同步内容」整组复选框一直禁用或点了没反应。分类默认值与服务端 `CATEGORY_DEFAULTS` 保持一致。
+- 窄屏分区按钮/分段控件不要默认依赖横向滚动：总宽超过 323vp 时右侧按钮只露半截，点一下才会滚进来（真机「高级」按钮遇到过）。在 `<=768px` 用 `flex-wrap: wrap`；下拉菜单的选项异步变化后要重新 `place()`，否则首次展开可能停在视口外。
 - 编辑页标题输入需要 `layoutWeight`，否则挤掉保存按钮；短内容 Scroll 需要 Top 对齐；窗口需关闭系统装饰标题栏。
 - Cookie 解析兼容 `set-cookie` 数组与大小写；`POST /api/assistant/sessions` 返回 `{ session }`；收件箱图片按可预览类型进文件页。
 - cryptoFramework 的 `Md.update()` 不接受 0 字节输入（模拟器 hilog 报 `MdUpdateExecute update failed`）：同步计算文件哈希时，空内容直接返回 SHA-256 空串常量（见 `SyncService.hashBytes`），不要让空 `Uint8Array` 进 `md.update()`。

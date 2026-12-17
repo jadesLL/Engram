@@ -667,10 +667,11 @@ onBeforeUnmount(() => {
   }
   .console-nav {
     flex-direction: row;
+    flex-wrap: wrap;
     gap: 6px;
     margin-bottom: 14px;
     padding: 2px 2px 6px;
-    overflow-x: auto;
+    overflow: visible;
     scrollbar-width: none;
   }
   .console-nav::-webkit-scrollbar {

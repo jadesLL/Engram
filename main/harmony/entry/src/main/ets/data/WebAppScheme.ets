@@ -249,6 +249,7 @@ interface SyncStatusBody {
   running: boolean;
   lastSyncAt: string;
   lastError: string;
+  categories: Record<string, boolean>;
 }
 
 interface SyncJoinBody {
@@ -271,6 +272,7 @@ interface SyncConfigBody {
   hub_url?: string;
   hub_token?: string;
   role?: string;
+  categories?: Record<string, boolean>;
 }
 
 interface UnsupportedBody {
@@ -1966,14 +1968,15 @@ export class WebAppScheme {
       hubUrl: enabled ? session.hubUrl : '',
       deviceLabel: role === 'member' ? (memberName === '' ? session.hubName : memberName) : '本机',
       deviceLabelSource: role === 'member' ? 'member-config' : (role === 'hub' ? 'hub' : ''),
-      connected: enabled && state !== 'error',
-      syncing: state === 'syncing',
-      running: state === 'syncing',
-      lastSyncAt: lastSyncAt,
-      lastError: state === 'error' ? detail : ''
-    };
-    return payload;
-  }
+    connected: enabled && state !== 'error',
+    syncing: state === 'syncing',
+    running: state === 'syncing',
+    lastSyncAt: lastSyncAt,
+    lastError: state === 'error' ? detail : '',
+    categories: await SyncService.syncCategories()
+  };
+  return payload;
+}
 
   /** 网页「邀请链接配对」：与桌面同一套校验——先让中枢 verify 令牌，再落到本机会话。 */
   private async joinPairing(bodyText: string): Promise<ReplyBody> {
@@ -2020,9 +2023,17 @@ export class WebAppScheme {
     } catch (e) {
       body = {};
     }
-    const ok: OkPayload = { ok: true };
-    const touches = body.role !== undefined || body.enabled !== undefined ||
-      body.hub_url !== undefined || body.hub_token !== undefined;
+  const ok: OkPayload = { ok: true };
+  if (body.categories !== undefined) {
+    const error = await SyncService.saveSyncCategories(body.categories);
+    if (error !== '') {
+      const payload: ErrorPayload = { error: error };
+      return WebAppScheme.json(400, payload);
+    }
+    if (Repo.session.mode === 'member') void SyncService.syncNow(undefined, false, true);
+  }
+  const touches = body.role !== undefined || body.enabled !== undefined ||
+    body.hub_url !== undefined || body.hub_token !== undefined;
     if (!touches) return WebAppScheme.json(200, ok);
     const role = body.role === undefined ? '' : String(body.role);
     if (role === 'hub') {

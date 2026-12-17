@@ -360,6 +360,22 @@ watch(
   }
 );
 
+/* 选项常是异步拉取的（例如聊天里的模型目录）：展开后选项变化时重新落位，
+   否则菜单会按旧宽度/高度停在屏外，看起来像「第一次打开超出边界」。 */
+watch(
+  () => props.options,
+  () => {
+    if (!open.value) return;
+    void nextTick(() => {
+      place();
+      requestAnimationFrame(() => {
+        if (open.value) scrollActiveIntoView();
+      });
+    });
+  },
+  { deep: true }
+);
+
 onBeforeUnmount(() => {
   unbindGlobalListeners();
   window.clearTimeout(typeTimer);
