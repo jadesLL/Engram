@@ -2,7 +2,6 @@ import { AppIcon } from '../components/AppIcon';
 import { AppButton, LoadingRow } from '../components/Ui';
 import { FS, S, T } from '../theme/Tokens';
 import { ConnectView } from '../views/ConnectView';
-import { ShellView } from '../views/ShellView';
 import { WebAppView } from '../views/WebAppView';
 import { AppLock } from '../data/AppLock';
 import { LocalStore } from '../data/LocalStore';
@@ -13,7 +12,6 @@ export struct AppRoot {
   @StorageProp('bootReady') bootReady: boolean = false;
   @StorageProp('bootError') bootError: string = '';
   @StorageProp('configured') configured: boolean = false;
-  @StorageLink('arkWebContent') arkWebContent: boolean = true;
   @StorageProp('pendingShare') @Watch('onShare') pendingShare: string = '';
   @StorageProp('dark') dark: boolean = false;
   @StorageProp('toast') toast: string = '';
@@ -23,14 +21,14 @@ export struct AppRoot {
 
   aboutToAppear(): void {
     if (this.appLocked) this.requestUnlock();
-    if (this.arkWebContent) void this.consumeShareWeb();
+    void this.consumeShareWeb();
   }
 
   onShare(): void {
-    if (this.arkWebContent) void this.consumeShareWeb();
+    void this.consumeShareWeb();
   }
 
-  /** 整页网页模式下没有原生收集箱页消费系统分享：直接落进本机收集箱 */
+  /** 整页网页模式没有原生收集箱页消费系统分享：直接落进本机收集箱 */
   private async consumeShareWeb(): Promise<void> {
     const raw = this.pendingShare;
     if (raw === '') return;
@@ -76,11 +74,10 @@ export struct AppRoot {
           this.lockView()
         } else if (!this.configured) {
           ConnectView()
-        } else if (this.arkWebContent) {
-          // 整页网页应用：与安卓同一份构建，底部导航/知识库/Agent/设置都由网页自己管
-          WebAppView({ path: '/' })
         } else {
-          ShellView()
+          // 固定使用整页网页应用：与安卓同一份构建，底部导航/知识库/Agent/设置都由网页自己管。
+          // 旧版原生界面与界面回退开关已经删除，升级保留的旧偏好不会影响启动。
+          WebAppView({ path: '/' })
         }
       }
       .width('100%')
