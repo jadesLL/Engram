@@ -269,7 +269,7 @@ test('Agent 通道写产物：与转换通道落同一位置、同一 frontmatte
   assert.match(written.derivedPath, /^收集箱\/转换结果\/\d{4}\.\d{2}\.\d{2}_会议纪要\.md$/);
   const text = fs.readFileSync(path.join(BRAIN_DIR, written.derivedPath), 'utf8');
   assert.match(text, /来源: 收集箱\/会议.txt/);
-  assert.match(text, /转换版本: semantic-v2/);
+  assert.match(text, /转换版本: semantic-v3/);
   assert.match(text, /由 Agent 通道写入/);
   assert.equal(adoptInboxItem(rel).pagePath, `原始资料/文档/${path.posix.basename(written.derivedPath)}`);
 });

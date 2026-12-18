@@ -146,8 +146,14 @@ test('beautifyDocument 输出被截断时按小节拆开重试', async () => {
   assert.doesNotMatch(result.text, /```markdown/);
 });
 
-test('resolveEditorModelConfig：旧配置优先，其次读 dsh 官方 / 自定义 provider', () => {
-  const legacy = resolveEditorModelConfig({ legacy: { apiKey: 'sk-legacy', model: 'deepseek-chat' } });
+test('resolveEditorModelConfig：控制台默认模型优先，解析不到时才回退旧配置', () => {
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-editor-empty-'));
+  fs.mkdirSync(path.join(emptyHome, 'profiles', 'web'), { recursive: true });
+  const legacy = resolveEditorModelConfig({
+    legacy: { apiKey: 'sk-legacy', model: 'deepseek-chat' },
+    home: emptyHome,
+    env: {},
+  });
   assert.equal(legacy.apiKey, 'sk-legacy');
 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-editor-ai-'));
@@ -188,6 +194,13 @@ test('resolveEditorModelConfig：旧配置优先，其次读 dsh 官方 / 自定
   assert.equal(official.apiKey, 'sk-deepseek-home');
   assert.equal(official.model, 'deepseek-chat');
   assert.equal(official.baseUrl, undefined);
+  const preferred = resolveEditorModelConfig({
+    legacy: { apiKey: 'sk-stale', model: 'deepseek-chat' },
+    home,
+    env: {},
+  });
+  assert.equal(preferred.apiKey, 'sk-deepseek-home', '旧配置里的失效 Key 不能覆盖控制台凭据');
+  assert.equal(preferred.model, 'deepseek-chat');
 
   fs.writeFileSync(path.join(home, 'profiles', 'web', 'cordis.patch.yml'), [
     '- id: llm-pi-ai',

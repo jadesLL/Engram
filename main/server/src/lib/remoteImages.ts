@@ -71,6 +71,71 @@ export interface LocalizeResult {
 
 const emptyResult = (pageId: string): LocalizeResult => ({ pageId, localized: 0, failed: [] });
 
+export interface LocalizeMarkdownResult {
+  /** 外链已改成 /media/<parentId>/<file> 的 Markdown */
+  content: string;
+  /** 成功改写的图片引用处数（同一 URL 出现多次会分别计数） */
+  localized: number;
+  /** 抓取失败、保留外链的（带原因） */
+  failed: { url: string; reason: string }[];
+  /** 新落到本地的资产 brain 相对路径（调用方据此发同步通知） */
+  files: string[];
+}
+
+/**
+ * 把一段 Markdown 里的远程图片下载到指定父项的资产目录，并把引用改写成 /media/...。
+ *
+ * 页面正文（localizeRemoteImages）与收集箱转换产物共用这一份：
+ *  - 微信等图床带本机 Referer 会返回「未经允许不可引用」占位图，只有服务端抓取落盘后
+ *    才能稳定显示（见 imageFetch 的 Referer 说明）；
+ *  - 抓取失败的 URL 原样保留，不阻断整篇转换。
+ */
+export async function localizeMarkdownImages(
+  parentId: string,
+  markdown: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<LocalizeMarkdownResult> {
+  const cache = new Map<string, string | null>();
+  const failed: { url: string; reason: string }[] = [];
+  const files: string[] = [];
+  const resolve = async (url: string): Promise<string | null> => {
+    if (cache.has(url)) return cache.get(url) ?? null;
+    options.signal?.throwIfAborted();
+    let replacement: string | null = null;
+    try {
+      const image = await fetchRemoteImage(url);
+      const asset = savePageAsset(parentId, image.name, image.buffer, { sourceUrl: url });
+      replacement = asset.url;
+      files.push(asset.relPath);
+    } catch (error: any) {
+      replacement = null;
+      failed.push({
+        url,
+        reason: error instanceof ImageFetchError ? error.message : String(error?.message || error),
+      });
+    }
+    cache.set(url, replacement);
+    return replacement;
+  };
+
+  let localized = 0;
+  let next = markdown;
+  for (const [full, alt, url, title] of markdown.matchAll(REMOTE_MD_IMAGE_RE)) {
+    const local = await resolve(url);
+    if (!local) continue;
+    const note = title ? `${title}；原图 ${url}` : `原图 ${url}`;
+    next = next.replace(full, () => `![${alt}](${local} "${escapeTitle(note)}")`);
+    localized++;
+  }
+  for (const [full, url] of markdown.matchAll(REMOTE_HTML_IMAGE_RE)) {
+    const local = await resolve(url);
+    if (!local) continue;
+    next = next.replace(full, () => `<img src="${local}" alt="原图 ${escapeTitle(url)}">`);
+    localized++;
+  }
+  return { content: next, localized, failed, files };
+}
+
 /** 执行一轮本地化；已在跑时直接返回空结果（调用方无需区分） */
 export async function localizeRemoteImages(pageId: string): Promise<LocalizeResult> {
   if (running.has(pageId)) return emptyResult(pageId);
@@ -87,49 +152,14 @@ export async function localizeRemoteImages(pageId: string): Promise<LocalizeResu
     if (!current || !hasRemoteImages(current.content)) return emptyResult(pageId);
     const body = current.content;
 
-    /** 同一个远程 URL 在一页里出现多次时只抓一次；null = 抓取失败，保留外链 */
-    const cache = new Map<string, string | null>();
-    const failed: { url: string; reason: string }[] = [];
-    const resolve = async (url: string): Promise<string | null> => {
-      if (cache.has(url)) return cache.get(url) ?? null;
-      let replacement: string | null = null;
-      try {
-        const image = await fetchRemoteImage(url);
-        const asset = savePageAsset(pageId, image.name, image.buffer, { sourceUrl: url });
-        replacement = asset.url;
-        // 本地化出来的图片是独立文件，正文改写之外还要单独发一条 file 变更（否则对端破图）
-        notifySyncChange('file', asset.relPath);
-      } catch (error: any) {
-        replacement = null;
-        failed.push({
-          url,
-          reason: error instanceof ImageFetchError ? error.message : String(error?.message || error),
-        });
-      }
-      cache.set(url, replacement);
-      return replacement;
-    };
-
-    let localized = 0;
-    let next = body;
-    for (const [full, alt, url, title] of body.matchAll(REMOTE_MD_IMAGE_RE)) {
-      const local = await resolve(url);
-      if (!local) continue;
-      const note = title ? `${title}；原图 ${url}` : `原图 ${url}`;
-      next = next.replace(full, `![${alt}](${local} "${escapeTitle(note)}")`);
-      localized++;
-    }
-    for (const [full, url] of body.matchAll(REMOTE_HTML_IMAGE_RE)) {
-      const local = await resolve(url);
-      if (!local) continue;
-      next = next.replace(full, `<img src="${local}" alt="原图 ${escapeTitle(url)}">`);
-      localized++;
-    }
+    const result = await localizeMarkdownImages(pageId, body);
+    // 本地化出来的图片是独立文件，正文改写之外还要单独发一条 file 变更（否则对端破图）
+    for (const relPath of result.files) notifySyncChange('file', relPath);
 
     // 交回 writePage 收口：frontmatter 保留、索引/图谱/同步通知统一处理。
     // writePage 会再次走到 syncPageFile 的触发点，但那时正文里已无外链图，会立即短路。
-    if (localized) writePage(row.path, next, {});
-    return { pageId, localized, failed };
+    if (result.localized) writePage(row.path, result.content, {});
+    return { pageId, localized: result.localized, failed: result.failed };
   } catch (error: any) {
     return { pageId, localized: 0, failed: [{ url: '(读取页面)', reason: String(error?.message || error) }] };
   } finally {

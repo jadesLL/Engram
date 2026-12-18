@@ -25,6 +25,7 @@ import { derivedPathsBySource, derivedPathForSource } from '../lib/inboxDerived.
 import { RAW_DOC_DIR } from '../lib/rawSections.js';
 import { stripLeadingHeading, splitFrontmatter } from '../lib/rawBody.js';
 import { decodeHtmlBytes, extractHtmlArticle, htmlArticleToPrompt } from '../lib/htmlArticle.js';
+import { localizeInboxMarkdown } from '../lib/inboxImages.js';
 
 /**
  * 收集箱 → Markdown 的语义转换（服务端通道）。
@@ -38,7 +39,7 @@ import { decodeHtmlBytes, extractHtmlArticle, htmlArticleToPrompt } from '../lib
  */
 
 /** 转换口径版本：写进 frontmatter，便于以后区分产物是哪一版规范生成的 */
-export const INBOX_CONVERT_VERSION = 'semantic-v2';
+export const INBOX_CONVERT_VERSION = 'semantic-v3';
 
 /** 单次送模型的正文上限；超过就按结构化边界分块（见 chunkText） */
 const CHUNK_CHARS = 24_000;
@@ -521,9 +522,18 @@ export async function convertInboxItem(
   }
 
   const body = outputs.join('\n\n');
-  const title = await suggestCoreTitle(name, body, options);
+  // 微信等图床的图片外链在应用内（带本机 Referer）会返回防盗链占位图：转换产物阶段就把
+  // 它们下载成本地资产并改写成 /media/...，不要等到入库成页面后才由 remoteImages 补。
+  options.onProgress?.('整理配图', '把正文图片下载到本地');
+  const localized = await localizeInboxMarkdown(body, { signal: options.signal });
+  const title = await suggestCoreTitle(name, localized.markdown, options);
   options.signal?.throwIfAborted();
-  const written = writeInboxMarkdown(relPath, body, undefined, { model, truncated, title });
+  const written = writeInboxMarkdown(relPath, localized.markdown, undefined, {
+    model,
+    truncated,
+    title,
+    ...(localized.parentId ? { extraFrontmatter: { id: localized.parentId } } : {}),
+  });
   return {
     derivedPath: written.derivedPath,
     chars: written.chars,

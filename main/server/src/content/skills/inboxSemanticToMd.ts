@@ -1,6 +1,6 @@
 import type { SkillDoc } from './types.js';
 
-export const SKILL_VERSION = 2;
+export const SKILL_VERSION = 3;
 
 /**
  * 收集箱 → Markdown 的语义转换作业法。
@@ -35,6 +35,7 @@ export const SKILL: SkillDoc = {
 ## 二、必须保留的
 - 数字、金额、日期、编号、人名、公司名：逐字保留，不做「合理推断」。
 - 明确带引号的表述进「原话摘录」，一字不改。
+- 原文里的图片引用：Markdown 图片语法（含原图 URL 与 alt 文字）原样保留在对应段落，不要删除、不要改写图片地址；服务端写入时会自动把外链图片下载到本地。
 - 原件里说不清、看不懂、疑似错字的地方：原样保留并在文末「待确认」里列出来，
   写清位置与存疑理由，**不要替用户猜**。
 

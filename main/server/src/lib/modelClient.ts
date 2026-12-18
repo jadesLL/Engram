@@ -1,5 +1,6 @@
-import { getAgentConfig, type AgentConfig } from '../assistant/config.js';
+import type { AgentConfig } from '../assistant/config.js';
 import { customRoute } from '../assistant/agentSettings.js';
+import { editorCandidates } from './editorModel.js';
 import { consumeSseStream } from './sseStream.js';
 
 /**
@@ -330,7 +331,9 @@ export interface CompleteResult {
  * 与 `ModelEmptyResponseError`（上游确实没给内容）。两者都带 finish_reason/用量诊断。
  */
 export async function completeText(messages: ChatMessage[], options: CompleteOptions = {}): Promise<CompleteResult> {
-  const config = options.config ?? getAgentConfig();
+  // 不传 config 的调用方（收集箱转换、灵感提炼等）也必须跟随内置 Agent 控制台的默认模型：
+  // 直接读旧 agent_config 会拿一把早已失效的 Key 去请求，出现「Agent 能用、直接提炼 401」。
+  const config = options.config ?? editorCandidates()[0]?.config ?? {};
   const fetchImpl = options.fetchImpl ?? fetch;
   const send = async (maxTokens: number | undefined) => {
     const request = modelRequest(config, messages, {
@@ -468,7 +471,7 @@ export async function streamText(
   messages: ChatMessage[],
   options: StreamOptions = {},
 ): Promise<CompleteResult> {
-  const config = options.config ?? getAgentConfig();
+  const config = options.config ?? editorCandidates()[0]?.config ?? {};
   const fetchImpl = options.fetchImpl ?? fetch;
   const request = modelRequest(config, messages, {
     maxTokens: options.maxTokens,

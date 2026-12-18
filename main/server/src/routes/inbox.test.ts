@@ -166,6 +166,41 @@ test('列表按状态分组：有转换产物即视为已转换，产物本身�
   assert.equal(body.counts.converted >= 1, true);
 });
 
+test('GET /api/inbox/derived：旧转换稿的微信外链图首次读取就本地化并改写引用', async () => {
+  const sourceRel = `${INBOX_DIR_REL}/旧微信文章.html`;
+  fs.writeFileSync(path.join(BRAIN_DIR, sourceRel), '<p>原件</p>');
+  const derivedDir = path.join(BRAIN_DIR, INBOX_DIR_REL, '转换结果');
+  fs.mkdirSync(derivedDir, { recursive: true });
+  const remote = 'https://93.184.216.34/pic/wechat.png';
+  fs.writeFileSync(
+    path.join(derivedDir, '2026.12.18_旧微信文章.md'),
+    `---\n标题: 旧微信文章\n来源: ${sourceRel}\n---\n\n![配图](${remote})\n`
+  );
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64'
+  );
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(png, { status: 200, headers: { 'content-type': 'image/png' } })) as typeof fetch;
+  try {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/inbox/derived?path=' + encodeURIComponent(sourceRel),
+      headers: auth(),
+    });
+    assert.equal(res.statusCode, 200, res.body);
+    const markdown = res.json().markdown as string;
+    const id = /^id:\s*(\S+)\s*$/m.exec(markdown)?.[1] || '';
+    assert.ok(id, '图片父项 id 应写进 frontmatter');
+    assert.match(markdown, new RegExp(`!\\[配图\\]\\(/media/${id}/[^)]+ "原图 ${remote.replace(/[.]/g, '\\.')}"\\)`));
+    const assetDir = path.join(BRAIN_DIR, 'assets', id);
+    assert.equal(fs.existsSync(assetDir), true);
+    assert.equal(fs.readdirSync(assetDir).length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('已转换的条目支持重新转换：已有完成记录时再调用会新建任务与会话', async () => {
   const rel = `${INBOX_DIR_REL}/重转样本.txt`;
   fs.mkdirSync(path.join(BRAIN_DIR, INBOX_DIR_REL), { recursive: true });

@@ -1,6 +1,5 @@
-import { getAgentConfig, bundledDshHome, type AgentConfig } from '../assistant/config.js';
-import { officialKeyRef, readAgentModelConfig } from './agentModelConfig.js';
-import { modelKeyRef } from './videoModel.js';
+import { getAgentConfig, type AgentConfig } from '../assistant/config.js';
+import { editorCandidates } from './editorModel.js';
 import {
   completeText,
   ModelOutputTruncatedError,
@@ -12,8 +11,8 @@ import {
  *
  * 与聊天抽屉里的内置 Agent 刻意分开：这些动作的结果要**立刻落回光标位置**，走一次性的
  * 补全请求（`lib/modelClient.ts`）比起一轮 dsh 会话稳得多——不需要工具调用、不会写文件、
- * 不会和编辑器里未保存的正文打架。模型路由复用内置 Agent 已配置的那一条（旧版 Engram
- * 配置优先，其次读 dsh 控制台写下的 profile patch / 凭据文件），没配 Key 明确失败。
+ * 不会和编辑器里未保存的正文打架。模型路由复用内置 Agent 已配置的那一条（控制台默认模型
+ * 优先，只有控制台没有可用模型/凭据时才回退旧版 Engram 配置），没配 Key 明确失败。
  */
 
 export const EDITOR_AI_TASKS = ['insert', 'rewrite', 'continue', 'beautify'] as const;
@@ -292,70 +291,22 @@ export function splitMarkdownForRetry(text: string): string[] {
 /**
  * 从内置 Agent 的配置解析「工具类补全」该用哪条路由。
  *
- * 优先级：
- *  1. 旧版 Engram 保存的 Key（升级用户继续可用）；
- *  2. 环境变量（部署时注入）；
- *  3. dsh 控制台写下的 profile patch + `.credentials.yaml`（新用户只在这里配过）。
- *
- * 官方 provider 留空 baseUrl，让 modelClient 走官方默认地址（DEEPSEEK_BASE_URL 仍可用）；
- * 自定义 provider 带上它的 baseURL / 线协议。解析不到就是空对象，由 modelClient 明确报「未配置」。
+ * 与控制台 / 聊天运行时保持同一口径：先用 dsh 控制台默认模型与凭据；控制台解析不到
+ * （例如旧用户只在旧面板填过 Key、没配过控制台）才回退旧版 `agent_config`。
+ * 官方 provider 留空 baseUrl 让 modelClient 走官方默认地址；自定义 provider 带上它的
+ * baseURL / 线协议。解析不到就是空对象，由 modelClient 明确报「未配置」。
  */
 export function resolveEditorModelConfig(options: {
   legacy?: AgentConfig;
   home?: string;
   env?: NodeJS.ProcessEnv;
 } = {}): AgentConfig {
-  const env = options.env ?? process.env;
   const legacy = options.legacy ?? getAgentConfig();
-  if ((legacy.apiKey || '').trim()) return legacy;
-
-  const home = options.home ?? bundledDshHome();
-  let synced: ReturnType<typeof readAgentModelConfig>;
-  try {
-    synced = readAgentModelConfig(home);
-  } catch {
-    synced = { version: 1, official: {}, providers: {}, default: { provider: '', model: '' }, keys: {} };
-  }
-  // dsh 没显式写过 agent-default-model 时按它自己的兜底走：官方 provider + 目录里的第一个模型。
-  // 只认 patch 里的显式默认会让「只在控制台填了 Key、没手动选模型」的用户直接报未配置。
-  let providerId = String(synced.default?.provider || '').trim();
-  if (!providerId) {
-    providerId = (synced.official.models?.length ? 'deepseek-official' : Object.keys(synced.providers)[0]) || '';
-  }
-  let model = String(synced.default?.model || '').trim();
-  if (!model && providerId === 'deepseek-official') {
-    model = String(synced.official.models?.[0]?.id || '').trim();
-  }
-  if (!model && providerId && providerId !== 'deepseek-official') {
-    model = String(synced.providers[providerId]?.models?.[0]?.id || '').trim();
-  }
-
-  if (!providerId) {
-    const envKey = String(env.DEEPSEEK_API_KEY || '').trim();
-    return envKey ? { apiKey: envKey } : {};
-  }
-
-  if (providerId === 'deepseek-official') {
-    const keyRef = officialKeyRef(synced.official);
-    const apiKey = String(synced.keys[keyRef] || env[keyRef] || '').trim();
-    const baseUrl = String(synced.official.baseURL || '').trim();
-    return {
-      apiKey,
-      ...(model ? { model } : {}),
-      ...(baseUrl ? { baseUrl, api: 'openai-completions' } : {}),
-    };
-  }
-
-  const provider = synced.providers[providerId];
-  if (!provider) return {};
-  const keyRef = modelKeyRef(providerId, provider.apiKeyEnv);
-  const apiKey = String(synced.keys[keyRef] || env[keyRef] || '').trim();
-  return {
-    apiKey,
-    ...(model ? { model } : {}),
-    ...(provider.baseURL ? { baseUrl: provider.baseURL } : {}),
-    api: provider.api || 'openai-completions',
-  };
+  return editorCandidates({
+    home: options.home,
+    fallback: legacy,
+    env: options.env,
+  })[0]?.config ?? {};
 }
 
 export interface BeautifyOptions {

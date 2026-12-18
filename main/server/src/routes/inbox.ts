@@ -464,7 +464,18 @@ export async function inboxRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: '路径无效' });
     }
     try {
-      const { readDerivedMarkdown } = await import('../pipeline/inboxConvert.js');
+      const { readDerivedMarkdown, uniqueDerivedPathFor } = await import('../pipeline/inboxConvert.js');
+      // 历史转换稿还挂着微信等外链时，第一次打开就在这里自愈：下载到本地资产并改写引用，
+      // 避免应用内带本机 Referer 请求图床拿到「未经允许不可引用」的占位图。
+      const derived = uniqueDerivedPathFor(rel);
+      if (derived) {
+        try {
+          const { localizeInboxDerivedFile } = await import('../lib/inboxImages.js');
+          await localizeInboxDerivedFile(derived);
+        } catch (error) {
+          req.log.warn({ err: error, derived }, '收集箱转换产物图片本地化失败，先返回原文');
+        }
+      }
       const { derivedPath, markdown } = readDerivedMarkdown(rel);
       return { path: rel, derivedPath, markdown, chars: markdown.length };
     } catch (error: any) {
