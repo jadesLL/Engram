@@ -30,21 +30,30 @@ function homeWith(patch: string, credentials = ''): string {
   return home;
 }
 
-test('resolveEditorConfig：控制台默认模型是官方 deepseek 时沿用旧 Key', () => {
+test('resolveEditorConfig：官方 deepseek 优先用 dsh 凭据文件里的 Key', () => {
   const home = homeWith([
     '- id: agent-default-model',
     '  config:',
     '    provider: deepseek-official',
     '    model: deepseek-v4-pro',
-  ].join('\n'));
-  const config = mod.resolveEditorConfig(home, { apiKey: 'sk-legacy' });
-  assert.deepEqual(config, { model: 'deepseek-v4-pro', apiKey: 'sk-legacy', api: 'openai-completions' });
+  ].join('\n'), 'refs:\n  DEEPSEEK_API_KEY: sk-deepseek\n');
+  const config = mod.resolveEditorConfig(home, {});
+  assert.deepEqual(config, { model: 'deepseek-v4-pro', apiKey: 'sk-deepseek', api: 'openai-completions' });
+});
+
+test('resolveEditorConfig：官方 Key 只填在凭据文件、没有 llm-deepseek patch 时也能解析', () => {
+  const home = homeWith('', 'refs:\n  DEEPSEEK_API_KEY: sk-only-credential\n');
+  const config = mod.resolveEditorConfig(home, {});
+  assert.equal(config?.model, 'deepseek-flash');
+  assert.equal(config?.apiKey, 'sk-only-credential');
+  assert.equal(config?.baseUrl, undefined);
 });
 
 test('resolveEditorConfig：没有 agent-default-model 时用 bundle 默认 Flash', () => {
-  const home = homeWith('', '');
-  const config = mod.resolveEditorConfig(home, { apiKey: 'sk-legacy' });
+  const home = homeWith('', 'refs:\n  DEEPSEEK_API_KEY: sk-deepseek\n');
+  const config = mod.resolveEditorConfig(home, {});
   assert.equal(config?.model, 'deepseek-flash');
+  assert.equal(config?.apiKey, 'sk-deepseek');
   assert.equal(config?.baseUrl, undefined);
 });
 
@@ -69,7 +78,7 @@ test('resolveEditorConfig：控制台默认模型是自定义提供商时解析 
     ].join('\n'),
     'refs:\n  DASHSCOPE_API_KEY: sk-dashscope\n'
   );
-  const config = mod.resolveEditorConfig(home, { apiKey: 'sk-legacy' });
+  const config = mod.resolveEditorConfig(home, {});
   assert.equal(config?.model, 'qwen3.8-omni-flash');
   assert.equal(config?.baseUrl, 'https://dashscope.example/v1');
   assert.equal(config?.api, 'openai-completions');
@@ -94,15 +103,35 @@ test('editorCandidates：顺序为显式 → 控制台 → 旧配置，并去重
     '  config:',
     '    provider: deepseek-official',
     '    model: deepseek-v4-pro',
-  ].join('\n'));
+  ].join('\n'), 'refs:\n  DEEPSEEK_API_KEY: sk-deepseek\n');
   const candidates = mod.editorCandidates({
     explicit: { model: 'explicit-model', apiKey: 'sk-explicit' },
     home,
     fallback: { model: 'deepseek-flash', apiKey: 'sk-legacy' },
+    env: {},
   });
   assert.deepEqual(candidates.map((item) => item.config.model), [
     'explicit-model',
     'deepseek-v4-pro',
     'deepseek-flash',
   ]);
+  assert.equal(candidates[1].config.apiKey, 'sk-deepseek', '控制台默认模型用控制台凭据，不用旧 Key');
+});
+
+test('editorCandidates：旧 agent_config 的失效 Key 不会压过控制台有效凭据', () => {
+  const home = homeWith([
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: deepseek-official',
+    '    model: deepseek-flash',
+  ].join('\n'), 'refs:\n  DEEPSEEK_API_KEY: sk-good\n');
+  const candidates = mod.editorCandidates({
+    home,
+    fallback: { model: 'deepseek-flash', apiKey: 'sk-stale' },
+    env: {},
+  });
+  assert.equal(candidates.length, 2, '控制台与旧配置 Key 不同时两者都保留为候选');
+  assert.equal(candidates[0].label, '控制台默认模型');
+  assert.equal(candidates[0].config.apiKey, 'sk-good');
+  assert.equal(candidates[1].config.apiKey, 'sk-stale');
 });

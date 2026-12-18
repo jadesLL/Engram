@@ -21,10 +21,12 @@ let ModelOutputTruncatedError: typeof import('./modelClient.js').ModelOutputTrun
 let ModelEmptyResponseError: typeof import('./modelClient.js').ModelEmptyResponseError;
 let ModelCapabilityError: typeof import('./modelClient.js').ModelCapabilityError;
 let db: any;
+let setSetting: typeof import('./db.js').setSetting;
 
 before(async () => {
   db = (await import('./db.js')).db;
   (await import('./db.js')).migrate();
+  setSetting = (await import('./db.js')).setSetting;
   ({
     modelRequest, completeText, ModelUnavailableError, ModelOutputTruncatedError, ModelEmptyResponseError,
     ModelCapabilityError,
@@ -45,7 +47,7 @@ const messages = [
 function fakeFetch(replies: Array<{ status?: number; body: any }>) {
   const calls: any[] = [];
   const fetchImpl = (async (url: string, init: any) => {
-    calls.push({ url, body: JSON.parse(init.body) });
+    calls.push({ url, body: JSON.parse(init.body), headers: init.headers });
     const reply = replies[Math.min(calls.length - 1, replies.length - 1)];
     const status = reply.status ?? 200;
     const raw = typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body);
@@ -100,6 +102,33 @@ test('自定义路由：三种线协议各自的 URL / 请求体 / 响应取值'
 test('没配凭据：抛 ModelUnavailableError，给出设置路径', () => {
   assert.throws(() => modelRequest({ apiKey: '' } as any, messages), ModelUnavailableError);
   assert.throws(() => modelRequest({ apiKey: '' } as any, messages), /设置 → Agent 接入/);
+});
+
+test('不传 config：直调模型跟随控制台默认模型与凭据，不用旧 agent_config 的失效 Key', async () => {
+  const dshHome = path.join(temp, 'dsh');
+  fs.mkdirSync(path.join(dshHome, 'profiles', 'web'), { recursive: true });
+  fs.writeFileSync(path.join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), [
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: deepseek-official',
+    '    model: deepseek-flash',
+    '',
+  ].join('\n'), 'utf8');
+  fs.writeFileSync(path.join(dshHome, '.credentials.yaml'), [
+    'refs:',
+    '  DEEPSEEK_API_KEY: sk-console-valid',
+    '',
+  ].join('\n'), 'utf8');
+  setSetting('agent_config', JSON.stringify({ apiKey: 'sk-legacy-dead', model: 'deepseek-chat' }));
+
+  const { fetchImpl, calls } = fakeFetch([{
+    body: { choices: [{ message: { content: '控制台路由成功' }, finish_reason: 'stop' }] },
+  }]);
+  const result = await completeText(messages, { fetchImpl, maxTokens: 128 });
+  assert.equal(result.text, '控制台路由成功');
+  assert.equal(calls[0].url, 'https://api.deepseek.com/chat/completions');
+  assert.equal(calls[0].body.model, 'deepseek-flash');
+  assert.equal(calls[0].headers.authorization, 'Bearer sk-console-valid');
 });
 
 test('正常返回：trim 后返回正文与模型名', async () => {

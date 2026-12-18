@@ -293,12 +293,18 @@ export async function agentToolRoutes(app: FastifyInstance) {
     if (!fs.existsSync(abs)) return reply.code(404).send({ error: `原件不存在：${rel}` });
     if (!body.markdown.trim()) return reply.code(400).send({ error: 'markdown 不能为空' });
     const { writeInboxMarkdown } = await import('../pipeline/inboxConvert.js');
-    const result = writeInboxMarkdown(rel, body.markdown, typeof body.note === 'string' ? body.note : undefined, {
+    const { localizeInboxMarkdown } = await import('../lib/inboxImages.js');
+    // Agent 写回的转换稿同样不能留微信等图床外链：在落盘前下载成本地资产并改写引用，
+    // 父项 id 写进 frontmatter，之后入库时 syncPageFile 沿用它，图片不失效。
+    const localized = await localizeInboxMarkdown(body.markdown);
+    const result = writeInboxMarkdown(rel, localized.markdown, typeof body.note === 'string' ? body.note : undefined, {
       title: typeof body.title === 'string' ? body.title : undefined,
+      ...(localized.parentId ? { extraFrontmatter: { id: localized.parentId } } : {}),
     });
     return {
       ok: true,
       ...result,
+      localizedImages: localized.localized,
       text: `已写入 ${result.derivedPath}（${result.chars} 字）。产物留在收集箱，未入库；`
         + '请在汇报里说明这份产物还没进知识库，需要用户在界面上确认入库。',
     };
