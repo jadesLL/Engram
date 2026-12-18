@@ -53,12 +53,13 @@ AGC **只收 `.app`（App Pack）**，上传单个 `.hap` 会报「您上传的�
 
 ## 4. 版本与更新节奏
 
-- `AppScope/app.json5` 的 `versionName` 与桌面端版本对齐；`versionCode` 规则：
+- `AppScope/app.json5` 的 `versionName` 与桌面端版本对齐；`versionCode` 以 `major * 1000000 + minor * 1000 + patch` 为基准，且必须大于此前上传过的任意版本（v1.5.26 的重传包已递增到 1005027，v1.5.27 取 1005028）：
 
 ```text
-major * 1000000 + minor * 1000 + patch
 1.5.24 -> 1005024
 1.5.25 -> 1005025
+1.5.26 -> 1005026（重传包 1005027）
+1.5.27 -> 1005028
 1.6.0  -> 1006000
 ```
 
