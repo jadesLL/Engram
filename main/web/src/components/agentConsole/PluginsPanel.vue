@@ -3,7 +3,7 @@
     <header class="panel-head">
       <div>
         <h3>搜索与工具</h3>
-        <p>配置联网搜索服务商（博查 / Tavily / Serper / Exa / SearXNG 及免 Key 公共检索兜底）与推理循环参数，查看进程内直连能力清单。</p>
+        <p>配置联网搜索服务商（DeepSeek / 博查 / Tavily / Serper / Exa / SearXNG 及免 Key 公共检索兜底）与推理循环参数，查看进程内直连能力清单。</p>
       </div>
       <span v-if="payload && !payload.writable" class="readonly-badge">只读</span>
     </header>
@@ -77,7 +77,7 @@
                   v-else-if="field.type === 'secret'"
                   v-model="secrets[card.key][field.key]"
                   :stored="field.configured ? '已配置（服务端不回显）' : ''"
-                  :placeholder="field.configured ? '已配置（留空不改）' : '未配置'"
+                  :placeholder="secretPlaceholder(card.key, field)"
                   :disabled="!writable || savingCard === card.key"
                 />
                 <input
@@ -87,7 +87,7 @@
                   :min="field.min"
                   :max="field.max"
                   :step="field.step"
-                  :placeholder="field.placeholder || ''"
+                  :placeholder="inputPlaceholder(card.key, field)"
                   :disabled="!writable || savingCard === card.key"
                   @input="setFormTextFromInput(card.key, field.key, $event)"
                 />
@@ -197,6 +197,7 @@ import {
   togglePlugin,
   type ExperimentalPluginPayload,
   type PluginCardPayload,
+  type PluginFieldPayload,
   type PluginsPayload,
 } from '../../lib/agentConsoleApi';
 import {
@@ -306,6 +307,27 @@ function setFormBoolean(cardKey: string, fieldKey: string, event: Event): void {
 function setFormTextFromInput(cardKey: string, fieldKey: string, event: Event): void {
   const target = event.target as HTMLInputElement | null;
   setFormValue(cardKey, fieldKey, target?.value ?? '');
+}
+
+function secretPlaceholder(cardKey: string, field: PluginFieldPayload): string {
+  if (field.configured) return '已配置（留空不改）';
+  if (cardKey === 'web' && field.key === 'apiKey') {
+    const provider = formText(cardKey, 'provider');
+    if (provider === 'deepseek' || provider === 'deepseek-messages') {
+      return '留空自动复用 DeepSeek 官方模型 Key，或填独立 Key';
+    }
+  }
+  return field.placeholder || '未配置';
+}
+
+function inputPlaceholder(cardKey: string, field: PluginFieldPayload): string {
+  if (cardKey === 'web' && field.key === 'baseUrl') {
+    const provider = formText(cardKey, 'provider');
+    if (provider === 'deepseek') return 'https://api.deepseek.com/v1/tools';
+    if (provider === 'deepseek-messages') return 'https://api.deepseek.com/anthropic/v1';
+    if (provider === 'searxng') return 'https://your-searxng.example.com';
+  }
+  return field.placeholder || '';
 }
 
 function toggleCard(key: string): void {

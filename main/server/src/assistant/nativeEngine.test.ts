@@ -10,7 +10,10 @@ import {
   extractReadableText,
   isBlockedFetchHost,
   parseBingHtml,
+  parseDeepSeekMessagesSearchResponse,
   parseDuckDuckGoHtml,
+  resolveDeepSeekMessagesEndpoint,
+  resolveDeepSeekToolsEndpoint,
 } from './webTools.js';
 import { compactMessagesIfNeeded, estimateTextTokens, pruneOldToolOutputs } from './contextCompaction.js';
 import { buildNativePromptBundle } from './prompts.js';
@@ -406,4 +409,196 @@ test('nativeRuntime：selectCacheFriendlyHistory 按块锚定起点，避免超 
   const h33 = selectCacheFriendlyHistory(makeHistory(33));
   assert.equal(h33[0].content, 'm-16');
   assert.equal(h33[0].role, 'user');
+});
+
+test('webTools (DeepSeek)：端点规范化、Search API 复用官方 Key 与 Fetch API 优先/回退', async () => {
+  assert.equal(resolveDeepSeekToolsEndpoint('', 'search'), 'https://api.deepseek.com/v1/tools/search');
+  assert.equal(resolveDeepSeekToolsEndpoint('https://api.deepseek.com', 'fetch'), 'https://api.deepseek.com/v1/tools/fetch');
+  assert.equal(resolveDeepSeekToolsEndpoint('https://proxy.example.com/v1/tools/', 'search'), 'https://proxy.example.com/v1/tools/search');
+  assert.equal(resolveDeepSeekToolsEndpoint('https://proxy.example.com/v1/tools/search', 'fetch'), 'https://proxy.example.com/v1/tools/fetch');
+  assert.equal(resolveDeepSeekMessagesEndpoint(''), 'https://api.deepseek.com/anthropic/v1/messages');
+  assert.equal(resolveDeepSeekMessagesEndpoint('https://api.deepseek.com'), 'https://api.deepseek.com/anthropic/v1/messages');
+  assert.equal(resolveDeepSeekMessagesEndpoint('https://proxy.example.com/anthropic'), 'https://proxy.example.com/anthropic/v1/messages');
+
+  const calls: Array<{ url: string; auth: string | null; body: any }> = [];
+  const searchOutcome = await executeWebSearch('Engram 知识库', {
+    config: {
+      enabled: true,
+      provider: 'deepseek',
+      apiKey: '',
+      baseUrl: '',
+      fallbackDuckDuckGo: false,
+      maxResults: 6,
+    },
+    officialApiKey: 'sk-ds-official-reuse',
+    fetchImpl: async (url, init) => {
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url: String(url),
+        auth: headers.get('authorization'),
+        body: JSON.parse(String(init?.body || '{}')),
+      });
+      return new Response(JSON.stringify({
+        results: [
+          { url: 'https://example.com/a', title: '结果 A', snippet: '原始摘要', summary: '提炼摘要 A', date: '2026-12-20' },
+          { url: 'https://example.com/b', title: '结果 B', snippet: '仅摘要 B', date: null },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  assert.equal(searchOutcome.provider, 'deepseek');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.deepseek.com/v1/tools/search');
+  assert.equal(calls[0].auth, 'Bearer sk-ds-official-reuse');
+  assert.deepEqual(calls[0].body, { query: 'Engram 知识库', count: 6, need_content: false });
+  assert.equal(searchOutcome.hits.length, 2);
+  assert.equal(searchOutcome.hits[0].snippet, '提炼摘要 A');
+  assert.equal(searchOutcome.hits[0].source, '2026-12-20');
+  assert.equal(searchOutcome.hits[1].snippet, '仅摘要 B');
+
+  // Fetch API 优先拿干净 Markdown
+  const fetchedMd = await executeWebFetch('https://example.com/doc', {
+    config: {
+      enabled: true,
+      provider: 'deepseek',
+      apiKey: '',
+      baseUrl: '',
+      fallbackDuckDuckGo: true,
+      maxResults: 6,
+    },
+    officialApiKey: 'sk-ds-official-reuse',
+    fetchImpl: async (url) => {
+      assert.equal(String(url), 'https://api.deepseek.com/v1/tools/fetch');
+      return new Response(JSON.stringify({ content: '# 文档标题\n\n干净正文内容' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.equal(fetchedMd.title, '文档标题');
+  assert.match(fetchedMd.content, /干净正文内容/);
+
+  // DeepSeek Fetch API 返回 404 时平滑回退本机直连抓取
+  const fetchUrls: string[] = [];
+  const fetchedFallback = await executeWebFetch('https://example.com/raw', {
+    config: {
+      enabled: true,
+      provider: 'deepseek',
+      apiKey: 'sk-search-own',
+      baseUrl: '',
+      fallbackDuckDuckGo: true,
+      maxResults: 6,
+    },
+    fetchImpl: async (url) => {
+      fetchUrls.push(String(url));
+      if (String(url).includes('/v1/tools/fetch')) {
+        return new Response(JSON.stringify({ error: { message: 'not found' } }), { status: 404 });
+      }
+      return new Response('<html><head><title>直连标题</title></head><body><p>直连正文</p></body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    },
+  });
+  assert.deepEqual(fetchUrls, ['https://api.deepseek.com/v1/tools/fetch', 'https://example.com/raw']);
+  assert.equal(fetchedFallback.title, '直连标题');
+  assert.match(fetchedFallback.content, /直连正文/);
+});
+
+test('webTools (DeepSeek Messages)：web_search_20250305 解析、citation 摘要补齐与模型名降级', async () => {
+  const parsed = parseDeepSeekMessagesSearchResponse({
+    content: [
+      {
+        type: 'web_search_tool_result',
+        content: [
+          { type: 'web_search_result', url: 'https://example.com/1', title: '条目一', snippet: '' },
+          { type: 'web_search_result', url: 'https://example.com/1', title: '重复项', snippet: 'dup' },
+          { type: 'web_search_result', url: 'https://example.com/2', title: '条目二', snippet: '自带摘要', page_age: '2d' },
+        ],
+      },
+      {
+        type: 'text',
+        text: '说明',
+        citations: [{ url: 'https://example.com/1', cited_text: '来自引用的补齐摘要' }],
+      },
+    ],
+  }, 5);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].snippet, '来自引用的补齐摘要');
+  assert.equal(parsed[1].source, '2d');
+
+  const triedModels: string[] = [];
+  const out = await executeWebSearch('某科技有限公司工商注册', {
+    config: {
+      enabled: true,
+      provider: 'deepseek-messages',
+      apiKey: '',
+      baseUrl: '',
+      fallbackDuckDuckGo: false,
+      maxResults: 5,
+    },
+    officialApiKey: 'sk-ds-msg-key',
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), 'https://api.deepseek.com/anthropic/v1/messages');
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get('x-api-key'), 'sk-ds-msg-key');
+      assert.equal(headers.get('anthropic-version'), '2023-06-01');
+      const body = JSON.parse(String(init?.body || '{}'));
+      triedModels.push(body.model);
+      if (triedModels.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'model deepseek-v4-flash not found' } }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      assert.equal(body.tools[0].type, 'web_search_20250305');
+      assert.deepEqual(body.thinking, { type: 'disabled' });
+      return new Response(JSON.stringify({
+        content: [
+          {
+            type: 'web_search_tool_result',
+            content: [{ type: 'web_search_result', url: 'https://example.com/corp', title: '某科技有限公司', snippet: '统一社会信用代码...' }],
+          },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  assert.deepEqual(triedModels, ['deepseek-v4-flash', 'deepseek-chat']);
+  assert.equal(out.provider, 'deepseek-messages');
+  assert.equal(out.hits[0].title, '某科技有限公司');
+});
+
+test('webTools (auto)：无独立搜索 Key 但存在 DeepSeek 官方 Key 时自动走 DeepSeek 搜索并支持降级', async () => {
+  const urls: string[] = [];
+  const out = await executeWebSearch('DeepSeek auto search', {
+    config: {
+      enabled: true,
+      provider: 'auto',
+      apiKey: '',
+      baseUrl: '',
+      fallbackDuckDuckGo: false,
+      maxResults: 4,
+    },
+    officialApiKey: 'sk-ds-auto',
+    fetchImpl: async (url) => {
+      urls.push(String(url));
+      if (String(url).includes('/v1/tools/search')) {
+        return new Response(JSON.stringify({ error: { message: 'endpoint unavailable' } }), { status: 404 });
+      }
+      return new Response(JSON.stringify({
+        content: [
+          {
+            type: 'web_search_tool_result',
+            content: [{ type: 'web_search_result', url: 'https://example.com/auto', title: 'Auto 命中', snippet: '摘要' }],
+          },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  assert.deepEqual(urls, [
+    'https://api.deepseek.com/v1/tools/search',
+    'https://api.deepseek.com/anthropic/v1/messages',
+  ]);
+  assert.equal(out.provider, 'deepseek-messages');
+  assert.equal(out.hits[0].url, 'https://example.com/auto');
 });

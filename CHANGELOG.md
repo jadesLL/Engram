@@ -21,6 +21,7 @@
 
 ### 更新
 
+- [平台影响: A,B] 内置 Agent「搜索与引擎配置」新增 DeepSeek 联网搜索支持：可选「DeepSeek 搜索 API（/v1/tools，支持网页 Markdown 抓取）」或「DeepSeek 网页搜索（Messages 工具模式）」，留空搜索 Key 时自动复用已配置的 DeepSeek 官方模型 Key，并在自动模式下优先复用 DeepSeek Key，同时支持填写自定义代理地址。
 - [平台影响: A,B] 内置 Agent 全面切换为 Engram 原生进程内专精引擎：彻底移除 DeepSeek Harness 外部子进程与依赖，聊天支持真正逐字流式输出与即时中断、长对话自动上下文压缩、三大模型线协议（OpenAI Chat / Responses / Anthropic Messages）与多模态看图，并在进程内直连知识库、收集箱、名称核验、客户调研与讯飞办公本工具。
 - [平台影响: A,B] 内置 Agent 控制台新增「搜索与工具」配置：支持配置博查（Bocha）/ Tavily / Serper / Exa / 自建 SearXNG 等联网搜索服务商，未配置 API Key 时自动回退免 Key 公共网页检索与正文提取，客户调研与公司工商全名核验开箱即用；同时可调最大推理步数与上下文压缩阈值。
 - [平台影响: A,B,F] 收集箱新增「提炼设置」：可单独指定文档整理与视频成文使用的模型（直接复用内置 Agent 控制台里已配置的模型与 API Key，不影响日常聊天默认模型），并可切换 B站视频提炼方式为「字幕优先」或「画面优先（始终看画面并自动抽取关键帧配图）」。
