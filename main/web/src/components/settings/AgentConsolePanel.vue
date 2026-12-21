@@ -55,7 +55,7 @@ import { useRuntimeCapabilities, isLocalShellRuntime } from '../../lib/capabilit
 /**
  * 设置页里的「内置 Agent 控制台」入口卡（2026-10 原生化）：
  * 只保留运行状态 + 生命周期按钮 + 打开控制台（router push 到整页 /settings/agent-console）。
- * 配置表单在 views/AgentConsoleView.vue 的四个面板里，这里只保留入口与生命周期操作。
+ * 配置表单在 views/AgentConsoleView.vue 的三个面板里，这里只保留入口与生命周期操作。
  *
  * 桌面端（window.wikiDesktop）不显示「在新标签打开」：Electron 壳里新标签没有意义；
  * 手机（android-local）同理不显示（v1.5.1）：App 内没有标签页概念，点开只会是一个无意义的 WebView；

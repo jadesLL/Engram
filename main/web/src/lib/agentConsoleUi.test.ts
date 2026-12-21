@@ -12,7 +12,6 @@ import {
   normalizeInputModalities,
   normalizeModels,
   normalizePlugins,
-  normalizePresets,
   pluginConfigPayload,
   pluginFormDefaults,
   revisionConflict,
@@ -205,19 +204,7 @@ test('normalizePlugins：空响应 + 脏卡片/清单的容错', () => {
   assert.equal(plugins.inventory[1].scope, 'global');
 });
 
-test('normalizePresets / normalizeAdvanced：空响应与脏数据', () => {
-  assert.deepEqual(normalizePresets(null), { writable: false, selected: '', revision: 0, presets: [] });
-  const presets = normalizePresets({
-    writable: true,
-    selected: 'standard',
-    revision: '3',
-    presets: [{ id: 'standard', title: '', description: '标准' }, { id: 'broken-one', broken: '缺少插件' }, { id: '' }, 5],
-  });
-  assert.equal(presets.revision, 3);
-  assert.equal(presets.presets.length, 2);
-  assert.equal(presets.presets[0].title, 'standard');
-  assert.equal(presets.presets[1].broken, '缺少插件');
-
+test('normalizeAdvanced：空响应与脏数据', () => {
   assert.deepEqual(normalizeAdvanced(null), {
     writable: false,
     sessionLog: { enabled: false, revision: 0 },

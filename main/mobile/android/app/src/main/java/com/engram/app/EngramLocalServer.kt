@@ -662,11 +662,6 @@ class EngramLocalServer private constructor(private val context: Context) {
             call.proxyAgent("PATCH", "/api/agent-console/plugins/config/${encoded(call.parameters["cardKey"].orEmpty())}", call.receiveText())
         }
         patch("/api/agent-console/plugins/toggle") { call.proxyAgent("PATCH", "/api/agent-console/plugins/toggle", call.receiveText()) }
-        get("/api/agent-console/presets") { call.proxyAgent("GET", "/api/agent-console/presets") }
-        put("/api/agent-console/presets/default") { call.proxyAgent("PUT", "/api/agent-console/presets/default", call.receiveText()) }
-        get("/api/agent-console/presets/{id}") {
-            call.proxyAgent("GET", "/api/agent-console/presets/${encoded(call.parameters["id"].orEmpty())}")
-        }
         get("/api/agent-console/advanced") { call.proxyAgent("GET", "/api/agent-console/advanced") }
         put("/api/agent-console/advanced/session-log") { call.proxyAgent("PUT", "/api/agent-console/advanced/session-log", call.receiveText()) }
         get("/api/agent-console/settings/{ns}") {
