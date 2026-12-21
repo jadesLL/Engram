@@ -540,3 +540,32 @@ test('版本信息：提供本机软件更新入口（桌面直连更新，其�
   assert.match(section, /panel-update-android/, '安卓形态要能跳到安卓端更新分组');
   assert.match(section, /appUpdate\.check/, '安卓端复用 OTA 检查');
 });
+
+test('外设接入大类与分组门控与 settingsDomains 一致，避免手机端渲染出导航里没有的分组', () => {
+  const view = fs.readFileSync(path.join(viewsDir, 'SettingsView.vue'), 'utf8');
+  assert.match(
+    view,
+    /v-if="peripheralDomainVisible && visitedDomains\.has\('peripheral'\)"/,
+    '外设接入大类缺少 peripheralDomainVisible 门控',
+  );
+  const speechTag = view.match(/<SettingsGroup[^>]*anchor="peripheral-speech"[^>]*>/)?.[0] ?? '';
+  const doxentTag = view.match(/<SettingsGroup[^>]*anchor="peripheral-doxent"[^>]*>/)?.[0] ?? '';
+  const feishuTag = view.match(/<SettingsGroup[^>]*anchor="peripheral-feishu"[^>]*>/)?.[0] ?? '';
+  assert.match(speechTag, /v-if="capabilities\.features\.agentConsole"/, '语音输入应按 agentConsole 门控');
+  assert.match(doxentTag, /v-if="capabilities\.features\.agentAdmin"/, '办公本接入应按 agentAdmin 门控');
+  assert.match(feishuTag, /v-if="capabilities\.features\.agentAdmin"/, '飞书多维表格应按 agentAdmin 门控');
+});
+
+test('设置页去重护栏：无双复制按钮、无双 DDNS Token 输入框、无相邻控制台重复跳转', () => {
+  const syncPanel = fs.readFileSync(path.join(settingsDir, 'SyncPanel.vue'), 'utf8');
+  const newPeerTokenLine = syncPanel.match(/<SecretField[^>]*:value="newPeer\.token"[^>]*\/>/)?.[0] ?? '';
+  assert.ok(newPeerTokenLine, '找不到 newPeer.token 的 SecretField');
+  assert.doesNotMatch(newPeerTokenLine, /\bcopyable\b/, 'newPeer.token 外侧已有复制按钮，SecretField 不应再传 copyable');
+
+  const ddns = fs.readFileSync(path.join(settingsDir, 'DdnsSection.vue'), 'utf8');
+  const tokenFields = ddns.match(/<SecretField[^>]*Cloudflare API Token[^>]*\/>/g) ?? [];
+  assert.equal(tokenFields.length, 1, 'DDNS 卡片只应保留一个 Cloudflare API Token 输入框');
+
+  const agentPanel = fs.readFileSync(path.join(settingsDir, 'AgentPanel.vue'), 'utf8');
+  assert.doesNotMatch(agentPanel, /jumpToConsole/, '内置 Agent 卡片不应再保留滚向紧邻下方控制台卡的冗余跳转');
+});

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  SETTINGS_GROUP_KEYWORDS,
   SETTINGS_ROW_ENTRIES,
   buildSettingsSearchIndex,
   searchSettings,
@@ -23,6 +24,19 @@ test('每条行级索引都落在真实的分组与它所属的大类上', () =>
   for (const entry of SETTINGS_ROW_ENTRIES) {
     assert.equal(groupToDomain.get(entry.group), entry.domain, entry.title + ' 的分组 ' + entry.group + ' 不存在或不属于 ' + entry.domain);
     assert.ok(entry.title.trim().length > 0, '索引条目缺少标题');
+  }
+  for (const groupId of Object.keys(SETTINGS_GROUP_KEYWORDS)) {
+    assert.ok(groupToDomain.has(groupId), '分组别名指向了不存在的分组：' + groupId);
+  }
+});
+
+test('行级索引不再重复登记与所属大类分组同名的条目（分组别名走 SETTINGS_GROUP_KEYWORDS）', () => {
+  const groupTitles = new Set(
+    SETTINGS_DOMAINS.flatMap((domain) => domain.groups.map((group) => domain.id + '|' + group.label)),
+  );
+  for (const entry of SETTINGS_ROW_ENTRIES) {
+    const key = entry.domain + '|' + entry.title;
+    assert.equal(groupTitles.has(key), false, '行级索引与分组同名重复（应放进 SETTINGS_GROUP_KEYWORDS）：' + key);
   }
 });
 
@@ -55,6 +69,18 @@ test('检索：标题命中优先，空查询返回空数组', () => {
   // 别名也能命中：旧叫法「梦境思考」指向自动整理
   const dream = searchSettings('梦境思考', index);
   assert.ok(dream.some((hit) => hit.group === 'agent-dream'), '别名没有命中「自动整理（梦境思考）」');
+  // 分组英文别名与外设接入关键词不该被去重丢掉
+  for (const [q, group] of [
+    ['dream', 'agent-dream'],
+    ['trash', 'storage-trash'],
+    ['docker', 'panel-update-server'],
+    ['dsh', 'agent-builtin'],
+    ['asr', 'peripheral-speech'],
+    ['讯飞', 'peripheral-doxent'],
+    ['飞书', 'peripheral-feishu'],
+  ] as const) {
+    assert.ok(searchSettings(q, index).some((hit) => hit.group === group), `关键词「${q}」未命中分组 ${group}`);
+  }
 });
 
 test('搜索面板：键盘（↑↓ / ↵ / esc / Tab）、焦点还原、跳转事件都在组件里', () => {

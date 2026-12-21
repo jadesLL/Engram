@@ -100,13 +100,9 @@
             :status="status"
             :loading="loadings.advanced"
             :error="errors.advanced"
-            :busy="statusBusy"
             @saved="payloads.advanced = $event"
             @conflict="reloadSection('advanced')"
             @retry="reloadSection('advanced')"
-            @refresh-status="refreshAll"
-            @restart="restart"
-            @stop="stop"
           />
         </div>
       </div>

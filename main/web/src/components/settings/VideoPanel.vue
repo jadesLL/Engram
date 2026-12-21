@@ -1,15 +1,5 @@
 <template>
   <section class="settings-panel settings-native">
-    <div class="panel-head">
-      <div>
-        <h3>视频理解模型</h3>
-        <p>
-          收集箱里的 B站 / 抖音视频与图文笔记链接、本地音视频，先由多模态模型看懂画面与口播，再写成 Markdown 解读文章；
-          模型与 API Key 都在「内置 Agent 控制台 → 模型」里配置，这里只控制开关。
-        </p>
-      </div>
-    </div>
-
     <SettingsGroup
       anchor="panel-video"
       :badge="badge"
@@ -275,4 +265,3 @@ onMounted(() => {
   void load();
 });
 </script>
-

@@ -1,12 +1,5 @@
 <template>
   <section class="settings-panel settings-native">
-    <div class="panel-head">
-      <div>
-        <h3>知识库数据</h3>
-        <p>知识数据放在哪、怎么备份；清理与危险操作见本类后面的分组。</p>
-      </div>
-    </div>
-
     <SettingsGroup anchor="data-location" title="存储位置" hint="数据放在哪、怎么访问" :default-open="true" flush>
       <div class="setting-row">
         <div class="setting-copy">

@@ -1,12 +1,5 @@
 <template>
   <section class="settings-panel settings-native">
-    <div class="panel-head">
-      <div>
-        <h3>任务看板提炼</h3>
-        <p>看板不在后台定时跑：只有打开「任务看板」页时，才按这里的间隔判断要不要让内置 Agent 重新提炼一次。</p>
-      </div>
-    </div>
-
     <SettingsGroup
       anchor="agent-board"
       title="任务看板提炼"

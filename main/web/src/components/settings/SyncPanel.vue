@@ -232,7 +232,7 @@
               </div>
               <div class="setting-control sync-field">
                 <div class="copy-row">
-                  <SecretField mode="text" :value="newPeer.token" copyable class="token-code-host" />
+                  <SecretField mode="text" :value="newPeer.token" class="token-code-host" />
                   <button class="btn ghost" type="button" @click="copy(newPeer.token)">复制</button>
                 </div>
               </div>

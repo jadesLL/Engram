@@ -190,13 +190,14 @@
       </section>
 
       <section
-        v-if="visitedDomains.has('peripheral')"
+        v-if="peripheralDomainVisible && visitedDomains.has('peripheral')"
         v-show="activeDomain === 'peripheral'"
         class="settings-domain is-multi"
         data-domain="peripheral"
       >
         <DomainHead :domain="domainOf('peripheral')" />
         <SettingsGroup
+          v-if="capabilities.features.agentConsole"
           anchor="peripheral-speech"
           title="语音输入"
           hint="离线模型、专用 ASR 与麦克风"
@@ -204,6 +205,7 @@
           <SpeechInputPanel />
         </SettingsGroup>
         <SettingsGroup
+          v-if="capabilities.features.agentAdmin"
           anchor="peripheral-doxent"
           title="办公本接入"
           hint="绑定后内置 Agent 可调阅资料"
@@ -211,6 +213,7 @@
           <DoxentSection />
         </SettingsGroup>
         <SettingsGroup
+          v-if="capabilities.features.agentAdmin"
           anchor="peripheral-feishu"
           title="飞书多维表格"
           hint="授权拉取多维表格到原始资料"
@@ -543,6 +546,11 @@ const agentDomainVisible = computed(() => (
   capabilities.value.features.agentAdmin
   || capabilities.value.features.agentConsole
   || capabilities.value.features.videoConfig
+));
+
+const peripheralDomainVisible = computed(() => (
+  capabilities.value.features.agentAdmin
+  || capabilities.value.features.agentConsole
 ));
 
 function domainOf(id: SettingsDomainId): SettingsDomain | undefined {

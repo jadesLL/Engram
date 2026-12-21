@@ -79,12 +79,10 @@ const busy = ref(false);
 const state = computed(() => consoleStateLabel(status.value));
 const startedAtLabel = computed(() => formatStartedAt(status.value?.startedAt));
 
-/** 运行状态行的说明：启动时间 + dsh 版本（状态词本身只在行尾 setting-value 出现一次） */
+/** 运行状态行的说明：启动时间（dsh 版本已在上方「内置 Agent」卡片展示，这里不重复） */
 const statusDetail = computed(() => {
-  const parts: string[] = [];
-  if (startedAtLabel.value) parts.push(`启动于 ${startedAtLabel.value}`);
-  if (status.value?.dshVersion) parts.push(`dsh ${status.value.dshVersion}`);
-  return parts.length ? parts.join(' · ') : '点「刷新」重新读取状态。';
+  if (startedAtLabel.value) return `启动于 ${startedAtLabel.value}`;
+  return '点「刷新」重新读取状态。';
 });
 
 /** 行尾状态色：运行中 = 已完成，失败 = 需处理，未读取 / 未启动 = 普通值不上色 */

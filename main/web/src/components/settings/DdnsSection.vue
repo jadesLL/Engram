@@ -163,14 +163,6 @@
           <AppSelect v-model="form.type" aria-label="记录类型" :options="typeOptions" />
         </div>
       </div>
-      <div class="setting-row setting-row-form">
-        <div class="setting-copy">
-          <strong>API Token</strong>
-        </div>
-        <div class="setting-control ddns-control">
-          <SecretField v-model="editedToken" :stored="stored.token" placeholder="Zone → DNS → Edit 的 API Token" aria-label="Cloudflare API Token" />
-        </div>
-      </div>
       <div class="setting-actions ddns-actions">
         <button class="btn ghost" type="button" :disabled="testing || !form.record" @click="testNow">
           {{ testing ? '检测中…' : '立即检测' }}
@@ -179,6 +171,7 @@
           {{ saving ? '保存中…' : '保存' }}
         </button>
       </div>
+      <p class="setting-note">API Token 共用上方「一键配置」输入框，留空保留已存 Token。</p>
       <p v-if="testHint" class="setting-note">{{ testHint }}</p>
     </details>
   </div>
@@ -223,7 +216,6 @@ const typeOptions: Array<{ value: DdnsForm['type']; label: string }> = [
 
 const form = reactive<DdnsForm>({ enabled: false, record: '', type: 'auto', token: '' });
 const stored = reactive<DdnsForm>({ ...form });
-const editedToken = ref('');
 const saving = ref(false);
 const testing = ref(false);
 /** 「立即检测」的结论（含未写入的原因与核验结果），就地展示在手动配置块下方 */
@@ -430,7 +422,7 @@ function collectForm(): DdnsForm {
     enabled: form.enabled,
     record: form.record.trim().toLowerCase(),
     type: form.type,
-    token: editedToken.value || form.token || stored.token,
+    token: quickToken.value.trim() || form.token || stored.token,
   };
 }
 
@@ -550,7 +542,7 @@ async function save(): Promise<void> {
     await api.put('/api/settings', { ddns_config: JSON.stringify(collected) });
     Object.assign(stored, collected);
     Object.assign(form, collected);
-    editedToken.value = '';
+    quickToken.value = '';
     notify.success('DDNS 配置已保存，稍候自动同步');
     setTimeout(() => void loadStatus(), 3000);
   } catch (e: any) {
