@@ -53,6 +53,8 @@ export interface LlmStreamOptions {
   tools?: LlmToolDefinition[];
   maxTokens?: number;
   temperature?: number;
+  /** 稳定的会话级缓存路由键（用于 OpenAI / Responses `prompt_cache_key` 提升节点命中率） */
+  cacheKey?: string;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   onTextDelta?: (delta: string) => void;
@@ -74,6 +76,18 @@ function joinUrl(base: string, suffix: string): string {
 function anthropicMessagesUrl(base: string): string {
   const trimmed = base.replace(/\/+$/, '');
   return /\/v\d+$/.test(trimmed) ? `${trimmed}/messages` : `${trimmed}/v1/messages`;
+}
+
+/** 判断当前 OpenAI 端点是否适合发送 `prompt_cache_key`（避免给不支持该字段的第三方兼容网关增加无谓 400 往返） */
+export function shouldSendOpenAiCacheKey(endpoint: ResolvedAgentEndpoint): boolean {
+  if (endpoint.api === 'openai-responses') return true;
+  if (endpoint.provider === 'openai') return true;
+  try {
+    const host = new URL(endpoint.baseUrl).hostname.toLowerCase();
+    return host === 'api.openai.com' || host.endsWith('.openai.azure.com');
+  } catch {
+    return false;
+  }
 }
 
 /** 健壮的 SSE 帧解析器：兼容 LF / CRLF、多行 data、可选空格与 [DONE] */
@@ -243,6 +257,9 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
   if (typeof options.temperature === 'number' && !/reasoner|r1|o1|o3|o4/i.test(endpoint.model)) {
     body.temperature = options.temperature;
   }
+  if (options.cacheKey && shouldSendOpenAiCacheKey(endpoint)) {
+    body.prompt_cache_key = options.cacheKey;
+  }
   if (tools && tools.length > 0) {
     body.tools = tools.map((tool) => ({
       type: 'function',
@@ -266,22 +283,32 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
   });
 
   // 部分兼容网关不支持 stream_options，遇到 400 时自动去掉重发一次
-  if (!response.ok && response.status === 400 && body.stream_options) {
+  // 部分兼容网关不支持 stream_options 或 prompt_cache_key，遇到 400 时自动剔除对应字段重发
+  let retryBudget = 2;
+  while (!response.ok && response.status === 400 && retryBudget > 0) {
     const errText = await response.text().catch(() => '');
-    if (/stream_options/i.test(errText)) {
+    let stripped = false;
+    if (body.stream_options && /stream_options/i.test(errText)) {
       delete body.stream_options;
-      response = await fetchImpl(url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${endpoint.apiKey}`,
-        },
-        body: JSON.stringify(body),
-        signal,
-      });
-    } else {
+      stripped = true;
+    }
+    if (body.prompt_cache_key && /prompt_cache_key|unrecognized|extra_forbidden|unknown field/i.test(errText)) {
+      delete body.prompt_cache_key;
+      stripped = true;
+    }
+    if (!stripped) {
       throw new Error(extractHttpError(response.status, errText));
     }
+    retryBudget -= 1;
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${endpoint.apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
   }
 
   if (!response.ok) {
@@ -455,37 +482,104 @@ function toAnthropicPayload(messages: LlmMessage[]): { system: string; anthropic
   return { system: systems.join('\n\n'), anthropicMessages: out };
 }
 
-async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepResult> {
-  const { endpoint, messages, tools, signal } = options;
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const url = anthropicMessagesUrl(endpoint.baseUrl);
-  const { system, anthropicMessages } = toAnthropicPayload(messages);
+const ANTHROPIC_EPHEMERAL_CACHE = { type: 'ephemeral' } as const;
+
+/**
+ * 为 Anthropic Messages 请求构造显式 Prompt Caching 断点（最多 3 个断点，严格 ≤ 官方 4 断点上限）：
+ *  1. `tools` 末尾：缓存整套固定工具 Schema；
+ *  2. `system` 文本块：缓存固定系统提示词；
+ *  3. `messages` 最后一条非空消息的最后一块：滚动缓存到当前步为止的全部对话与工具历史。
+ */
+function buildAnthropicRequestBody(
+  options: LlmStreamOptions,
+  system: string,
+  anthropicMessages: Array<Record<string, unknown>>,
+  enableCacheControl: boolean,
+): Record<string, unknown> {
+  const { endpoint, tools } = options;
+
+  let messagesPayload = anthropicMessages;
+  if (enableCacheControl && anthropicMessages.length > 0) {
+    messagesPayload = anthropicMessages.map((msg) => ({ ...msg }));
+    for (let i = messagesPayload.length - 1; i >= 0; i -= 1) {
+      const target = messagesPayload[i];
+      if (typeof target.content === 'string' && target.content.length > 0) {
+        target.content = [
+          { type: 'text', text: target.content, cache_control: ANTHROPIC_EPHEMERAL_CACHE },
+        ];
+        break;
+      }
+      if (Array.isArray(target.content) && target.content.length > 0) {
+        const clonedBlocks = target.content.map((b) =>
+          b && typeof b === 'object' ? { ...(b as Record<string, unknown>) } : b,
+        );
+        const lastBlock = clonedBlocks[clonedBlocks.length - 1];
+        if (lastBlock && typeof lastBlock === 'object') {
+          (lastBlock as Record<string, unknown>).cache_control = ANTHROPIC_EPHEMERAL_CACHE;
+          target.content = clonedBlocks;
+          break;
+        }
+      }
+    }
+  }
 
   const body: Record<string, unknown> = {
     model: endpoint.model,
     max_tokens: options.maxTokens ?? endpoint.maxTokens ?? 8192,
-    messages: anthropicMessages,
+    messages: messagesPayload,
     stream: true,
-    ...(system ? { system } : {}),
   };
+  if (system) {
+    body.system = enableCacheControl
+      ? [{ type: 'text', text: system, cache_control: ANTHROPIC_EPHEMERAL_CACHE }]
+      : system;
+  }
   if (tools && tools.length > 0) {
-    body.tools = tools.map((tool) => ({
+    body.tools = tools.map((tool, idx) => ({
       name: tool.name,
       description: tool.description,
       input_schema: tool.parameters,
+      ...(enableCacheControl && idx === tools.length - 1 ? { cache_control: ANTHROPIC_EPHEMERAL_CACHE } : {}),
     }));
   }
+  return body;
+}
 
-  const response = await fetchImpl(url, {
+async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepResult> {
+  const { endpoint, messages, signal } = options;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const url = anthropicMessagesUrl(endpoint.baseUrl);
+  const { system, anthropicMessages } = toAnthropicPayload(messages);
+
+  const headers = {
+    'content-type': 'application/json',
+    'x-api-key': endpoint.apiKey,
+    'anthropic-version': '2023-06-01',
+  };
+
+  const cachedBody = buildAnthropicRequestBody(options, system, anthropicMessages, true);
+  let response = await fetchImpl(url, {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': endpoint.apiKey,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify(body),
+    headers,
+    body: JSON.stringify(cachedBody),
     signal,
   });
+
+  // 极少数第三方 Anthropic 兼容代理不认 cache_control 时自动降级重发
+  if (!response.ok && response.status === 400) {
+    const errText = await response.text().catch(() => '');
+    if (/cache_control|ephemeral/i.test(errText)) {
+      const fallbackBody = buildAnthropicRequestBody(options, system, anthropicMessages, false);
+      response = await fetchImpl(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(fallbackBody),
+        signal,
+      });
+    } else {
+      throw new Error(extractHttpError(response.status, errText));
+    }
+  }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
@@ -650,6 +744,9 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
     stream: true,
     ...(instructions ? { instructions } : {}),
   };
+  if (options.cacheKey && shouldSendOpenAiCacheKey(endpoint)) {
+    body.prompt_cache_key = options.cacheKey;
+  }
   if (tools && tools.length > 0) {
     body.tools = tools.map((tool) => ({
       type: 'function',
@@ -659,7 +756,7 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
     }));
   }
 
-  const response = await fetchImpl(url, {
+  let response = await fetchImpl(url, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -668,6 +765,24 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
     body: JSON.stringify(body),
     signal,
   });
+
+  if (!response.ok && response.status === 400 && body.prompt_cache_key) {
+    const errText = await response.text().catch(() => '');
+    if (/prompt_cache_key|unrecognized|extra_forbidden|unknown/i.test(errText)) {
+      delete body.prompt_cache_key;
+      response = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${endpoint.apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } else {
+      throw new Error(extractHttpError(response.status, errText));
+    }
+  }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');

@@ -314,18 +314,10 @@ export function buildNativePromptBundle(
   context?: InterfaceContext,
   now: Date = new Date(),
 ): NativePromptBundle {
-  const sysParts = [NATIVE_SYSTEM_PROMPT];
+  // systemPrompt 保持 100% 静态常量，跨会话/跨轮次/跨日期字节级一致以最大化 KV Prompt Cache 命中率；
+  // 本轮动态触发的专项手册（含自然日日期）与客户调研任务约束（含唯一 taskId 快照）随本轮 userContent 下发，
+  // 不污染固定 system 前缀，也不击穿同会话已有历史消息的前缀缓存。
   const playbook = findPlaybookById(context?.playbook) ?? findPlaybook(message);
-  if (playbook) {
-    sysParts.push(
-      `【本轮专项作业手册】\n（注：手册中如提及旧 engram CLI 命令，请一律改用对应的内置进程工具，如 files_list / files_read / pages_list / pages_read / pages_write / knowledge_search / names_check / research_submit / ask_user）\n\n${playbook.build(now)}`,
-    );
-  }
-  if (context?.researchTask && context.researchTask.taskId === context.researchTaskId) {
-    sysParts.push(
-      `【客户调研任务约束】本次调研任务已创建（taskId 见下方规则快照），不要再次调用 research_begin。必须调用 research_submit 提交结构化报告（先核验客户主体，identity 写 status/method/attempts/evidence；公开工商与知识库均无法确认主体时判 not-found，只交主体核验短报告，不编造客户分析；严格遵守 reportContract.limits 字数上限）。若 existingReports 非空且用户要求保存，先调用 ask_user 确认新建还是覆盖，再带 saveMode 提交。不能只在聊天正文回复报告。\n规则快照：\n${JSON.stringify(context.researchTask)}`,
-    );
-  }
 
   const attachments = normalizeInboxFiles(context);
   const chatAttachments = attachments.filter((file) => isChatAttachmentPath(file.path));
@@ -376,10 +368,20 @@ export function buildNativePromptBundle(
   if (libraryFiles.length) {
     userParts.push('（引用的知识库文件请用 pages_read / files_read 读取；Wiki 可按规则修改，原始资料默认只读。）');
   }
+  if (playbook) {
+    userParts.push(
+      `【本轮专项作业手册】\n（注：手册中如提及旧 engram CLI 命令，请一律改用对应的内置进程工具，如 files_list / files_read / pages_list / pages_read / pages_write / knowledge_search / names_check / research_submit / ask_user）\n\n${playbook.build(now)}`,
+    );
+  }
+  if (context?.researchTask && context.researchTask.taskId === context.researchTaskId) {
+    userParts.push(
+      `【客户调研任务约束】本次调研任务已创建（taskId 见下方规则快照），不要再次调用 research_begin。必须调用 research_submit 提交结构化报告（先核验客户主体，identity 写 status/method/attempts/evidence；公开工商与知识库均无法确认主体时判 not-found，只交主体核验短报告，不编造客户分析；严格遵守 reportContract.limits 字数上限）。若 existingReports 非空且用户要求保存，先调用 ask_user 确认新建还是覆盖，再带 saveMode 提交。不能只在聊天正文回复报告。\n规则快照：\n${JSON.stringify(context.researchTask)}`,
+    );
+  }
   userParts.push(message.trim());
 
   return {
-    systemPrompt: sysParts.join('\n\n'),
+    systemPrompt: NATIVE_SYSTEM_PROMPT,
     userContent: userParts.join('\n\n'),
     inlineImagePaths,
   };
