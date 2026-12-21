@@ -6,7 +6,7 @@ import path from 'node:path';
 
 /**
  * 收集箱「让 Agent 处理」交给内置 Agent 的任务文本：
- * 可转格式引导走服务端稳定转换（convert_inbox_item），agent-only 格式引导视觉识别 + 自写产物；
+ * 全部对齐现行 `engram inbox` / `engram skill` CLI 命令；
  * 两条路径都必须写明「产物留在收集箱、不要入库」。
  */
 
@@ -39,21 +39,24 @@ function plant(name: string, content: string | Buffer = '正文'): string {
   return rel;
 }
 
-test('可转格式：引导优先用服务端 convert_inbox_item，并要求产物不入库', () => {
+test('可转格式：使用 engram inbox CLI 命令，支持 Agent 精整理或大文件走服务端转换，且不入库', () => {
   const rel = plant('业绩表.xlsx', Buffer.from('fake xlsx'));
   const message = inboxAgentTaskMessage(rel);
-  assert.match(message, /convert_inbox_item/);
-  assert.match(message, /read_inbox_item/);
+  assert.match(message, /engram inbox read/);
+  assert.match(message, /engram inbox write/);
+  assert.match(message, /engram inbox convert/);
+  assert.match(message, /engram skill show inbox-semantic-to-md/);
+  assert.doesNotMatch(message, /convert_inbox_item|read_inbox_item|write_inbox_markdown|skill_guide/, '不应残留已移除的旧 MCP 工具名');
   assert.match(message, /要.?点总结|3–5 条/);
   assert.match(message, /不要入库/);
 });
 
-test('agent-only 格式：不引导服务端转换，改为识别/转写后自写产物', () => {
+test('agent-only 格式：使用 engram inbox raw 拉图查看并用 engram inbox write 落盘', () => {
   const rel = plant('现场照片.png', Buffer.from('fake png'));
   const message = inboxAgentTaskMessage(rel);
-  assert.match(message, /raw=true/);
-  assert.match(message, /write_inbox_markdown/);
-  assert.equal(message.includes('convert_inbox_item'), false, '图片不该让模型去调服务端转换');
+  assert.match(message, /engram inbox raw/);
+  assert.match(message, /engram inbox write/);
+  assert.equal(message.includes('engram inbox convert'), false, '图片不该让模型去调服务端转换');
   assert.match(message, /不要入库/);
 });
 

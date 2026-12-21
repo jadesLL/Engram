@@ -11,11 +11,8 @@ import { agentModelConfigured } from '../assistant/config.js';
  * 「让内置 Agent 直接处理收集箱文件」的服务端入口。
  *
  * 用户不必先点收集箱的转换按钮：点一下入口（或从别的界面调这个端点）就建一个
- * 普通 Agent 会话并起一轮——Agent 自己用 engram 命令读原件、总结、按语义转换，
+ * 普通 Agent 会话并起一轮——Agent 自己用 `engram inbox` 命令读原件、总结、按语义整理，
  * 过程与结果都留在对话里，用户还能继续追问。
- *
- * 这条通道与「点转换」不同：转换按钮走服务端确定性队列；这里走内置 Agent 的对话能力，
- * 适合「先总结、再决定怎么转」以及图片/音视频等 agent-only 格式。
  */
 
 /** 内置 Agent 没配模型时提前失败（避免先建一个永远跑不起来的空会话） */
@@ -43,7 +40,7 @@ export function formatSize(size: number): string {
 
 /**
  * 本轮交给 Agent 的任务文本。
- * 只描述「要做什么、有哪些工具」，具体转换规范仍由 Agent 侧的约定/指南下发，
+ * 统一使用现行 `engram` CLI 命令，具体转换规范从 `engram skill show inbox-semantic-to-md` 获取，
  * 避免两处各写一套口径。
  */
 export function inboxAgentTaskMessage(relPath: string): string {
@@ -57,14 +54,15 @@ export function inboxAgentTaskMessage(relPath: string): string {
   const ext = (name.split('.').pop() || '').toLowerCase();
   const kind = convertCapability(relPath);
   const meta = `《${name}》（${relPath}，${ext || '未知格式'}，${formatSize(size)}）`;
+  const quoted = JSON.stringify(relPath);
 
   if (kind === 'agent-only') {
     return [
       `收集箱里有一份待整理文件：${meta}。`,
-      `这个格式服务端转换通道处理不了（${capabilityHint(relPath, kind)}），请走 Agent 通道：`,
-      '1. 先用 list_inbox / read_inbox_item 读原件（图片用 raw=true 直接看）；',
-      '2. 先用 3–5 条要点告诉我里面是什么、关键信息有哪些（不确定的地方标出来，不要猜）；',
-      '3. 需要落成 Markdown 时，按 skill_guide("inbox-semantic-to-md") 的规范用 write_inbox_markdown 写产物；',
+      `这个格式服务端转换通道处理不了（${capabilityHint(relPath, kind)}），请直接走 Agent 通道：`,
+      `1. 先用 \`engram inbox raw ${quoted} --out <本地临时路径>\` 拉出原图并直接查看内容；`,
+      '2. 先用 3–5 条要点告诉我里面是什么、关键信息有哪些（看不清或不确定的地方标出来，不要猜）；',
+      `3. 需要落成 Markdown 时，先读 \`engram skill show inbox-semantic-to-md\` 的规范，再用 \`engram inbox write ${quoted} --file <md文件> --title "<核心标题>"\` 写入产物；`,
       '4. 产物留在收集箱，不要入库、不要写 Wiki 页面——入库由我在收集箱界面上确认。',
     ].join('\n');
   }
@@ -72,9 +70,9 @@ export function inboxAgentTaskMessage(relPath: string): string {
   if (kind === 'video') {
     return [
       `收集箱里有一份音视频内容：${meta}。`,
-      '这是音视频（或视频链接）：请优先调用服务端工具 convert_inbox_item，走「视频理解」提炼（服务端按平台取内容、调用内置 Agent 控制台里配置的 DashScope 视频模型，产物写进 收集箱/转换结果/）。',
-      '如果工具返回「视频理解模型还缺 API Key」之类的可读原因，就原样转告我、让我去 设置 → Agent 与自动化 → 视频理解模型 检查开关，并在 内置 Agent 控制台 → 模型 里填 DashScope API Key；不要自己编造视频里的内容。',
-      '转换完成后用 read_inbox_item 读出产物，给我 3–5 条要点并说明产物路径。',
+      `这是音视频（或视频链接）：请调用 \`engram inbox convert ${quoted}\` 走服务端的「视频理解 / 语音转写」提炼（产物写进 \`收集箱/转换结果/\`）。`,
+      '如果命令返回「视频理解模型还缺 API Key」之类的可读原因，请原样转告我、让我去 设置 → Agent 与自动化 → 视频理解模型 检查开关并在 内置 Agent 控制台 → 模型 里填 DashScope API Key；不要编造内容。',
+      '提炼完成后用 `engram inbox read <产物路径>` 读出产物，给我 3–5 条要点并说明产物路径。',
       '产物留在收集箱，不要入库、不要写 Wiki 页面——入库由我在收集箱界面上确认。',
     ].join('\n');
   }
@@ -82,9 +80,9 @@ export function inboxAgentTaskMessage(relPath: string): string {
   return [
     `收集箱里有一份待整理文件：${meta}。`,
     '请直接处理它，不要先反问我：',
-    '1. 先用 list_inbox / read_inbox_item 了解原件（大文件不要整份贴进回答）；',
-    '2. 需要转换时优先调用 convert_inbox_item，走服务端的稳定分块转换（大表格/长文档都适用）；转换完成后再用 read_inbox_item 读「收集箱/转换结果/」下的产物；',
-    '3. 给我 3–5 条要点总结（对象、时间范围、关键数字与结论），并说明产物路径和需要我确认的问题；',
+    `1. 先用 \`engram inbox read ${quoted}\` 读取原件正文并查阅 \`engram skill show inbox-semantic-to-md\` 的分体裁规范（大文件不要整份贴进回答）；`,
+    `2. 对常规篇幅的文档/文章，优先由你亲自按规范高质量整理后用 \`engram inbox write ${quoted} --file <md文件> --title "<核心标题>"\` 落盘（文章保持高保真，不要嚼碎成干瘪要点）；若原件极大（如超长表格/上百页文档），再调用 \`engram inbox convert ${quoted}\` 走服务端分块转换，完成后用 \`engram inbox read <产物路径>\` 检查结果；`,
+    '3. 给我 3–5 条要点总结（核心主题、时间范围、关键数字与结论），并说明产物路径和需要我确认的问题；',
     '4. 产物留在收集箱，不要入库、不要写 Wiki 页面——入库由我在收集箱界面上确认。',
   ].join('\n');
 }

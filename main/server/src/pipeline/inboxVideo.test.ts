@@ -609,3 +609,87 @@ test('只允许收集箱内的路径：越界直接拒绝', async () => {
     /只能提炼收集箱内的音视频文件/
   );
 });
+
+test('buildImageMessages：抖音图文笔记正文文案（description）会随图片一起传给视觉模型', () => {
+  const messages = buildImageMessages(
+    { title: '实拍拆解', author: '作者', platform: 'douyin' },
+    [{ mime: 'image/jpeg', base64: 'QUJD' }],
+    '核心结论：实测功耗比上一代下降 32% #硬件拆解',
+  );
+  const parts = messages[1].content as any[];
+  assert.match(String(parts[0].text), /核心结论：实测功耗比上一代下降 32%/);
+  assert.match(String(parts[0].text), /笔记正文文案/);
+});
+
+test('shiftNoteTimestamps：长视频分段观看笔记的时间戳按段偏移量准确平移', async () => {
+  const { shiftNoteTimestamps } = await import('./inboxVideo.js');
+  const shifted = shiftNoteTimestamps('[00:15] 讲原理\n[02:10]-[03:05] 演示\n- [05:00] 总结', 480);
+  assert.match(shifted, /\[08:15\] 讲原理/);
+  assert.match(shifted, /\[10:10\]-\[11:05\] 演示/);
+  assert.match(shifted, /- \[13:00\] 总结/);
+});
+
+test('观看笔记被截断时：在成文提示与 frontmatter 中显式标明范围（不再静默隐瞒）', async () => {
+  const rel = plant('收集箱/截断显式标记.mp4', Buffer.alloc(2048));
+  const partial = '[00:00]-[00:30] ' + '这是一段截断前记录的观看笔记内容。'.repeat(20);
+  const editorPrompts: string[] = [];
+  const fetchImpl = (async (_input: any, init: any) => {
+    const body = JSON.parse(String(init.body));
+    const watcher = systemText(body).includes('视频观察员');
+    if (!watcher) editorPrompts.push(String(body.messages?.[1]?.content || ''));
+    return jsonResponse({
+      choices: [{
+        message: { content: watcher ? partial : '# 截断测试\n\n导语。\n\n## 边界与存疑\n- 观看笔记后半段被截断' },
+        finish_reason: watcher ? 'length' : 'stop',
+      }],
+      usage: {},
+    });
+  }) as unknown as typeof fetch;
+
+  const result = await convertVideoInboxItem(rel, {
+    config: readyConfig,
+    model: readyModel,
+    editor: readyEditor,
+    fetchImpl,
+  });
+  assert.match(editorPrompts[0], /达到输出上限被截断/);
+  const derived = fs.readFileSync(path.join(BRAIN_DIR, ...result.derivedPath.split('/')), 'utf8');
+  assert.match(derived, /提炼范围: 部分（观看笔记达到输出上限）/);
+});
+
+test('纯 WAV 音频配置了专用 ASR 时优先走语音转写再成文', async () => {
+  const rel = plant('收集箱/会议录音.wav', Buffer.from('RIFF....WAVEfmt '));
+  const urls: string[] = [];
+  const fetchImpl = (async (input: any, init: any) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('/audio/transcriptions')) {
+      return jsonResponse({ text: '大家好，今天对齐一下 Q4 交付目标，延迟降到 50 毫秒以内。' });
+    }
+    const body = JSON.parse(String(init.body));
+    assert.match(String(body.messages?.[1]?.content || ''), /语音转写全文/);
+    assert.match(String(body.messages?.[1]?.content || ''), /延迟降到 50 毫秒以内/);
+    return jsonResponse({
+      choices: [{ message: { content: '# Q4 交付目标会议纪要\n\n核心目标是将延迟降到 50ms 以内。' }, finish_reason: 'stop' }],
+    });
+  }) as unknown as typeof fetch;
+
+  const result = await convertVideoInboxItem(rel, {
+    config: readyConfig,
+    model: readyModel,
+    editor: readyEditor,
+    asrConfig: {
+      version: 1,
+      protocol: 'openai-transcriptions',
+      baseUrl: 'https://asr.example/v1',
+      model: 'whisper-1',
+      name: 'Whisper',
+      apiKey: 'sk-asr',
+    },
+    fetchImpl,
+  });
+  assert.equal(result.source, 'asr');
+  assert.ok(urls.some((u) => u.includes('/audio/transcriptions')));
+  const derived = fs.readFileSync(path.join(BRAIN_DIR, ...result.derivedPath.split('/')), 'utf8');
+  assert.match(derived, /提炼依据: 专用语音转写/);
+});

@@ -425,14 +425,23 @@ function contentContainerMatches(token: TagToken): boolean {
   return TAG_CONTENT_MATCH(token) || CONTENT_CLASS_PATTERN.test(token.raw);
 }
 
-/** 在候选容器里挑可见文字最多的那个（避免误取「文章目录 / 相关阅读」小容器） */
+/** 粗估容器里链接文字占比：导航、推荐列表、目录卡片往往 > 60% 是链接文字 */
+function linkTextLength(source: string): number {
+  let total = 0;
+  for (const match of source.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a\s*>/gi)) {
+    total += visibleTextLength(match[1]);
+  }
+  return total;
+}
+
+/** 在候选容器里挑正文得分最高的那个（对高链接密度的导航/推荐流降权） */
 function largestElementInner(
   source: string,
   tokens: HtmlToken[],
   match: (token: TagToken) => boolean,
   minLength: number
 ): string | null {
-  let best: { length: number; inner: string } | null = null;
+  let best: { score: number; length: number; inner: string } | null = null;
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (token.type !== 'tag' || token.closing || token.selfClosing) continue;
@@ -440,7 +449,12 @@ function largestElementInner(
     const inner = findElementInner(source, tokens, (candidate) => candidate === token);
     if (!inner) continue;
     const length = visibleTextLength(inner);
-    if (!best || length > best.length) best = { length, inner };
+    if (length < minLength) continue;
+    const linkRatio = length > 0 ? Math.min(1, linkTextLength(inner) / length) : 0;
+    const paragraphBonus = Math.min(1.4, 1 + ((inner.match(/<p\b/gi)?.length || 0) * 0.03));
+    const linkPenalty = linkRatio > 0.6 ? Math.max(0.15, 1 - linkRatio) : 1 - linkRatio * 0.35;
+    const score = length * paragraphBonus * linkPenalty;
+    if (!best || score > best.score) best = { score, length, inner };
   }
   return best && best.length >= minLength ? best.inner : null;
 }
@@ -511,13 +525,48 @@ function renderTable(rows: string[][]): string {
   return [header, separator, ...rows.slice(1).map(line)].join('\n');
 }
 
-function renderHtml(source: string, options: { stripChrome: boolean }): string {
+/** 把图片地址归一化为绝对 http(s) URL；跳过 data URI、空白与常见 1x1 占位图 */
+function resolveImageSrc(attrs: Record<string, string>, baseUrl: string): string {
+  const candidates = [
+    attrs['data-actualsrc'],
+    attrs['data-original'],
+    attrs['data-src'],
+    attrs['data-lazy-src'],
+    attrs['data-lazyload'],
+    attrs.src,
+  ];
+  for (const raw of candidates) {
+    const value = decodeHtmlEntities(raw || '').trim();
+    if (!value || /^data:/i.test(value) || /^javascript:/i.test(value)) continue;
+    if (/\/(?:we-emoji|emoji|spacer|blank|pixel|loading)\b/i.test(value)) continue;
+    if (value.startsWith('//')) return 'https:' + value;
+    if (/^https?:\/\//i.test(value)) return value;
+    if (baseUrl) {
+      try {
+        return new URL(value, baseUrl).href;
+      } catch {
+        /* 非法相对地址继续看下一个候选 */
+      }
+    }
+  }
+  return '';
+}
+
+function codeLanguageOf(rawTag: string): string {
+  const cls = parseAttrs(rawTag).class || '';
+  const match = /(?:^|\s)(?:language-|lang-)([a-zA-Z0-9_+#.-]{1,24})\b/i.exec(cls);
+  return match ? match[1].toLowerCase() : '';
+}
+
+function renderHtml(source: string, options: { stripChrome: boolean; baseUrl?: string }): string {
   const tokens = tokenize(source);
   const blocks: string[] = [];
   let buffer = '';
   let headingLevel = 0;
   let listPrefix = '';
   let preDepth = 0;
+  let preLang = '';
+  let quoteDepth = 0;
   /** 正在跳过的元素栈：脚本/样式/导航等，按标签名配对退出，不会把后文整段吞掉 */
   const skipStack: string[] = [];
   let table: string[][] | null = null;
@@ -534,7 +583,11 @@ function renderHtml(source: string, options: { stripChrome: boolean }): string {
     if (preDepth > 0) {
       const preserved = buffer.replace(/^[ \t]*\n+/, '').replace(/\s+$/, '');
       buffer = '';
-      if (preserved.trim()) blocks.push(preserved.replace(/\n{3,}/g, '\n\n'));
+      if (preserved.trim()) {
+        const fence = '```' + preLang;
+        blocks.push(fence + '\n' + preserved.replace(/\n{3,}/g, '\n\n') + '\n```');
+      }
+      preLang = '';
       return;
     }
     const text = buffer.replace(/[\s\u00a0]+/g, ' ').trim();
@@ -545,7 +598,11 @@ function renderHtml(source: string, options: { stripChrome: boolean }): string {
       return;
     }
     const prefix = headingLevel ? '#'.repeat(Math.min(headingLevel, 6)) + ' ' : listPrefix;
-    blocks.push(prefix + text);
+    let block = prefix + text;
+    if (quoteDepth > 0) {
+      block = block.split('\n').map((line) => '> '.repeat(quoteDepth) + line).join('\n');
+    }
+    blocks.push(block);
     headingLevel = 0;
     listPrefix = '';
   };
@@ -592,6 +649,7 @@ function renderHtml(source: string, options: { stripChrome: boolean }): string {
     }
     if (name === 'br') {
       if (cell !== null) cell += ' ';
+      else if (preDepth > 0) buffer += '\n';
       else flush();
       continue;
     }
@@ -603,13 +661,29 @@ function renderHtml(source: string, options: { stripChrome: boolean }): string {
     if (name === 'img') {
       if (token.closing) continue;
       const attrs = parseAttrs(token.raw);
-      const src = decodeHtmlEntities(attrs['data-src'] || attrs.src || '').trim();
+      const src = resolveImageSrc(attrs, options.baseUrl || '');
       const alt = decodeHtmlEntities(attrs.alt || attrs['data-alt'] || '').replace(/[\[\]]/g, '').trim();
       const className = (attrs['class'] || '').toLowerCase();
-      if (!src || /^data:/i.test(src) || className.includes('emoji') || /\/we-emoji\//i.test(src)) continue;
+      if (!src || className.includes('emoji')) continue;
       const markdown = '![' + alt + '](' + src + ')';
       if (cell !== null) cell += markdown;
       else buffer += markdown;
+      continue;
+    }
+    if (name === 'strong' || name === 'b') {
+      if (preDepth === 0 && !headingLevel && cell === null) {
+        buffer += '**';
+      }
+      continue;
+    }
+    if (name === 'code') {
+      if (preDepth > 0) {
+        if (!token.closing && !preLang) preLang = codeLanguageOf(token.raw);
+      } else if (cell !== null) {
+        cell += '`';
+      } else {
+        buffer += '`';
+      }
       continue;
     }
     if (name === 'a') {
@@ -668,6 +742,11 @@ function renderHtml(source: string, options: { stripChrome: boolean }): string {
       }
       continue;
     }
+    if (name === 'blockquote') {
+      flush();
+      quoteDepth = token.closing ? Math.max(0, quoteDepth - 1) : quoteDepth + 1;
+      continue;
+    }
     if (name === 'pre') {
       if (token.closing) {
         flush();
@@ -675,6 +754,7 @@ function renderHtml(source: string, options: { stripChrome: boolean }): string {
       } else {
         flush();
         preDepth += 1;
+        preLang = codeLanguageOf(token.raw);
       }
       continue;
     }
@@ -686,7 +766,13 @@ function renderHtml(source: string, options: { stripChrome: boolean }): string {
   flush();
 
   const cleaned = blocks
-    .map((block) => block.replace(/\u200b/g, '').replace(/[ \t]+$/gm, '').trim())
+    .map((block) =>
+      block
+        .replace(/\u200b/g, '')
+        .replace(/\*\*\s*\*\*/g, '')
+        .replace(/[ \t]+$/gm, '')
+        .trim()
+    )
     .filter((block) => block && !UI_TAIL_BLOCKS.has(block.replace(/^#+\s*/, '').trim()));
   return cleaned.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
 }
@@ -739,10 +825,10 @@ export function extractHtmlArticle(html: string): HtmlArticle {
   }
   if (!inner) inner = bodyInner(html, tokens);
 
-  let text = renderHtml(inner, { stripChrome: container === 'body' });
+  let text = renderHtml(inner, { stripChrome: container === 'body', baseUrl: sourceUrl });
   // 正文容器里只剩壳（图片站 / 结构异常）时退回整页，宁可多带点导航也别丢正文
   if (visibleTextLength(text) < 40 && container !== 'body') {
-    text = renderHtml(bodyInner(html, tokens), { stripChrome: true });
+    text = renderHtml(bodyInner(html, tokens), { stripChrome: true, baseUrl: sourceUrl });
     container = 'body';
   }
 

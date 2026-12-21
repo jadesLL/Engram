@@ -443,6 +443,7 @@ function preferenceLabel(path: string): string {
   if (path === 'customer_research_rules') return '客户调研流程模板';
   if (path === 'agent_model_config') return '内置 Agent 模型配置';
   if (path === 'video_config') return '视频理解开关';
+  if (path === 'inbox_distill_config') return '收集箱提炼设置';
   if (path === 'speech_asr_config') return '语音识别模型配置';
   if (path === 'doxent_config') return '办公本类型';
   if (path === 'doxent_session') return '办公本登录凭据';

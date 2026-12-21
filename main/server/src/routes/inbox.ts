@@ -22,6 +22,15 @@ import {
 } from '../lib/inboxWebFetch.js';
 import { buildVideoLinkMarkdown, detectVideoLink, findLocalBrowser, resolveVideoLink } from '../lib/videoLink.js';
 import { videoConfigStatus } from '../lib/videoConfig.js';
+import {
+  applyInboxDistillConfigInput,
+  getInboxDistillConfig,
+  INBOX_DISTILL_CONFIG_KEY,
+} from '../lib/inboxConfig.js';
+import { chatModelsPayload } from '../assistant/chatModels.js';
+import { stampPreference } from '../sync/preferences.js';
+import { currentNodeId } from '../sync/store.js';
+import { recordLocalChange } from '../sync/index.js';
 import { requestOrigin } from '../lib/requestOrigin.js';
 import {
   INBOX_DIR,
@@ -481,6 +490,28 @@ export async function inboxRoutes(app: FastifyInstance) {
     } catch (error: any) {
       return reply.code(404).send({ error: error.message || '还没有转换产物' });
     }
+  });
+
+  /**
+   * 收集箱提炼设置（模型路由分层 + B站字幕/画面策略）。
+   * 不含任何 API Key：只存 provider/model 引用与策略选项，手机端经窄代理读写同一份中枢配置。
+   */
+  app.get('/api/inbox/config', async () => {
+    return {
+      config: getInboxDistillConfig(),
+      models: chatModelsPayload(),
+    };
+  });
+
+  app.put('/api/inbox/config', async (req) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const payload = 'config' in body ? body.config : body;
+    const { changed, next } = applyInboxDistillConfigInput(payload);
+    if (changed) {
+      stampPreference(INBOX_DISTILL_CONFIG_KEY, currentNodeId());
+      recordLocalChange('preference', INBOX_DISTILL_CONFIG_KEY);
+    }
+    return { ok: true, config: next };
   });
 
   /**

@@ -129,7 +129,8 @@ const handlers: Record<string, JobHandler> = {
             stage === '解析链接' ? 8
               : stage === '获取视频' ? 32
                 : stage === '获取字幕' ? 40
-                  : stage === '准备请求' ? 55
+                  : stage === '语音转写' ? 50
+                    : stage === '准备请求' ? 55
                     : stage === '视频理解' ? 68
                       : stage === '文章成文' ? 80
                         : stage === '准备截图' ? 86
