@@ -5,6 +5,9 @@
       <span class="sub">临时收纳，确认入库后才进知识库</span>
       <div class="spacer" />
       <div class="head-actions">
+        <button class="btn ghost" type="button" v-tooltip="'设置收集箱文档/视频成文模型与 B站提炼方式'" @click="distillSettingsOpen = true">
+          <Icon name="settings" :size="14" />提炼设置
+        </button>
         <button class="btn ghost" type="button" :disabled="inbox.loading" @click="inbox.load()">
           <Icon name="refresh" :size="14" />刷新
         </button>
@@ -303,6 +306,8 @@
         </button>
       </template>
     </AppModal>
+
+    <InboxDistillSettingsModal :open="distillSettingsOpen" @close="distillSettingsOpen = false" />
   </div>
 </template>
 
@@ -340,6 +345,7 @@ import AppSpinner from '../components/ui/AppSpinner.vue';
 import AppSkeleton from '../components/ui/AppSkeleton.vue';
 import AppEmptyState from '../components/ui/AppEmptyState.vue';
 import AppModal from '../components/ui/AppModal.vue';
+import InboxDistillSettingsModal from '../components/InboxDistillSettingsModal.vue';
 
 /** 桌面端（有 Electron 桥）：原文件用系统默认应用打开；Docker/浏览器端=下载 */
 const isDesktop = Boolean((window as any).wikiDesktop);
@@ -352,6 +358,7 @@ const fileInput = ref<HTMLInputElement>();
 const pageUrl = ref('');
 const fetchingUrl = ref(false);
 const dragOver = ref(false);
+const distillSettingsOpen = ref(false);
 const filter = ref<'active' | 'pending' | 'converted' | 'adopted'>('active');
 
 /**

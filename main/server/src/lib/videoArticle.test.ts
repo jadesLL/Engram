@@ -120,3 +120,30 @@ test('stripTimepointSection：删掉模型自带的视频时间点/时间点小�
   assert.match(result, /## 关键数据/);
   assert.equal(result.includes('## 时间点'), false);
 });
+
+test('extractTimepoints：长字幕无时间点小节时全片均匀采样而非只截前 12 句', () => {
+  const lines = Array.from({ length: 100 }, (_, i) => {
+    const mm = String(Math.floor((i * 10) / 60)).padStart(2, '0');
+    const ss = String((i * 10) % 60).padStart(2, '0');
+    return `[${mm}:${ss}] 第 ${i + 1} 句口播`;
+  }).join('\n');
+  const points = extractTimepoints(lines);
+  assert.equal(points.length, 12);
+  assert.equal(points[0].timestamp, '00:00');
+  assert.equal(points[11].timestamp, '16:30', '最后一个时间点应覆盖片尾');
+});
+
+test('normalizeArticle：图文笔记支持 image:N 正文穿插，未用原图才进文末附图', () => {
+  const md = '# 图文评测\n\n导语。\n\n## 外观\n\n细节如下。\n\n![机身细节](image:2)\n';
+  const out = normalizeArticle(md, {
+    coverUrl: '/media/p/1.jpg',
+    coverAlt: '图文封面',
+    imageUrls: ['/media/p/1.jpg', '/media/p/2.jpg', '/media/p/3.jpg'],
+    galleryStart: 1,
+    timepoints: false,
+    source: { title: '图文评测', platformLabel: '抖音' },
+  });
+  assert.match(out, /!\[机身细节\]\(\/media\/p\/2\.jpg\)/, 'image:2 应替换到正文对应段落');
+  assert.match(out, /## 附图\n\n!\[图3\]\(\/media\/p\/3\.jpg\)/, '未引用的图 3 进附图');
+  assert.equal(out.includes('![图2]'), false, '已在正文穿插的图 2 不重复放进附图');
+});

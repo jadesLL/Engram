@@ -20,6 +20,9 @@
         <p class="mi-sub">{{ view === 'groups' ? groupsSubline : subline }}</p>
       </div>
       <div class="mi-head-actions">
+        <button class="mi-iconbtn" type="button" aria-label="提炼设置" @click="distillSettingsOpen = true">
+          <Icon name="settings" :size="18" />
+        </button>
         <button class="mi-iconbtn" type="button" aria-label="收进收集箱" @click="intakeOpen = true">
           <Icon name="plus" :size="19" />
         </button>
@@ -649,6 +652,7 @@
       </template>
     </Teleport>
     <input ref="intakeFileInput" class="mi-file-input" type="file" multiple @change="onIntakePicked" />
+    <InboxDistillSettingsModal :open="distillSettingsOpen" @close="distillSettingsOpen = false" />
   </div>
 </template>
 
@@ -668,6 +672,7 @@ import { renderMarkdown } from '../lib/markdown';
 import { notify, pushToast } from '../lib/notify';
 import Icon from './Icon.vue';
 import AppSpinner from './ui/AppSpinner.vue';
+import InboxDistillSettingsModal from './InboxDistillSettingsModal.vue';
 
 /**
  * 手机端收集箱卡片台（对外零 props）。
@@ -2167,6 +2172,7 @@ const captureBusy = ref(false);
 
 /* ===== 手动补录（分享之外的入口） ===== */
 const intakeOpen = ref(false);
+const distillSettingsOpen = ref(false);
 const intakeBusy = ref(false);
 const intakeUrl = ref('');
 const intakeFileInput = ref<HTMLInputElement | null>(null);

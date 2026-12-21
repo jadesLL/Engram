@@ -242,3 +242,38 @@ test('站名后缀只对知乎去掉：其它站点标题保持原样', () => {
   assert.equal(article.title, '某篇文章 - 某技术站');
   assert.equal(article.container, 'article');
 });
+
+test('懒加载图片、相对图片路径、代码围栏与引用块完整保留', () => {
+  const html = [
+    '<!doctype html><html><head>',
+    '<link rel="canonical" href="https://blog.example.com/posts/2026/demo.html" />',
+    '<title>技术实践</title></head><body>',
+    '<article>',
+    '<blockquote><p>先测量再优化。</p></blockquote>',
+    '<p>使用 <code>npm test</code> 跑单测，并关注<strong>延迟指标</strong>。</p>',
+    '<pre><code class="language-ts">const x = 1;\nconsole.log(x);</code></pre>',
+    '<p><img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" data-actualsrc="https://pic.zhimg.com/real.jpg" alt="知乎原图" /></p>',
+    '<p><img data-original="/assets/arch.png" alt="相对图" /></p>',
+    '</article></body></html>',
+  ].join('');
+  const article = extractHtmlArticle(html);
+  assert.match(article.text, /> 先测量再优化。/);
+  assert.match(article.text, /`npm test`/);
+  assert.match(article.text, /\*\*延迟指标\*\*/);
+  assert.match(article.text, /```ts\nconst x = 1;\nconsole\.log\(x\);\n```/);
+  assert.match(article.text, /!\[知乎原图\]\(https:\/\/pic\.zhimg\.com\/real\.jpg\)/);
+  assert.match(article.text, /!\[相对图\]\(https:\/\/blog\.example\.com\/assets\/arch\.png\)/);
+});
+
+test('正文容器评分：对高链接密度的推荐列表降权，选中真实正文容器', () => {
+  const links = Array.from({ length: 20 }, (_, i) => `<a href="/p/${i}">推荐阅读第${i}篇热门文章标题很长很长</a>`).join(' ');
+  const html = [
+    '<!doctype html><html><head><title>评分测试</title></head><body>',
+    `<div class="content-body">${links}</div>`,
+    '<div class="post-content"><p>第一段真实文章正文，阐述核心设计理念和性能指标对比分析。</p><p>第二段继续展开实现细节与线上观测结论，没有堆砌外链。</p></div>',
+    '</body></html>',
+  ].join('');
+  const article = extractHtmlArticle(html);
+  assert.match(article.text, /第一段真实文章正文/);
+  assert.doesNotMatch(article.text, /推荐阅读第0篇/);
+});

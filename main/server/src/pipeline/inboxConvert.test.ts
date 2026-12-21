@@ -269,7 +269,7 @@ test('Agent 通道写产物：与转换通道落同一位置、同一 frontmatte
   assert.match(written.derivedPath, /^收集箱\/转换结果\/\d{4}\.\d{2}\.\d{2}_会议纪要\.md$/);
   const text = fs.readFileSync(path.join(BRAIN_DIR, written.derivedPath), 'utf8');
   assert.match(text, /来源: 收集箱\/会议.txt/);
-  assert.match(text, /转换版本: semantic-v3/);
+  assert.match(text, /转换版本: semantic-v4/);
   assert.match(text, /由 Agent 通道写入/);
   assert.equal(adoptInboxItem(rel).pagePath, `原始资料/文档/${path.posix.basename(written.derivedPath)}`);
 });
@@ -423,4 +423,50 @@ test('分块上限超出时仍明确标记 truncated（不静默丢内容）', (
   const { chunks, truncated } = chunkText(text, 120, 3);
   assert.equal(chunks.length, 3);
   assert.equal(truncated, true);
+});
+
+test('体裁识别与多段统稿：网页走高保真模式，续段自动携带上文大纲并合并去重待确认', async () => {
+  const { detectDocumentProfile, buildPreviousContext, mergeConvertedChunks } = await import('./inboxConvert.js');
+  assert.equal(detectDocumentProfile('html', '原文标题：测试\n\n第一段正文'), 'article');
+  assert.equal(detectDocumentProfile('xlsx', '## Sheet1\n\n| a | b |\n| --- | --- |\n| 1 | 2 |'), 'table');
+  assert.equal(detectDocumentProfile('pptx', '## 第 1 页\n\n要点一'), 'structured');
+
+  const ctx = buildPreviousContext(['# 总标题\n\n## 第一章 背景\n\n这里是结尾句。']);
+  assert.match(ctx, /## 第一章 背景/);
+  assert.match(ctx, /这里是结尾句/);
+
+  const merged = mergeConvertedChunks([
+    '# 完整标题\n\n> 导读内容。\n\n## 第一节\n\n内容一。\n\n## 待确认\n\n- 第 1 处数字模糊',
+    '# 重复的一级标题\n\n## 本文概要\n\n不应保留的重复概要\n\n## 第二节\n\n内容二。\n\n## 待确认\n\n- 第 1 处数字模糊\n- 第 2 处缺页',
+  ]);
+  assert.equal((merged.match(/^# /gm) || []).length, 1, '合并后只应有一个一级标题');
+  assert.equal(merged.includes('不应保留的重复概要'), false, '续段重复概要应被剥离');
+  assert.equal((merged.match(/^## 待确认/gm) || []).length, 1, '分散的待确认应合并为一节');
+  assert.match(merged, /第 1 处数字模糊/);
+  assert.match(merged, /第 2 处缺页/);
+});
+
+test('长文分段转换：第二段 prompt 注入上一段大纲上下文', async () => {
+  const rel = plant('长报道.html', `<html><head><title>长文测试</title></head><body><article>${'<p>这是一段用于触发长文分块的深度分析内容，包含架构与性能论证。</p>'.repeat(900)}</article></body></html>`);
+  const receivedUsers: string[] = [];
+  let seq = 0;
+  const fetchImpl = (async (_url: string, init: any) => {
+    const body = JSON.parse(init.body);
+    const sys = String(body.messages?.[0]?.content || '');
+    const usr = String(body.messages?.[1]?.content || '');
+    if (sys.includes('资料归档员')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: '长文架构分析' } }] }) };
+    }
+    receivedUsers.push(usr);
+    seq += 1;
+    const reply = seq === 1
+      ? '# 长文架构分析\n\n> 导读。\n\n## 第一章 现状剖析\n\n正文一。'
+      : '## 第二章 演进方向\n\n正文二。';
+    return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: reply } }] }) };
+  }) as unknown as typeof fetch;
+
+  const result = await convertInboxItem(rel, { fetchImpl, config });
+  assert.ok(result.chunks >= 2);
+  assert.match(receivedUsers[0], /高保真整理模式/);
+  assert.match(receivedUsers[1], /## 第一章 现状剖析/, '第二段必须携带上一段建立的标题大纲');
 });

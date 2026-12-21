@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { DATA_DIR } from '../config.js';
 import type { AgentConfig } from '../assistant/config.js';
 import { safeJoin, notifySyncChange } from '../lib/vault.js';
@@ -22,6 +23,13 @@ import {
   VIDEO_QUALITY,
   type VideoConfig,
 } from '../lib/videoConfig.js';
+import {
+  getInboxDistillConfig,
+  inboxEditorCandidates,
+  type BilibiliVideoStrategy,
+} from '../lib/inboxConfig.js';
+import { getSpeechAsrConfig, type SpeechAsrConfig } from '../lib/speechAsr.js';
+import { transcribeWithAsr } from '../lib/speechAsrClient.js';
 import type { ResolvedVideoModel } from '../lib/videoModel.js';
 import {
   captureDouyinPost,
@@ -39,7 +47,7 @@ import { ensureFfmpeg, installedFfmpegPath } from '../lib/ffmpegRuntime.js';
 import { formatFrameTimestamp, parseFramePlaceholders, parseFrameTimestamp, replaceFramePlaceholders } from '../lib/videoFrames.js';
 import { alignAndReplaceFrames } from '../lib/videoImageAlign.js';
 import { extractTimepoints, normalizeArticle } from '../lib/videoArticle.js';
-import { editorCandidates, type EditorCandidate } from '../lib/editorModel.js';
+import { type EditorCandidate } from '../lib/editorModel.js';
 import { derivedPathsForVideoLink } from '../lib/inboxDerived.js';
 import { isVideoLinkPlaceholder, suggestCoreTitle, writeInboxMarkdown } from './inboxConvert.js';
 
@@ -93,14 +101,18 @@ export interface VideoConvertOptions {
   downloadFfmpeg?: boolean;
   /** 测试注入：图-文对齐选择（默认调视频模型） */
   frameChooser?: (parts: ChatContentPart[]) => Promise<string>;
+  /** 可选覆盖：B站字幕/画面策略（缺省读 inbox_distill_config.bilibiliStrategy） */
+  bilibiliStrategy?: BilibiliVideoStrategy;
+  /** 可选注入（测试/覆盖）：专用 ASR 配置，null 表示禁用 ASR 走视频模型 */
+  asrConfig?: SpeechAsrConfig | null;
 }
 
 export interface VideoConvertResult {
   derivedPath: string;
   chars: number;
   model: string;
-  /** 这次提炼的证据来源：CC 字幕 / 视频画面 / 图文多图 / 本地原件 */
-  source: 'subtitle' | 'video' | 'images' | 'upload';
+  /** 这次提炼的证据来源：CC 字幕 / 视频画面 / 图文多图 / 本地原件 / 专用语音转写 */
+  source: 'subtitle' | 'video' | 'images' | 'upload' | 'asr';
   media: { bytes: number; durationSec: number; platform: string; images?: number };
   /** 本次产物里的配图数量（封面 + 关键帧 + 图文原图） */
   images: number;
@@ -188,15 +200,15 @@ export function assertVideoInlineable(bytes: number, limitBytes: number = videoI
 function notesPrompt(intro: string, requirements: string[]): string {
   return [
     intro,
-    '你的任务不是写文章，也不是写总结，而是把素材里真实出现的信息尽可能完整地记成「观看笔记」，供编辑后续成文。',
+    '你的任务不是写文章，也不是写总结，而是把素材里真实出现的信息尽可能完整、高保真地记成「观看笔记」，供编辑后续成文。',
     '',
     '记录要求：',
     ...requirements.map((line) => '- ' + line),
     '- 按内容主题分块记录，每块用 [mm:ss] 标注起始时间；同一主题跨多个时间段就合并到一块，不要写成分镜脚本。',
-    '- 每块写清：这一段的主张、机制、论证或例子；画面里出现的证据（演示的关键状态、图表、板书、字幕、产品/型号、界面读数）；数字、单位、参数、结论逐字保留；值得原样保留的口播原句放引号里。',
-    '- 演示步骤只记与机制/结论相关的关键状态，不要逐帧复述操作；看不清、听不清、没把握的地方标注「（不确定）」，不要用常识补齐。',
-    '- 总长控制在 3000 字以内；不要写推理过程、不要复述提示词、不要评价、不要写「本视频」「这张图展示了」这类套话。',
-    '- 笔记最后单独列一节「## 时间点」：6–12 条 `- [mm:ss] 一句话主题`，覆盖全片主要节点；这些时间点会用于视频导航和截图。',
+    '- 每块写清：这一段的主张、机制、论证、操作步骤或例子；画面里出现的证据（演示的关键状态、图表、代码、板书、字幕、产品/型号、界面读数）；数字、单位、参数、结论逐字保留；值得原样保留的口播原句放引号里。',
+    '- 演示步骤只记与机制/结论/实操相关的关键步骤与状态，不要逐帧复述鼠标晃动；看不清、听不清、没把握的地方标注「（不确定）」，不要用常识补齐。',
+    '- 篇幅按素材真实信息密度充分记录（干货密集的长视频不要为了省字数而略写后半段或省略参数细节）；不要写推理过程、不要复述提示词、不要评价、不要写「本视频」「这张图展示了」这类套话。',
+    '- 笔记最后单独列一节「## 时间点」：6–12 条 `- [mm:ss] 一句话主题`，均匀覆盖全片主要节点；这些时间点会用于视频导航和截图。',
   ].join('\n');
 }
 
@@ -205,36 +217,38 @@ const VIDEO_NOTES_PROMPT = notesPrompt(
   '你是视频观察员，用户会给一段视频（视频随消息以 video_url 内容块附上）。',
   [
     '覆盖全片：后半段信息少也要记，不要只记前半段。',
-    '优先记录能支撑论点的机制、数字、画面证据；单纯的口播寒暄、求关注、重复不要记。',
+    '优先记录能支撑论点的机制、数字、代码/公式、画面证据；单纯的口播寒暄、求关注、重复不要记。',
   ]
 );
 
-/** 图文/实况笔记通道：多张图片就是全部证据 */
+/** 图文/实况笔记通道：多张图片 + 笔记正文文案就是全部证据 */
 const IMAGE_NOTES_PROMPT = notesPrompt(
   '你是图文笔记观察员，用户会发一条图文/实况笔记（多张图片按顺序以 image_url 内容块附上）与笔记文案。',
   [
     '按图片顺序逐张记录（用 [图1][图2] 标注）：图片里的标题、正文、标注文字逐字摘录；图表/表格记清行列含义与关键数字；界面读数、产品/型号、演示步骤一并记下。',
-    '文案里的 hashtag、地点、补充说明也要记；最后单列「## 图片清单」逐张写一句内容。',
+    '结合用户附上的笔记文案，把文案里的正文观点、补充说明、地点、话题标签一并记清；最后单列「## 图片清单」逐张写一句内容。',
   ]
 );
 
-/** 成文规范：把观看笔记写成一篇给读者看的独立文章（不是纪要、不是时间轴复述） */
+/** 成文规范：把观看笔记/字幕/转写写成一篇高信息密度的中文解读文章 */
 const ARTICLE_SYSTEM_PROMPT = [
-  '你是一位中文内容编辑。用户会给你一份来自视频/图文笔记的「观看笔记」与来源信息，你要把它写成一篇给读者看的独立解读文章——读者没看过原视频。',
+  '你是一位中文内容编辑。用户会给你一份来自视频、音频转写或图文笔记的素材证据与来源信息，你要把它写成一篇给读者看的独立解读文章——读者没看过原视频。',
   '',
   '写作要求：',
-  '1. 主题先行：按论点/机制组织，不按视频顺序、不做时间轴复述；删掉与论点无关的演示操作、口头禅、求关注和重复。',
+  '1. 主题先行：按论点、机制或实操脉络组织，不做流水账式时间轴复述；删掉与主题无关的寒暄、口头禅、求关注和重复。',
   '2. 文章结构：',
-  '   - 开头一段导语（80–150 字）：这条内容讲了什么、核心结论是什么、为什么值得看；直接给判断。',
-  '   - 3–5 个二级标题小节（##）：小标题是论点或问题，不是「第一部分」；每节 2–4 段连贯文字，必要时才用列表。',
-  '   - 「## 关键数据」：把素材里出现的数字、参数、型号、结论集中列出（表格或短条目）；没有就省略这一节。',
-  '   - 「## 边界与存疑」：只写笔记里明确标注不确定/听不清/看不清的点，1–3 条；没有就写「无」。',
-  '3. 读者没看过视频：必要的背景用一两句话交代（例如霍尔/磁编码器是什么、绝对值与增量式的区别），让文章能独立读懂；但不得编造具体数据、型号、结论，也不得把背景冒充成视频里的内容。笔记没覆盖的部分不要假装完整。',
-  '4. 正文禁止出现 [mm:ss]、[00:00] 这类时间戳，也不要写「视频里」「作者说」「画面里」「演示中」「这条视频」——以技术/事件本身为主语。来源信息由系统在文末统一附加，正文不用交代。',
-  '5. 配图：在确实需要图示的段落后另起一行写 ![简短图注](frame:MM:SS)；占位必须紧跟它直接说明的那一段，不能集中放到小节末尾，也不能放到下一段/下一节；同一节有多张图时按画面出现顺序分别紧跟对应段落；时间点必须来自观看笔记；最多 4 处；优先原理示意、结构/波形、芯片框图、关键读数；不要给人像/口播画面配图。没有合适的图就不写占位。',
+  '   - 开头一段导语（80–160 字）：直接交代这条内容讲了什么、核心结论与关键价值。',
+  '   - 按实际主题数量分二级标题小节（##）：小标题是具体论点、机制或步骤名，不用「第一部分」；干货密集的教程、技术拆解、访谈应完整保留因果链、步骤、对比条件、代码/公式与原话例证，不要为了精简把细节削平。',
+  '   - 「## 关键数据」：把素材里出现的数字、参数、型号、价格、结论集中列出（表格或短条目）；没有就省略这一节。',
+  '   - 「## 边界与存疑」：只写素材里明确标注不确定、听不清、看不清或被截断的点；如果素材完整且没有实质存疑，写「无」或从简。',
+  '3. 读者没看过视频，因此要保证文章自洽可读；**但严禁借科普名义大段脑补素材里没有讲过的背景知识或结论**。若确有必要解释一个专业术语，最多用括号或半句话点明，且绝不能把补充说明混同为原素材观点。素材未覆盖的部分不要假装完整。',
+  '4. 正文禁止出现 [mm:ss]、[00:00] 这类时间戳，也不要写「视频里」「作者说」「画面里」「演示中」「这条视频」——以技术、方案或事件本身为主语。来源信息由系统在文末统一附加，正文不用交代。',
+  '5. 配图：',
+  '   - 视频证据：在确实需要图示的段落后另起一行写 ![简短图注](frame:MM:SS)；占位必须紧跟它直接说明的那一段，不能集中放到小节末尾，同一节有多张图时按画面出现顺序紧跟对应段落；时间点必须来自观看笔记；最多 6 处；优先原理示意、结构/波形、图表/代码、关键读数；不要给人像/口播画面配图。没有合适的图就不写占位。',
+  '   - 图文证据：可在对应段落后另起一行写 ![简短图注](image:N)（N 从 1 开始，对应第 N 张原图）实现图文穿插；未在正文引用的原图由系统附在文末。',
   '6. 语言具体、克制：不要「首先/其次/最后」串词，不要「综上所述」「总而言之」；保留因果链、对比、条件、数字与具体型号。',
   '7. 直接输出 Markdown 正文：一级标题用 #，不要输出 frontmatter、代码块包裹或「以下是文章」之类的前后缀。',
-  '8. 长度按信息密度定，通常 1000–2500 字；不要为凑字数重复。',
+  '8. 篇幅严格跟随素材真实信息密度，不设死上限：短内容精炼呈现，高密度长内容充分展开，不为凑字数重复，也不为凑短而丢细节。',
 ].join('\n');
 
 export interface VideoPromptMeta {
@@ -288,12 +302,14 @@ export function buildVideoMessages(meta: VideoPromptMeta, media: VideoPromptMedi
   ];
 }
 
-/** 成文证据：视频/图文的观看笔记，或 B站 CC 字幕原文 */
+/** 成文证据：视频/图文的观看笔记、B站 CC 字幕原文，或专用 ASR 语音转写稿 */
 export interface ArticleEvidence {
-  kind: 'video' | 'images' | 'subtitle';
+  kind: 'video' | 'images' | 'subtitle' | 'asr';
   text: string;
   /** 图文笔记的图片数量（仅 kind=images） */
   images?: number;
+  /** 观看笔记是否因输出上限被截断（须明确告知编辑在「边界与存疑」里声明） */
+  truncated?: boolean;
 }
 
 /** 成文请求的消息：system 是文章规范，user 是来源信息 + 证据全文 */
@@ -301,16 +317,30 @@ export function buildArticleMessages(meta: VideoPromptMeta, evidence: ArticleEvi
   const lines = metaBlock(meta);
   const label =
     evidence.kind === 'subtitle'
-      ? 'B站 CC 字幕（只有口播文字，没有画面：不要描述画面、表情或演示步骤）'
-      : evidence.kind === 'images'
-        ? '图文/实况笔记（' + (evidence.images || 0) + ' 张图片 + 文案，以下是逐图观看笔记）'
-        : '视频画面与口播（以下是观看笔记）';
+      ? 'B站 CC 字幕（只有口播文字，没有画面：不要描述画面、表情或演示步骤；注意自动字幕常有同音错别字与专有名词识别误差，请结合标题与上下文审慎校对，拿不准的标进「边界与存疑」）'
+      : evidence.kind === 'asr'
+        ? '音频语音转写稿（只有口播文字，没有画面：不要描述画面；注意口播转写可能存在同音词误差与断句不准，请结合主题校对并按议题结构化整理，拿不准的标进「边界与存疑」）'
+        : evidence.kind === 'images'
+          ? '图文/实况笔记（' + (evidence.images || 0) + ' 张图片 + 文案，以下是逐图观看笔记）'
+          : '视频画面与口播（以下是观看笔记）';
   lines.push('证据类型：' + label);
   if (evidence.kind !== 'video') {
     lines.push('这份证据没有视频关键帧：不要写 frame:MM:SS 占位。');
   }
+  if (evidence.kind === 'images' && (evidence.images || 0) > 0) {
+    lines.push('可在对应段落后写 ![简短图注](image:1) 到 ![简短图注](image:' + evidence.images + ') 穿插原图（未引用的原图会自动附在文末）。');
+  }
+  if (evidence.truncated) {
+    lines.push('重要提示：下方观看笔记在生成时达到输出上限被截断，可能缺少后半段内容；请只根据已有记录写作，并务必在「## 边界与存疑」里注明「原素材较长，观看笔记在后半段被截断，本文仅覆盖已记录部分」。');
+  }
   lines.push('');
-  lines.push(evidence.kind === 'subtitle' ? '--- 字幕全文 ---' : '--- 观看笔记 ---');
+  lines.push(
+    evidence.kind === 'subtitle'
+      ? '--- 字幕全文 ---'
+      : evidence.kind === 'asr'
+        ? '--- 语音转写全文 ---'
+        : '--- 观看笔记 ---'
+  );
   lines.push(evidence.text.trim());
   lines.push('--- 结束 ---');
   lines.push('');
@@ -321,13 +351,21 @@ export function buildArticleMessages(meta: VideoPromptMeta, evidence: ArticleEvi
   ];
 }
 
-/** 图文/实况通道的消息：多张图片按顺序以 image_url 内容块附上 */
+/** 图文/实况通道的消息：多张图片按顺序以 image_url 内容块附上，并带上完整的笔记正文文案 */
 export function buildImageMessages(
   meta: VideoPromptMeta,
-  images: { mime: string; base64: string }[]
+  images: { mime: string; base64: string }[],
+  description = ''
 ): ChatMessage[] {
   const lines = metaBlock(meta);
-  lines.push('这是图文/实况笔记，共 ' + images.length + ' 张图片，按顺序随消息附上：请按系统要求输出观看笔记。');
+  const cleanDesc = String(description || '').trim();
+  if (cleanDesc) {
+    lines.push('--- 笔记正文文案 ---');
+    lines.push(cleanDesc.slice(0, 8000));
+    lines.push('--- 文案结束 ---');
+    lines.push('');
+  }
+  lines.push('这是图文/实况笔记，共 ' + images.length + ' 张图片，按顺序随消息附上：请结合文案与所有图片按系统要求输出观看笔记。');
   const parts: ChatContentPart[] = [{ type: 'text', text: lines.join('\n') }];
   for (const image of images) {
     const mime = String(image.mime || '').trim() || 'image/jpeg';
@@ -417,9 +455,11 @@ function videoFrontmatter(input: {
       ? 'B站CC字幕'
       : input.source === 'images'
         ? '图文多图'
-        : input.source === 'upload'
-          ? '本地音视频'
-          : '视频画面';
+        : input.source === 'asr'
+          ? '专用语音转写'
+          : input.source === 'upload'
+            ? '本地音视频'
+            : '视频画面';
   const author = input.imagePost?.author || input.prepared?.author || input.info?.author || '';
   const fields: Record<string, string> = {
     视频平台: input.platform,
@@ -654,6 +694,169 @@ async function replaceVideoFramePlaceholders(
   }
 }
 
+/** 长视频分段观看：每段 8 分钟（480 秒），超过 10 分钟或超内联上限且装有 ffmpeg 时自动分段 */
+const LONG_VIDEO_SPLIT_THRESHOLD_SEC = 600;
+const LONG_VIDEO_SEGMENT_SEC = 480;
+/** 专用 ASR 切片时长（秒）：2.5 分钟一段，满足常见转写接口的单次大小与超时限制 */
+const ASR_SEGMENT_SEC = 150;
+const ASR_DIRECT_WAV_LIMIT = 15 * 1024 * 1024;
+
+/** 把单段观看笔记里的 `[mm:ss]` / `[hh:mm:ss]` 时间戳整体平移 offsetSec 秒（纯函数，单测直打） */
+export function shiftNoteTimestamps(notes: string, offsetSec: number): string {
+  const offset = Math.max(0, Math.round(Number(offsetSec) || 0));
+  if (!offset) return String(notes || '');
+  return String(notes || '').replace(
+    /\[(\d{1,3}:\d{2}(?::\d{2})?)(?:\s*[-–—]\s*(\d{1,3}:\d{2}(?::\d{2})?))?\]/g,
+    (full, startRaw: string, endRaw?: string) => {
+      const start = parseFrameTimestamp(startRaw);
+      if (start === null) return full;
+      const shiftedStart = formatFrameTimestamp(start + offset);
+      if (!endRaw) return `[${shiftedStart}]`;
+      const end = parseFrameTimestamp(endRaw);
+      if (end === null) return `[${shiftedStart}]`;
+      return `[${shiftedStart}]-[${formatFrameTimestamp(end + offset)}]`;
+    },
+  );
+}
+
+function runFfmpegArgs(ffmpegPath: string, args: string[], signal?: AbortSignal, timeoutMs = 120_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      reject(new Error('ffmpeg 处理超时'));
+    }, timeoutMs);
+    const onAbort = () => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      reject(new Error('任务已取消'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 2048) stderr += String(chunk);
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (code === 0) resolve();
+      else reject(new Error(stderr.trim() || `ffmpeg 退出码 ${code}`));
+    });
+  });
+}
+
+/** 用 ffmpeg `-c copy` 按固定时长切分长视频，返回按时间顺序排列的分段文件与起始秒偏移 */
+async function splitVideoIntoSegments(
+  ffmpegPath: string,
+  videoPath: string,
+  destDir: string,
+  segmentSec: number,
+  signal?: AbortSignal,
+): Promise<Array<{ path: string; bytes: number; offsetSec: number }>> {
+  fs.mkdirSync(destDir, { recursive: true });
+  const pattern = path.join(destDir, 'seg-%03d.mp4');
+  await runFfmpegArgs(
+    ffmpegPath,
+    [
+      '-hide_banner',
+      '-loglevel', 'error',
+      '-i', videoPath,
+      '-c', 'copy',
+      '-f', 'segment',
+      '-segment_time', String(segmentSec),
+      '-reset_timestamps', '1',
+      pattern,
+    ],
+    signal,
+    180_000,
+  );
+  const files = fs
+    .readdirSync(destDir)
+    .filter((name) => /^seg-\d+\.mp4$/.test(name))
+    .sort();
+  const out: Array<{ path: string; bytes: number; offsetSec: number }> = [];
+  for (let i = 0; i < files.length; i += 1) {
+    const full = path.join(destDir, files[i]);
+    const size = fs.statSync(full).size;
+    if (size > 0) out.push({ path: full, bytes: size, offsetSec: i * segmentSec });
+  }
+  return out;
+}
+
+/** 纯音频文件优先走专用 ASR 分段转写：返回带 `[mm:ss]` 时间标注的完整逐字稿，失败/不适用返回 null */
+async function tryTranscribeAudioWithAsr(options: {
+  audioPath: string;
+  mime: string;
+  bytes: number;
+  asrConfig: SpeechAsrConfig;
+  ffmpegPath: string | null;
+  tempDir: string;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+  onProgress?: (stage: string, detail?: string) => void;
+}): Promise<{ text: string; model: string } | null> {
+  const isWav = options.mime === 'audio/wav';
+  if (isWav && options.bytes <= ASR_DIRECT_WAV_LIMIT) {
+    options.onProgress?.('语音转写', `提交给专用语音识别（${options.asrConfig.model}）`);
+    const result = await transcribeWithAsr(fs.readFileSync(options.audioPath), options.asrConfig, {
+      signal: options.signal,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: 120_000,
+    });
+    return { text: `[00:00] ${result.text}`, model: result.model };
+  }
+  if (!options.ffmpegPath) return null;
+
+  fs.mkdirSync(options.tempDir, { recursive: true });
+  const pattern = path.join(options.tempDir, 'asr-%03d.wav');
+  options.onProgress?.('语音转写', '切分音频为 16kHz 单声道 WAV 片段');
+  await runFfmpegArgs(
+    options.ffmpegPath,
+    [
+      '-hide_banner',
+      '-loglevel', 'error',
+      '-i', options.audioPath,
+      '-vn',
+      '-ac', '1',
+      '-ar', '16000',
+      '-f', 'segment',
+      '-segment_time', String(ASR_SEGMENT_SEC),
+      '-c:a', 'pcm_s16le',
+      pattern,
+    ],
+    options.signal,
+    180_000,
+  );
+  const files = fs
+    .readdirSync(options.tempDir)
+    .filter((name) => /^asr-\d+\.wav$/.test(name))
+    .sort();
+  if (!files.length) return null;
+
+  const pieces: string[] = [];
+  let asrModel = options.asrConfig.model;
+  for (let i = 0; i < files.length; i += 1) {
+    options.signal?.throwIfAborted();
+    options.onProgress?.('语音转写', `转写第 ${i + 1}/${files.length} 段（${options.asrConfig.model}）`);
+    const wavBuf = fs.readFileSync(path.join(options.tempDir, files[i]));
+    if (wavBuf.length <= 44) continue;
+    const res = await transcribeWithAsr(wavBuf, options.asrConfig, {
+      signal: options.signal,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: 120_000,
+    });
+    asrModel = res.model || asrModel;
+    const stamp = formatFrameTimestamp(i * ASR_SEGMENT_SEC);
+    if (res.text.trim()) pieces.push(`[${stamp}] ${res.text.trim()}`);
+  }
+  if (!pieces.length) return null;
+  return { text: pieces.join('\n'), model: asrModel };
+}
+
 /** 删掉同一视频链接的上一代产物（保留刚写的这一份），并通知同步/前端刷新 */
 function removeOldDerivedProducts(link: string, keepPath: string): void {
   if (!link.trim()) return;
@@ -693,12 +896,14 @@ export async function convertVideoInboxItem(
   const tempDirs: string[] = [];
   /** 产物图片资产的父项 id：先写进 frontmatter，入库时 syncPageFile 会沿用，图片引用不失效 */
   const assetParentId = options.assetParentId || crypto.randomUUID();
+  const distillConfig = getInboxDistillConfig();
+  const bilibiliStrategy = options.bilibiliStrategy ?? distillConfig.bilibiliStrategy;
   const editors: EditorCandidate[] = options.editors?.length
     ? options.editors.map((config, index) => ({
         config,
         label: index === 0 ? '指定模型' : `备选模型 ${index + 1}`,
       }))
-    : editorCandidates({ explicit: options.editor });
+    : inboxEditorCandidates({ explicit: options.editor });
 
   try {
     let prepared: PreparedVideo | null = null;
@@ -724,18 +929,24 @@ export async function convertVideoInboxItem(
       tempFiles.push(tempPath);
 
       if (info.platform === 'bilibili') {
-        options.onProgress?.('获取字幕', '先试 B站 CC 字幕：有字幕就不下载整段视频');
-        try {
-          subtitle = await fetchBilibiliSubtitle(info, { fetchImpl: options.fetchImpl, signal: options.signal });
-        } catch {
-          options.signal?.throwIfAborted();
-          subtitle = null;
-        }
-        if (subtitle && subtitle.text.trim().length >= 80) {
-          options.onProgress?.('获取字幕', '拿到 CC 字幕（' + subtitle.text.length + ' 字），按字幕提炼');
+        if (bilibiliStrategy === 'subtitle-first') {
+          options.onProgress?.('获取字幕', '先试 B站 CC 字幕：有字幕就不下载整段视频');
+          try {
+            subtitle = await fetchBilibiliSubtitle(info, { fetchImpl: options.fetchImpl, signal: options.signal });
+          } catch {
+            options.signal?.throwIfAborted();
+            subtitle = null;
+          }
+          if (subtitle && subtitle.text.trim().length >= 80) {
+            options.onProgress?.('获取字幕', '拿到 CC 字幕（' + subtitle.text.length + ' 字），按字幕提炼');
+          } else {
+            subtitle = null;
+            options.onProgress?.('获取字幕', '没有可用字幕，回退下载视频');
+          }
         } else {
-          subtitle = null;
-          options.onProgress?.('获取字幕', '没有可用字幕，回退下载视频');
+          options.onProgress?.('获取视频', '已设为「画面优先」，下载 B站视频（' + qualityText(VIDEO_QUALITY) + '）');
+        }
+        if (!subtitle) {
           options.onProgress?.('获取视频', '下载 B站视频（' + qualityText(VIDEO_QUALITY) + '）');
           prepared = await prepareBilibiliMedia(info, {
             quality: VIDEO_QUALITY,
@@ -784,7 +995,6 @@ export async function convertVideoInboxItem(
       const abs = safeJoin(relPath);
       const stat = fs.existsSync(abs) ? fs.statSync(abs) : null;
       if (!stat || !stat.isFile()) throw new Error('文件不存在：请重新拖入或上传这份音视频');
-      assertVideoInlineable(stat.size, inlineLimit);
       prepared = {
         path: abs,
         bytes: stat.size,
@@ -813,11 +1023,12 @@ export async function convertVideoInboxItem(
     let mediaPlatform = info?.platform || 'upload';
     let imageCount = 0;
     let notesModel = '';
+    let notesTruncated = false;
     let evidenceText = '';
     let finalMeta: VideoPromptMeta = summaryTarget(name);
     let completion: { text: string; model: string };
 
-    /** 第一段：视频模型看素材，只记观看笔记 */
+    /** 第一段：视频模型看素材，只记观看笔记（发生截断时显式标记，绝不静默隐瞒） */
     const watch = async (messages: ChatMessage[], detail: string) => {
       options.onProgress?.('视频理解', detail);
       let notes: { text: string; model: string };
@@ -829,12 +1040,11 @@ export async function convertVideoInboxItem(
           maxTokens: NOTES_MAX_TOKENS,
         });
       } catch (error) {
-        // 输出被上限截断：已经写出的笔记仍然可用，降级成文比整条失败好；
-        // 内容太短（例如预算全被 reasoning 吃光）才按失败处理。
         if (!(error instanceof ModelOutputTruncatedError) || error.partial.trim().length < 200) throw error;
+        notesTruncated = true;
         options.onProgress?.(
           '视频理解',
-          '观看笔记被输出上限截断，使用已记录部分（' + error.partial.trim().length + ' 字）'
+          '观看笔记达到输出上限被截断，使用已记录部分并标注范围（' + error.partial.trim().length + ' 字）'
         );
         notes = { text: error.partial, model: model.model };
       }
@@ -845,7 +1055,7 @@ export async function convertVideoInboxItem(
       return text;
     };
 
-    /** 第二段：文本模型把观看笔记（或字幕）写成文章 */
+    /** 第二段：文本模型把观看笔记（或字幕/转写）写成文章 */
     const writeArticle = async (meta: VideoPromptMeta, evidence: ArticleEvidence) => {
       options.signal?.throwIfAborted();
       options.onProgress?.('准备请求', '整理成文素材（' + evidence.text.length + ' 字）');
@@ -893,31 +1103,140 @@ export async function convertVideoInboxItem(
       const meta = summaryTarget(imagePost.title || name, { author: imagePost.author });
       finalMeta = meta;
       const notes = await watch(
-        buildImageMessages(meta, encoded),
+        buildImageMessages(meta, encoded, imagePost.description),
         '提交给 ' + model.model + '（图文 ' + imageCount + ' 张）'
       );
-      completion = await writeArticle(meta, { kind: 'images', text: notes, images: imageCount });
+      completion = await writeArticle(meta, {
+        kind: 'images',
+        text: notes,
+        images: imageCount,
+        truncated: notesTruncated,
+      });
     } else {
       if (!prepared) throw new Error('没有拿到可用的视频文件：请重试，或改用上传本地视频');
-      assertVideoInlineable(prepared.bytes, inlineLimit);
       options.signal?.throwIfAborted();
-      source = prepared.platform === 'upload' ? 'upload' : 'video';
-      mediaPlatform = prepared.platform;
-      mediaDuration = prepared.durationSec || 0;
-      options.onProgress?.('准备请求', '编码媒体（' + formatBytes(prepared.bytes) + '）');
-      const buffer = fs.readFileSync(prepared.path);
-      assertVideoInlineable(buffer.length, inlineLimit);
-      mediaBytes = buffer.length;
-      const meta = summaryTarget(prepared.title || name, {
-        author: prepared.author,
-        durationSec: prepared.durationSec,
-      });
-      finalMeta = meta;
-      const notes = await watch(
-        buildVideoMessages(meta, { mime: prepared.mime, base64: buffer.toString('base64') }),
-        '提交给 ' + model.model + '（' + formatBytes(buffer.length) + ' 视频内联）'
-      );
-      completion = await writeArticle(meta, { kind: 'video', text: notes });
+      const isPureAudio = /^audio\//i.test(prepared.mime);
+      const asrConfig = options.asrConfig !== undefined ? options.asrConfig : getSpeechAsrConfig();
+      const availableFfmpeg = options.ffmpegPath || installedFfmpegPath();
+
+      // 1) 纯音频优先尝试专用 ASR 转写（绕过 90MB 视频内联上限，长录音/播客更准）
+      let asrResult: { text: string; model: string } | null = null;
+      if (isPureAudio && asrConfig) {
+        const asrDir = path.join(DATA_DIR, 'tmp', 'asr-' + crypto.randomUUID());
+        tempDirs.push(asrDir);
+        try {
+          asrResult = await tryTranscribeAudioWithAsr({
+            audioPath: prepared.path,
+            mime: prepared.mime,
+            bytes: prepared.bytes,
+            asrConfig,
+            ffmpegPath: availableFfmpeg,
+            tempDir: asrDir,
+            fetchImpl: options.fetchImpl,
+            signal: options.signal,
+            onProgress: options.onProgress,
+          });
+        } catch (error: any) {
+          options.signal?.throwIfAborted();
+          options.onProgress?.('语音转写', '专用语音转写未成功，回退多模态模型：' + (error?.message || String(error)));
+          asrResult = null;
+        }
+      }
+
+      if (asrResult) {
+        source = 'asr';
+        mediaPlatform = prepared.platform;
+        mediaDuration = prepared.durationSec || 0;
+        mediaBytes = prepared.bytes;
+        notesModel = asrResult.model;
+        const meta = summaryTarget(prepared.title || name, {
+          author: prepared.author,
+          durationSec: prepared.durationSec,
+          bytes: prepared.bytes,
+        });
+        finalMeta = meta;
+        completion = await writeArticle(meta, { kind: 'asr', text: asrResult.text });
+      } else {
+        source = prepared.platform === 'upload' ? 'upload' : 'video';
+        mediaPlatform = prepared.platform;
+        mediaDuration = prepared.durationSec || 0;
+        const meta = summaryTarget(prepared.title || name, {
+          author: prepared.author,
+          durationSec: prepared.durationSec,
+        });
+        finalMeta = meta;
+
+        // 2) 长视频（>10 分钟或超内联上限）且装有 ffmpeg 时自动按 8 分钟切片分段观看并合并笔记
+        const shouldSegment =
+          !isPureAudio &&
+          Boolean(availableFfmpeg) &&
+          (prepared.bytes > inlineLimit || (prepared.durationSec || 0) > LONG_VIDEO_SPLIT_THRESHOLD_SEC);
+        let segmentNotes: string | null = null;
+
+        if (shouldSegment && availableFfmpeg) {
+          const segDir = path.join(DATA_DIR, 'tmp', 'vseg-' + crypto.randomUUID());
+          tempDirs.push(segDir);
+          try {
+            options.onProgress?.('准备请求', '视频较长，自动分段理解以保留后半段细节');
+            const segments = await splitVideoIntoSegments(
+              availableFfmpeg,
+              prepared.path,
+              segDir,
+              LONG_VIDEO_SEGMENT_SEC,
+              options.signal,
+            );
+            if (segments.length >= 2 && segments.every((s) => s.bytes <= inlineLimit)) {
+              const allNotes: string[] = [];
+              let totalSegBytes = 0;
+              for (let i = 0; i < segments.length; i += 1) {
+                options.signal?.throwIfAborted();
+                const seg = segments[i];
+                totalSegBytes += seg.bytes;
+                const segBuf = fs.readFileSync(seg.path);
+                const segMeta: VideoPromptMeta = {
+                  ...meta,
+                  title: `${meta.title}（第 ${i + 1}/${segments.length} 段，起始 ${formatFrameTimestamp(seg.offsetSec)}）`,
+                  bytes: segBuf.length,
+                };
+                const rawNote = await watch(
+                  buildVideoMessages(segMeta, { mime: 'video/mp4', base64: segBuf.toString('base64') }),
+                  `提交给 ${model.model}（第 ${i + 1}/${segments.length} 段 · ${formatBytes(segBuf.length)}）`
+                );
+                allNotes.push(shiftNoteTimestamps(rawNote, seg.offsetSec));
+              }
+              mediaBytes = totalSegBytes;
+              segmentNotes = allNotes.join('\n\n');
+            }
+          } catch (error) {
+            options.signal?.throwIfAborted();
+            // 切片失败（如非 mp4 封装或测试空文件）继续走单段校验，不掩盖超限报错
+            segmentNotes = null;
+          }
+        }
+
+        if (segmentNotes !== null) {
+          completion = await writeArticle(meta, {
+            kind: 'video',
+            text: segmentNotes,
+            truncated: notesTruncated,
+          });
+        } else {
+          assertVideoInlineable(prepared.bytes, inlineLimit);
+          options.onProgress?.('准备请求', '编码媒体（' + formatBytes(prepared.bytes) + '）');
+          const buffer = fs.readFileSync(prepared.path);
+          assertVideoInlineable(buffer.length, inlineLimit);
+          mediaBytes = buffer.length;
+          const notes = await watch(
+            buildVideoMessages(meta, { mime: prepared.mime, base64: buffer.toString('base64') }),
+            '提交给 ' + model.model + '（' + formatBytes(buffer.length) + ' 视频内联）'
+          );
+          completion = await writeArticle(meta, {
+            kind: 'video',
+            text: notes,
+            truncated: notesTruncated,
+          });
+        }
+      }
     }
 
     const rawBody = String(completion.text || '').trim();
@@ -931,7 +1250,7 @@ export async function convertVideoInboxItem(
     });
     options.signal?.throwIfAborted();
 
-    // 配图：视频「封面 + 关键帧」；图文「原图（第一张当封面）」；字幕只放封面。
+    // 配图：视频「封面 + 关键帧」；图文「原图（第一张当封面，正文可 image:N 穿插，其余附图）」；字幕/音频只放封面。
     options.onProgress?.('配图', '整理配图');
     const cover = imagePost
       ? null
@@ -972,7 +1291,7 @@ export async function convertVideoInboxItem(
         platformLabel: platformLabel(mediaPlatform),
         link: finalMeta.link || info?.link || imagePost?.link || prepared?.link,
       },
-      timepoints: true,
+      timepoints: !imagePost,
     });
     const imageTotal = imagePost
       ? imageUrls.length
@@ -985,6 +1304,7 @@ export async function convertVideoInboxItem(
         id: assetParentId,
         ...videoFrontmatter({ source, platform: mediaPlatform, info, prepared, imagePost, subtitle }),
         ...(notesModel && notesModel !== completion.model ? { 观看模型: notesModel } : {}),
+        ...(notesTruncated ? { 提炼范围: '部分（观看笔记达到输出上限）' } : {}),
         ...(imageTotal > 0 ? { 配图数量: String(imageTotal) } : {}),
       },
     });

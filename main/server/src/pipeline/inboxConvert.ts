@@ -8,10 +8,13 @@ import { noteAppWrite } from '../lib/appWrites.js';
 import {
   completeText,
   ModelOutputTruncatedError,
+  ModelUnavailableError,
   type ChatMessage,
 } from '../lib/modelClient.js';
 import type { AgentConfig } from '../assistant/config.js';
 import { videoConfigHint, videoConfigReady } from '../lib/videoConfig.js';
+import { inboxEditorCandidates } from '../lib/inboxConfig.js';
+import type { EditorCandidate } from '../lib/editorModel.js';
 import { findSkill } from '../content/skills/index.js';
 import { officeToText } from './office.js';
 import { enqueuePagePipeline } from '../jobQueue.js';
@@ -26,6 +29,8 @@ import { RAW_DOC_DIR } from '../lib/rawSections.js';
 import { stripLeadingHeading, splitFrontmatter } from '../lib/rawBody.js';
 import { decodeHtmlBytes, extractHtmlArticle, htmlArticleToPrompt } from '../lib/htmlArticle.js';
 import { localizeInboxMarkdown } from '../lib/inboxImages.js';
+import { savePageAsset } from '../lib/pageAssets.js';
+import { assemblePdfPages, layoutPdfPageLines, type PdfTextItem } from '../lib/pdfLayout.js';
 
 /**
  * 收集箱 → Markdown 的语义转换（服务端通道）。
@@ -38,8 +43,8 @@ import { localizeInboxMarkdown } from '../lib/inboxImages.js';
  * 用户点「入库」把它复制进 `原始资料/文档/` 之后才成为可引用的知识。
  */
 
-/** 转换口径版本：写进 frontmatter，便于以后区分产物是哪一版规范生成的 */
-export const INBOX_CONVERT_VERSION = 'semantic-v3';
+/** 转换口径版本：写进 frontmatter，便于区分产物是哪一版规范生成的 */
+export const INBOX_CONVERT_VERSION = 'semantic-v4';
 
 /** 单次送模型的正文上限；超过就按结构化边界分块（见 chunkText） */
 const CHUNK_CHARS = 24_000;
@@ -49,9 +54,7 @@ const MAX_CHUNKS = 12;
  * 每块最多产出多少 token。
  *
  * 不能按「正文只有十几个 token」来估：内置 Agent 默认路由是推理型模型（deepseek-flash），
- * 它先把预算花在 reasoning 上。2026-10-18 实测：24k 字符的宽表 → reasoning 8193 tokens、
- * 正文 0，finish_reason=length，旧值 8192 因此稳定报「模型没有返回内容」。
- * 给到 32k 后同一段 reasoning 约 1.8 万、正文正常产出（约 83 秒）。
+ * 它先把预算花在 reasoning 上。给到 32k 让思考与正文都能完整输出。
  */
 const MAX_TOKENS = 32_768;
 /** 单块输出仍被截断时，把它对半拆开重试的层数（2 层后最小约 6k 字符） */
@@ -68,15 +71,21 @@ const TEXT_EXTS = new Set([
 const AGENT_ONLY_EXTS = new Set([
   'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'heic', 'avif', 'svg',
 ]);
-/** 音视频原件：配置了视频理解模型后由服务端直接提炼（见 pipeline/inboxVideo.ts） */
+/** 音视频原件：配置了视频理解模型（或专用语音转写）后由服务端直接提炼（见 pipeline/inboxVideo.ts） */
 const VIDEO_AUDIO_EXTS = new Set([
   'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'amr',
   'mp4', 'mov', 'mkv', 'avi', 'webm', 'flv', 'wmv', 'm4v', '3gp',
 ]);
 
+/** 标准 Markdown 表格分隔行（不再用宽泛的 `/-/`，防止把带日期或负号的数据行误认成表头分隔行） */
+const TABLE_SEPARATOR_RE = /^\|\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?$/;
+
 export class InboxConvertError extends Error {}
 
 export type ConvertCapability = 'office' | 'pdf' | 'text' | 'video' | 'agent-only' | 'unsupported';
+
+/** 文档体裁模式：按原件特征分流，避免把好文章嚼碎成干瘪要点 */
+export type DocumentProfile = 'article' | 'structured' | 'table';
 
 /** 视频链接占位稿的 frontmatter 标记（保存链接时由 routes/inbox.ts 写入） */
 const VIDEO_LINK_MARKER = /^类型:\s*video-link\s*$/m;
@@ -120,7 +129,6 @@ export function convertCapability(relPath: string): ConvertCapability {
 /** 不可转/需 Agent 时的可读说明（界面与任务错误都用这一份文案） */
 export function capabilityHint(relPath: string, capability = convertCapability(relPath)): string {
   if (capability === 'video') {
-    // 配置齐全时不打扰：只有没配好才提示去哪配（任务错误里另有同源文案）
     return videoConfigReady() ? '' : videoConfigHint();
   }
   if (capability === 'agent-only') {
@@ -132,19 +140,32 @@ export function capabilityHint(relPath: string, capability = convertCapability(r
   return '';
 }
 
-function pdfPageText(items: any[]): string {
-  const parts: string[] = [];
-  for (const item of items || []) {
-    const text = typeof item?.str === 'string' ? item.str : '';
-    if (!text) continue;
-    parts.push(text);
-    if (item?.hasEOL) parts.push('\n');
-  }
-  return parts.join('').replace(/[ \t]+\n/g, '\n').trim();
+function imageExtFromContentType(contentType: string): string {
+  const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
+  const map: Record<string, string> = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'image/bmp': 'bmp',
+    'image/svg+xml': 'svg',
+  };
+  return map[ct] || 'png';
+}
+
+export interface ExtractInboxTextOptions {
+  /** 可选：用于把 Word (.docx) 内嵌图片落为本地资产的父项 id */
+  assetParentId?: string;
+  /** 可选：记录落盘成功的本地图片数与路径 */
+  onEmbeddedAsset?: (relPath: string) => void;
 }
 
 /** 从原件取出可供模型阅读的文字；不带任何知识库副作用（不建 files 行、不写 FTS） */
-export async function extractInboxText(relPath: string): Promise<string> {
+export async function extractInboxText(
+  relPath: string,
+  options: ExtractInboxTextOptions = {},
+): Promise<string> {
   if (!isInboxPath(relPath)) throw new InboxConvertError('只能转换收集箱内的文件');
   const abs = safeJoin(relPath);
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw new InboxConvertError('文件不存在');
@@ -153,7 +174,25 @@ export async function extractInboxText(relPath: string): Promise<string> {
   const buffer = fs.readFileSync(abs);
 
   if (capability === 'office') {
-    const text = await officeToText(ext, buffer);
+    const text = await officeToText(ext, buffer, {
+      onImage: options.assetParentId
+        ? ({ buffer: imgBuf, contentType, index }) => {
+            if (!imgBuf.length) return null;
+            try {
+              const imgExt = imageExtFromContentType(contentType);
+              const asset = savePageAsset(
+                options.assetParentId!,
+                `docx-img-${String(index).padStart(2, '0')}.${imgExt}`,
+                imgBuf,
+              );
+              options.onEmbeddedAsset?.(asset.relPath);
+              return asset.url;
+            } catch {
+              return null;
+            }
+          }
+        : undefined,
+    });
     if (!text?.trim()) throw new InboxConvertError('这份 Office 文件里没有可读文字（可能是纯图片版）');
     return text;
   }
@@ -164,49 +203,82 @@ export async function extractInboxText(relPath: string): Promise<string> {
       useSystemFonts: true,
     } as any);
     const document = await task.promise;
-    const pages: string[] = [];
+    const pages: string[][] = [];
     for (let number = 1; number <= document.numPages; number += 1) {
       const page = await document.getPage(number);
       const content = await page.getTextContent();
-      const text = pdfPageText(content.items as any[]);
-      pages.push(`## 第 ${number} 页\n\n${text || '（本页没有文字层）'}`);
+      pages.push(layoutPdfPageLines(content.items as PdfTextItem[]));
     }
-    const joined = pages.join('\n\n').trim();
-    if (!joined.replace(/## 第 \d+ 页|（本页没有文字层）/g, '').trim()) {
+    const joined = assemblePdfPages(pages);
+    if (!joined.replace(/（第 \d+ 页没有文字层）/g, '').trim()) {
       throw new InboxConvertError('这份 PDF 没有文字层（扫描件）：请让 Agent 通道按图像识别');
     }
     return joined;
   }
   if (capability === 'text') {
     if (HTML_EXTS.has(ext)) {
-      // 网页原件不是「正文」：按页面声明的字符集解码（GBK 老站不再乱码），先抽出正文再交给模型。
-      // 微信公众号文章是最典型的一类：整份 HTML 3.5MB 里 3.4MB 是内联脚本，正文在第 530KB 之后，
-      // 直接按字符分块模型只看得到 <head> 和打包代码（2026-10-31 用户反馈「提炼出来都是乱码」）。
       const article = extractHtmlArticle(decodeHtmlBytes(buffer));
       if (!article.text.trim()) {
         throw new InboxConvertError(
-          '这份网页里没有可读正文（可能只有脚本/样式，或正文由 JavaScript 动态渲染）：可在浏览器里打开后另存为文件再转换'
+          '这份网页里没有可读正文（可能只有脚本/样式，或正文由 JavaScript 动态渲染）：可在浏览器里打开后另存为文件，或改用「让 Agent 处理」'
         );
       }
       return htmlArticleToPrompt(article);
     }
-    return buffer.toString('utf8').replace(/\r\n/g, '\n');
+    const text = buffer.toString('utf8').replace(/^\uFEFF/, '').trim();
+    if (!text) throw new InboxConvertError('这份文件是空的');
+    return text;
   }
-  throw new InboxConvertError(capabilityHint(relPath, capability));
+  throw new InboxConvertError(capabilityHint(relPath, capability) || '暂不支持转换这种格式');
 }
 
 /**
- * 把正文切成不超过 `size` 的若干块。
- *
- * 优先按结构边界切：Office 提取文本（office.ts）每张表/每页都是 `## 标题` 一节，
- * 直接按字符数硬切会把表格从中间断开——模型看到的是一段没有表头的数字矩阵，
- * 既容易输出超限也容易把列对错。这里：
- *   1. 先按 `## ` 章节切分，章节尽量整节进块；
- *   2. 单节超长时按**行**切（表格行永远不会被切断），并把表头复制到续块开头；
- *   3. 没有结构的纯文本才退回按行/硬切。
- * 只在超出 `max` 块时才标记 truncated（明说只覆盖前若干段，不静默丢内容）。
+ * 判别文档体裁模式：
+ *  - `table`：Excel / CSV / TSV 或表格行占比高的原件 → 表格保真 + 关键指标摘要；
+ *  - `article`：网页 HTML、已成形的 Markdown/长文 → 高保真整理（保留论述、段落、代码与图文）；
+ *  - `structured`：PPT、会议/访谈零散记录、合同/制度、一般 PDF/文本 → 结构化提炼。
  */
-export function chunkText(text: string, size = CHUNK_CHARS, max = MAX_CHUNKS): { chunks: string[]; truncated: boolean } {
+export function detectDocumentProfile(ext: string, text: string): DocumentProfile {
+  const lower = (ext || '').toLowerCase();
+  if (lower === 'xlsx' || lower === 'csv' || lower === 'tsv') return 'table';
+  if (HTML_EXTS.has(lower)) return 'article';
+  if (lower === 'pptx') return 'structured';
+
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return 'structured';
+  const tableLines = lines.filter((l) => l.startsWith('|') && l.endsWith('|')).length;
+  if (tableLines >= 6 && tableLines / lines.length >= 0.45) return 'table';
+
+  const headings = lines.filter((l) => /^#{1,4}\s+\S/.test(l)).length;
+  const paragraphs = text.split(/\n{2,}/).map((p) => p.trim()).filter((p) => p.length >= 60 && !p.startsWith('|'));
+  const hasCodeFence = /```/.test(text);
+  const hasImage = /!\[[^\]]*\]\([^)]+\)/.test(text);
+  if (lower === 'md' || lower === 'markdown') {
+    return paragraphs.length >= 2 || headings >= 2 || hasCodeFence || hasImage ? 'article' : 'structured';
+  }
+  if ((lower === 'docx' || lower === 'pdf' || lower === 'txt') && paragraphs.length >= 4 && (headings >= 2 || hasCodeFence || hasImage)) {
+    return 'article';
+  }
+  return 'structured';
+}
+
+function profileLabel(profile: DocumentProfile): string {
+  if (profile === 'article') return '高保真整理';
+  if (profile === 'table') return '表格保真提炼';
+  return '结构化提炼';
+}
+
+/**
+ * 按结构化边界分块（纯函数，测试可直接覆盖）：
+ *  - 优先按二级标题（`## `，如 Excel 工作表 / PPT 页 / 章节）切节；
+ *  - 单节超过上限时按行拆，表格段每段自动重复「章节标题 + 表头」，保证模型不会看到没表头的裸数据；
+ *  - 超过最大块数时截断并标记 `truncated = true`，由调用方在产物里明说，绝不静默丢内容。
+ */
+export function chunkText(
+  text: string,
+  size = CHUNK_CHARS,
+  max = MAX_CHUNKS
+): { chunks: string[]; truncated: boolean } {
   if (text.length <= size) return { chunks: [text], truncated: false };
   const units = markdownSections(text).flatMap((section) => splitLongSection(section, size));
   const chunks: string[] = [];
@@ -240,12 +312,12 @@ function markdownSections(text: string): string[] {
   return parts;
 }
 
-/** 找表格头：首个 `|` 行 + 紧邻的 `|---|` 分隔行（跳过前面的标题/空行） */
+/** 找表格头：首个 `|` 行 + 紧邻的标准 `|---|` 分隔行（跳过前面的标题/空行） */
 function findTableHeader(lines: string[]): { index: number } | null {
   for (let index = 0; index < Math.min(lines.length - 1, 6); index += 1) {
     if (!lines[index].trimStart().startsWith('|')) continue;
     const next = lines[index + 1]?.trim() ?? '';
-    if (next.startsWith('|') && /-/.test(next)) return { index };
+    if (TABLE_SEPARATOR_RE.test(next)) return { index };
     return null;
   }
   return null;
@@ -260,7 +332,6 @@ function splitLongSection(section: string, size: number): string[] {
   const lines = section.split('\n');
   const heading = lines[0]?.trimStart().startsWith('## ') ? lines[0].trim() : '';
   const header = findTableHeader(lines);
-  // 首段自然包含标题与表头；续段用「（续）」标题 + 原表头补上下文
   const prefixEnd = header ? header.index + 2 : heading ? 1 : 0;
   const continuationPrefix = header
     ? `${heading ? `${heading}（续）\n` : ''}${lines[header.index]}\n${lines[header.index + 1]}\n`
@@ -280,7 +351,6 @@ function splitLongSection(section: string, size: number): string[] {
     const cost = line.length + 1;
     if (currentLength + cost > size && current.trim()) flush();
     if (line.length > size) {
-      // 没有段落结构的超长单行（例如压缩成一行的纯文本）：硬切，避免永远超限
       for (let start = 0; start < line.length; start += size) {
         const part = line.slice(start, start + size);
         if (currentLength + part.length > size && current.trim()) flush();
@@ -297,7 +367,7 @@ function splitLongSection(section: string, size: number): string[] {
   return pieces.length ? pieces : [section];
 }
 
-/** 模型输出被截断时，把这段正文对半拆成两段（优先落在章节/行边界） */
+/** 模型输出被截断时，把这段正文对半拆开重试（优先落在章节/行边界） */
 function splitForRetry(text: string): string[] {
   if (text.length < 200) return [];
   const { chunks } = chunkText(text, Math.max(120, Math.ceil(text.length / 2)), 2);
@@ -309,11 +379,51 @@ function splitForRetry(text: string): string[] {
 function skillBody(): string {
   const skill = findSkill('inbox-semantic-to-md');
   if (skill) return skill.body;
-  // skill 被误删时不让整条链路静默降级：至少保留最小口径
-  return '把原件按内容语义重写成结构化、人类可读的 Markdown；数字与人名逐字保留，不补内容。';
+  return '按原件体裁选择高保真整理或结构化提炼，写成清晰可读的 Markdown；数字、专有名词与图片引用逐字保留，不编造内容。';
 }
 
-function buildMessages(input: {
+/** 从已经转换完成的前置段落中抽出轻量大纲与结尾衔接句，供后续分段保持结构连续 */
+export function buildPreviousContext(previousOutputs: string[]): string {
+  if (!previousOutputs.length) return '';
+  const joined = previousOutputs.join('\n\n');
+  const headings = [...joined.matchAll(/^(#{1,3}\s+.+)$/gm)]
+    .map((m) => m[1].trim())
+    .slice(-14);
+  const lastChunk = previousOutputs[previousOutputs.length - 1] || '';
+  const tailLines = lastChunk
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('```'))
+    .slice(-4)
+    .join(' ')
+    .slice(-300);
+  const parts: string[] = [];
+  if (headings.length) parts.push(`已建立的标题大纲：\n${headings.map((h) => `  ${h}`).join('\n')}`);
+  if (tailLines) parts.push(`上一段末尾衔接：${tailLines}`);
+  return parts.join('\n');
+}
+
+function profileInstructions(profile: DocumentProfile): string[] {
+  if (profile === 'article') {
+    return [
+      '- **当前体裁：成形文章/网页（高保真整理模式）**。请完整保留原文的论述逻辑、自然段落、案例、代码块（```围栏）、引用块（>）和所有图片引用位置；只清除抓取残留噪声（导航、推荐阅读、求关注、广告）和乱序断行。',
+      '- **不要把原文嚼碎成干瘪的要点提纲**，也不要擅自删减细节或用常识扩写。',
+      '- 仅当原文确实存在乱码、残缺或明显存疑处时才在文末写 `## 待确认`；没有存疑不要写空节，也不要在文末重复「原件信息」。',
+    ];
+  }
+  if (profile === 'table') {
+    return [
+      '- **当前体裁：数据报表/表格（表格保真模式）**。每张表都必须带清晰表头与 `| --- |` 分隔行输出完整数据行，不要把明细表压成散文，也不要漏行或改动任何数字、单位、日期。',
+      '- 如数据有明确的汇总结论或关键维度，可在表格前用简短小节交代，不要编造表外数字。',
+    ];
+  }
+  return [
+    '- **当前体裁：文档/会议/PPT/杂乱记录（结构化提炼模式）**。按信息逻辑清晰分节重组（PPT 需融合各页内容与演讲备注为连贯章节，避免逐页碎片化），完整保留数字、金额、日期、专有名词、表格、图片引用与带引号的原话。',
+    '- 仅当原文存在看不清、残缺或矛盾处时在文末写 `## 待确认`；无存疑不写空节，不重复「原件信息」。',
+  ];
+}
+
+export function buildMessages(input: {
   name: string;
   ext: string;
   size: number;
@@ -321,29 +431,48 @@ function buildMessages(input: {
   total: number;
   truncated: boolean;
   chunk: string;
+  profile?: DocumentProfile;
+  previousContext?: string;
   /** 本段因输出超限被对半拆分后的第几小段（保持 Markdown 连续） */
   part?: { index: number; total: number };
 }): ChatMessage[] {
+  const profile = input.profile ?? detectDocumentProfile(input.ext, input.chunk);
   const hasTable = /\n\|/.test(input.chunk) || input.chunk.trimStart().startsWith('|');
+  const isFirst = input.index === 1;
+  const isLast = input.index === input.total;
+
+  let segmentInstruction: string;
+  if (input.total === 1) {
+    segmentInstruction = '- 一次给出完整文档：开头给 `# 一级标题` 和 2–4 句引用块导读（`> `），再展开正文。';
+  } else if (isFirst) {
+    segmentInstruction = `- 这是长文档的第 1/${input.total} 段：输出 \`# 一级标题\`、简明导读（\`> \`）与本段正文；**不要提前写全文总结或「待确认」收尾**，后文还有续段。`;
+  } else if (isLast) {
+    segmentInstruction = `- 这是长文档的最后一段（第 ${input.index}/${input.total} 段）：严格承接前文标题层级与术语继续输出本段正文，**绝对不要重复输出一级标题或开头导读**；如前文或本段有实质存疑项，可在本段末尾写 \`## 待确认\`。`;
+  } else {
+    segmentInstruction = `- 这是长文档的中间段（第 ${input.index}/${input.total} 段）：严格承接前文标题层级与术语继续输出本段正文，**绝对不要重复输出一级标题、开头导读、全文总结或「待确认」**。`;
+  }
+
   const head = [
     `# 任务`,
-    `把收集箱里的原件《${input.name}》转换成一份人类可读的 Markdown 文档。`,
-    `- 原件格式：${input.ext || '未知'}；大小：${(input.size / 1024).toFixed(1)} KB`,
-    input.total > 1
-      ? `- 这是第 ${input.index}/${input.total} 段正文：只输出本段对应的 Markdown 正文，不要重复开头的概要与一级标题之外的内容。`
-      : '- 一次给出完整文档。',
+    `把收集箱里的原件《${input.name}》整理成一份高质量、易读的 Markdown 文档。`,
+    `- 原件格式：${input.ext || '未知'}；大小：${(input.size / 1024).toFixed(1)} KB；模式：${profileLabel(profile)}`,
+    ...profileInstructions(profile),
+    segmentInstruction,
     input.part
-      ? `- 本段较长，已拆成 ${input.part.total} 小段输出（当前第 ${input.part.index} 小段）：保持 Markdown 连续，不要重复「本文概要」。`
+      ? `- 本段较长，已拆成 ${input.part.total} 小段输出（当前第 ${input.part.index} 小段）：保持 Markdown 连续，${input.part.index > 1 ? '不要重复一级标题和导读' : '只处理本小段内容'}。`
       : '',
-    hasTable
-      ? '- 这一段是表格内容：每张表都必须带表头再输出数据行，不要输出没有表头的裸数字矩阵；数字、单位、日期逐字保留。'
+    hasTable && profile !== 'table'
+      ? '- 本段含表格：每张表都必须带表头与分隔行输出完整数据，数字、单位、日期逐字保留。'
       : '',
-    input.truncated
-      ? '- 原件过长，本次只覆盖前面的内容：请在文末「待确认」里写明「原件过长，本文只覆盖前若干段」。'
+    input.truncated && isLast
+      ? '- 原件过长，本次只覆盖前面的内容：请在文末 `## 待确认` 里写明「原件过长，本文只覆盖前若干段」。'
       : '',
-    '- 一级标题必须从正文语义提炼出具体主题，不照抄无意义的原文件名。文件名会另按「转换日期_核心内容」生成。',
+    isFirst
+      ? '- 一级标题必须从正文语义提炼具体主题，不照抄无意义的原文件名。'
+      : '',
+    input.previousContext ? `\n# 上文已生成的结构参考（请保持层级与术语连贯，不要重复输出）\n${input.previousContext}` : '',
     '',
-    '只输出 Markdown 正文本身，不要用代码块包裹，不要输出任何解释性前后缀。',
+    '只输出 Markdown 正文本身，不要用外层代码块包裹，不要输出任何解释性前后缀。',
     '',
     '# 原件正文',
     input.chunk,
@@ -354,22 +483,152 @@ function buildMessages(input: {
   ];
 }
 
+/** 抽离一段 Markdown 里的 `## 待确认` 小节内容，返回剩余正文与条目 */
+function extractPendingSection(markdown: string): { body: string; items: string[] } {
+  const re = /^##\s*待确认[^\n]*$/m;
+  const match = re.exec(markdown);
+  if (!match) return { body: markdown, items: [] };
+  const start = match.index;
+  const after = markdown.slice(start + match[0].length);
+  const nextHeading = after.search(/^##\s/m);
+  const end = nextHeading >= 0 ? start + match[0].length + nextHeading : markdown.length;
+  const rawSection = markdown.slice(start + match[0].length, end).trim();
+  const body = (markdown.slice(0, start) + markdown.slice(end)).replace(/\n{3,}/g, '\n\n').trim();
+  const items = rawSection
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !/^[-*]?\s*(?:无|暂无|无存疑|没有)[。.]?$/.test(line));
+  return { body, items };
+}
+
+/** 剥掉续段中模型偶尔重复写的一级标题与「本文概要」小节 */
+function stripContinuationBoilerplate(chunk: string): string {
+  let out = chunk.trim();
+  // 去掉开头重复的一级标题（只去单个 #，不碰 ##）
+  out = out.replace(/^#\s+[^\n]+\n+/, '');
+  // 去掉续段里误写的「## 本文概要 / ## 概要」小节
+  const summaryMatch = /^##\s*(?:本文概要|文章概要|内容概要)\s*$/m.exec(out);
+  if (summaryMatch && summaryMatch.index < 120) {
+    const after = out.slice(summaryMatch.index + summaryMatch[0].length);
+    const next = after.search(/^##\s/m);
+    const end = next >= 0 ? summaryMatch.index + summaryMatch[0].length + next : out.length;
+    out = (out.slice(0, summaryMatch.index) + out.slice(end)).trim();
+  }
+  return out;
+}
+
+/** 确定性全局统稿：合并多段输出、去掉续段重复标题/概要、合并去重分散的「待确认」到文末 */
+export function mergeConvertedChunks(outputs: string[]): string {
+  if (!outputs.length) return '';
+  if (outputs.length === 1) return outputs[0].trim();
+
+  const cleanedParts: string[] = [];
+  const allPending: string[] = [];
+  const seenPending = new Set<string>();
+
+  for (let index = 0; index < outputs.length; index += 1) {
+    let part = outputs[index].trim();
+    if (!part) continue;
+    if (index > 0) part = stripContinuationBoilerplate(part);
+    const { body, items } = extractPendingSection(part);
+    if (body) cleanedParts.push(body);
+    for (const item of items) {
+      const key = item.replace(/^[-*]\s*/, '').trim();
+      if (!key || seenPending.has(key)) continue;
+      seenPending.add(key);
+      allPending.push(item.startsWith('-') || item.startsWith('*') ? item : `- ${item}`);
+    }
+  }
+
+  let merged = cleanedParts.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (allPending.length) {
+    merged = `${merged}\n\n## 待确认\n\n${allPending.join('\n')}`;
+  }
+  return merged;
+}
+
+/** 按候选链调用文本模型（收集箱独立模型 → 控制台默认 → 旧配置），遇到非截断/非中断错误自动回退下一候选 */
+async function completeWithCandidates(
+  messages: ChatMessage[],
+  candidates: EditorCandidate[],
+  options: {
+    maxTokens: number;
+    temperature?: number;
+    signal?: AbortSignal;
+    fetchImpl?: typeof fetch;
+    onProgress?: (stage: string, detail?: string) => void;
+    stage?: string;
+  },
+): Promise<{ text: string; model: string }> {
+  if (!candidates.length) {
+    return completeText(messages, {
+      maxTokens: options.maxTokens,
+      temperature: options.temperature,
+      signal: options.signal,
+      fetchImpl: options.fetchImpl,
+      config: { apiKey: '' } as AgentConfig,
+    });
+  }
+  let lastError: unknown;
+  for (let index = 0; index < candidates.length; index += 1) {
+    const candidate = candidates[index];
+    options.signal?.throwIfAborted();
+    try {
+      return await completeText(messages, {
+        maxTokens: options.maxTokens,
+        temperature: options.temperature,
+        signal: options.signal,
+        fetchImpl: options.fetchImpl,
+        config: candidate.config,
+      });
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      if (error instanceof ModelOutputTruncatedError || error instanceof ModelUnavailableError) throw error;
+      lastError = error;
+      if (index + 1 < candidates.length) {
+        options.onProgress?.(
+          options.stage || '语义转换',
+          `${candidate.label}（${candidate.config.model || '未命名模型'}）暂不可用，回退下一模型`,
+        );
+      }
+    }
+  }
+  throw lastError;
+}
+
 /**
  * 转换一段正文；输出被输出上限截断时把这段对半拆开重试（最多 MAX_SPLIT_DEPTH 层）。
- * 拆分是为了让「输出体量」匹配 token 预算，而不是把一次失败原样抛给用户。
  */
 async function convertChunk(
-  base: { name: string; ext: string; size: number; index: number; total: number; truncated: boolean },
+  base: {
+    name: string;
+    ext: string;
+    size: number;
+    index: number;
+    total: number;
+    truncated: boolean;
+    profile: DocumentProfile;
+    previousContext?: string;
+  },
   chunk: string,
+  candidates: EditorCandidate[],
   options: InboxConvertOptions,
   depth = 0,
   part?: { index: number; total: number }
 ): Promise<{ text: string; model: string }> {
   options.signal?.throwIfAborted();
   try {
-    const result = await completeText(
+    const result = await completeWithCandidates(
       buildMessages({ ...base, chunk, ...(part ? { part } : {}) }),
-      { maxTokens: MAX_TOKENS, signal: options.signal, fetchImpl: options.fetchImpl, config: options.config }
+      candidates,
+      {
+        maxTokens: MAX_TOKENS,
+        temperature: base.profile === 'article' ? 0.2 : 0.3,
+        signal: options.signal,
+        fetchImpl: options.fetchImpl,
+        onProgress: options.onProgress,
+        stage: '语义转换',
+      }
     );
     return { text: result.text.trim(), model: result.model };
   } catch (error) {
@@ -380,14 +639,14 @@ async function convertChunk(
     const texts: string[] = [];
     let model = '';
     for (let index = 0; index < halves.length; index += 1) {
-      const result = await convertChunk(base, halves[index], options, depth + 1, {
+      const result = await convertChunk(base, halves[index], candidates, options, depth + 1, {
         index: index + 1,
         total: halves.length,
       });
       texts.push(result.text);
       model = result.model || model;
     }
-    return { text: texts.join('\n\n'), model };
+    return { text: mergeConvertedChunks(texts), model };
   }
 }
 
@@ -446,13 +705,18 @@ export async function suggestCoreTitle(
   options: InboxConvertOptions
 ): Promise<string> {
   options.onProgress?.('提炼文件名', '根据转换正文提炼核心内容');
+  const candidates = options.config
+    ? [{ config: options.config, label: '指定模型' }]
+    : inboxEditorCandidates();
   try {
-    const result = await completeText([
-      { role: 'system', content: '你是资料归档员。只输出一个具体、准确的中文文件名短语，不含日期、扩展名、引号或说明。根据正文核心内容提炼，不照搬原文件名；保留关键对象与主题，不臆造事实，避免“转换结果”“文档”“资料”等空泛名称。' },
-      { role: 'user', content: `原文件名：${name}\n\n转换后的 Markdown 正文：\n${markdown.slice(0, 16_000)}` },
-      // 预算不能压到几十：推理型模型会把 128 全花在 reasoning 上、content 为空（官方路由实测：
-      // completion_tokens=128、reasoning_tokens=128、finish_reason=length），512 仍会偶发吃光
-    ], { maxTokens: 2048, signal: options.signal, fetchImpl: options.fetchImpl, config: options.config });
+    const result = await completeWithCandidates(
+      [
+        { role: 'system', content: '你是资料归档员。只输出一个具体、准确的中文文件名短语，不含日期、扩展名、引号或说明。根据正文核心内容提炼，不照搬原文件名；保留关键对象与主题，不臆造事实，避免“转换结果”“文档”“资料”等空泛名称。' },
+        { role: 'user', content: `原文件名：${name}\n\n转换后的 Markdown 正文：\n${markdown.slice(0, 16_000)}` },
+      ],
+      candidates,
+      { maxTokens: 2048, signal: options.signal, fetchImpl: options.fetchImpl, onProgress: options.onProgress, stage: '提炼文件名' },
+    );
     return coreTitle(markdown, result.text, name.replace(/\.[^.]+$/, ''));
   } catch (error) {
     options.signal?.throwIfAborted();
@@ -484,17 +748,35 @@ export async function convertInboxItem(
   const name = path.posix.basename(relPath);
   const ext = (name.split('.').pop() || '').toLowerCase();
 
+  // 提前准备资产父项 id：如果 Word 含内嵌图或正文含外链图，共用同一 parentId
+  const assetParentId = crypto.randomUUID();
+  const embeddedAssets: string[] = [];
+
   options.onProgress?.('读取原件');
-  const text = await extractInboxText(relPath);
+  const text = await extractInboxText(relPath, {
+    assetParentId: ext === 'docx' ? assetParentId : undefined,
+    onEmbeddedAsset: (assetRel) => {
+      embeddedAssets.push(assetRel);
+      notifySyncChange('file', assetRel);
+    },
+  });
+  const profile = detectDocumentProfile(ext, text);
   const { chunks, truncated } = chunkText(text);
+  const candidates = options.config
+    ? (options.config.apiKey?.trim() ? [{ config: options.config, label: '指定模型' }] : [])
+    : inboxEditorCandidates();
 
   const outputs: string[] = [];
   let model = '';
   try {
     for (let index = 0; index < chunks.length; index += 1) {
       options.signal?.throwIfAborted();
-      if (chunks.length > 1) options.onProgress?.('语义转换', `第 ${index + 1}/${chunks.length} 段`);
-      else options.onProgress?.('语义转换');
+      if (chunks.length > 1) {
+        options.onProgress?.('语义转换', `${profileLabel(profile)} · 第 ${index + 1}/${chunks.length} 段`);
+      } else {
+        options.onProgress?.('语义转换', profileLabel(profile));
+      }
+      const previousContext = index > 0 ? buildPreviousContext(outputs) : undefined;
       const result = await convertChunk(
         {
           name,
@@ -503,8 +785,11 @@ export async function convertInboxItem(
           index: index + 1,
           total: chunks.length,
           truncated,
+          profile,
+          previousContext,
         },
         chunks[index],
+        candidates,
         options
       );
       model = result.model || model;
@@ -513,7 +798,6 @@ export async function convertInboxItem(
   } catch (error) {
     options.signal?.throwIfAborted();
     if (error instanceof ModelOutputTruncatedError) {
-      // 拆分重试后仍被截断：说清原因与可走的路，而不是把「模型没有返回内容」原样甩给用户
       throw new InboxConvertError(
         `模型输出多次被截断，转换未完成：${error.message}。这份文件的内容过于密集，可改用「让 Agent 处理」入口，或先把原件拆分（例如按工作表/章节另存）再转换`
       );
@@ -521,18 +805,24 @@ export async function convertInboxItem(
     throw error;
   }
 
-  const body = outputs.join('\n\n');
-  // 微信等图床的图片外链在应用内（带本机 Referer）会返回防盗链占位图：转换产物阶段就把
-  // 它们下载成本地资产并改写成 /media/...，不要等到入库成页面后才由 remoteImages 补。
+  const body = mergeConvertedChunks(outputs);
   options.onProgress?.('整理配图', '把正文图片下载到本地');
-  const localized = await localizeInboxMarkdown(body, { signal: options.signal });
+  const localized = await localizeInboxMarkdown(body, {
+    parentId: embeddedAssets.length ? assetParentId : undefined,
+    signal: options.signal,
+  });
+  const finalParentId = localized.parentId || (embeddedAssets.length ? assetParentId : null);
   const title = await suggestCoreTitle(name, localized.markdown, options);
   options.signal?.throwIfAborted();
+  const extraFrontmatter: Record<string, string> = {
+    转换模式: profileLabel(profile),
+  };
+  if (finalParentId) extraFrontmatter.id = finalParentId;
   const written = writeInboxMarkdown(relPath, localized.markdown, undefined, {
     model,
     truncated,
     title,
-    ...(localized.parentId ? { extraFrontmatter: { id: localized.parentId } } : {}),
+    extraFrontmatter,
   });
   return {
     derivedPath: written.derivedPath,
@@ -658,8 +948,6 @@ export function adoptInboxItem(relPath: string): InboxAdoptResult {
   const target = uniqueRawPath(stemOf(derived));
   const targetAbs = safeJoin(target);
   fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
-  // 入库后它就是原始资料：正文不再重复一级标题（标题已在文件名与 frontmatter 里，见 lib/rawBody.ts）。
-  // 产物留在收集箱时保持原样；这里只改正文，frontmatter 头逐字节保留，不重新序列化 YAML。
   const { head, body } = splitFrontmatter(fs.readFileSync(safeJoin(derived), 'utf8'));
   fs.writeFileSync(targetAbs, `${head}${stripLeadingHeading(body).replace(/^\n+/, '')}`, 'utf8');
   noteAppWrite(targetAbs);
