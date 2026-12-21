@@ -117,6 +117,10 @@ assert.ok(script.includes('function Find-InstalledExe'), '必须按注册表/标
 assert.ok(script.includes('InstallLocation'), '必须读注册表的 InstallLocation');
 assert.ok(script.includes('正在启动新版 Engram'), '安装成功要有「正在启动新版」这一步');
 assert.ok(script.includes('VersionInfo.ProductVersion'), '必须用安装后的版本号兜底确认装没装上');
+assert.ok(
+  script.includes('Start-Process -FilePath $target -WindowStyle Normal'),
+  '安装完成后拉起新版 Engram 必须显式 -WindowStyle Normal，防止卡片最小化时把新版也最小化打开',
+);
 
 // 9. 排障日志：脚本启动与顶层终止错误必须落日志（否则失败只剩下一个退出码）
 assert.ok(script.includes('script start (pid '), '脚本一启动就要写日志，证明 PowerShell 真的执行了');

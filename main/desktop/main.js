@@ -71,7 +71,7 @@ const processTree = require('./scripts/lib/process-tree');
 // 标题栏窗口按钮由谁绘制：新前端产物自绘，旧产物（更新半途失败）回退原生 titleBarOverlay。
 // 见 lib/window-chrome.js；单测在 scripts/tests/window-chrome.test.js。
 const windowChrome = require('./lib/window-chrome');
-// 源码更新重启参数（保留/丢弃 --silent-start、丢弃 engram:// 深链），单测见 scripts/tests/relaunch-args.test.js
+// 源码更新重启参数（丢弃 --silent-start 与 engram:// 深链，确保更新后自动打开主窗），单测见 scripts/tests/relaunch-args.test.js
 const relaunchArgsLib = require('./lib/relaunch-args');
 // 源码更新 vite 构建参数与失败摘要提炼（单测见 scripts/tests/web-build-fallback.test.js）
 const webBuildLib = require('./lib/web-build');
@@ -490,7 +490,16 @@ function createWindow({ silent = false } = {}) {
   // 启动计时：窗口首次可绘制 + 页面加载完成。did-finish-load 会对启动页（data:）和主界面（http:）
   // 各触发一次：启动页给 splash 标记；主界面（HTML + JS/CSS 资源全部就绪）即 `ui-loaded`，
   // 也是「用户终于看到界面」的终点，此时输出总耗时摘要。错误页同为 data:，不会误报 ui-loaded。
-  win.once('ready-to-show', () => startupMark('window-painted'));
+  win.once('ready-to-show', () => {
+    startupMark('window-painted');
+    // 非静默启动（含软件更新完成后的自动重启）：显式还原、显示并聚焦主窗，
+    // 防止更新小窗/交接终端被最小化时 Windows 继承最小化窗口态或把新窗压在后台。
+    if (!silent && win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
   win.webContents.on('did-finish-load', () => {
     if (!win || win.isDestroyed()) return;
     if (!/^https?:/i.test(win.webContents.getURL())) {
@@ -2645,8 +2654,7 @@ function handOffSourceUpdate(options = {}) {
     const root = sourceInstallRoot();
     const args = root ? ['--root', root] : ['--app-root', appRootDir];
     if (options.skipPull) args.push('--skip-pull');
-    // 静默启动（开机自启到托盘）的实例更新后要回到托盘，不能把主窗弹出来
-    if (options.silentStart) args.push('--silent-start');
+    // 更新完成后一律自动打开主窗口，不再把开机自启的 --silent-start 传递下去
     const child = fork(path.join(__dirname, 'scripts', 'update-handoff-launcher.js'), args, {
       detached: true,
       stdio: 'ignore',
@@ -3326,7 +3334,7 @@ async function runSourceUpdate() {
         ? '> 运行时升级要先退出应用：将打开「Engram 更新」窗口完成，完成后自动启动'
         : '> 首次更新需补齐开发依赖（仅此一次，后续应用内直接更新）：将打开「Engram 更新」窗口完成，完成后自动启动',
     );
-    if (!(await handOffSourceUpdate({ skipPull: true, silentStart: SILENT_START }))) {
+    if (!(await handOffSourceUpdate({ skipPull: true }))) {
       failUpdateProgress('无法启动更新脚本，请手动运行 ' + scriptRel);
       return {
         ok: false,
@@ -3383,8 +3391,8 @@ async function runSourceUpdate() {
   }
   setUpdateStep('完成，正在启动新版本…');
   appendUpdateLog('> 更新完成');
-  // 静默启动的实例更新后继续回托盘；engram:// 深链不带过去（见 lib/relaunch-args.js）
-  app.relaunch({ args: relaunchArgsLib.relaunchArgsForSourceUpdate(process.argv, { silentStart: SILENT_START }) });
+  // 软件更新完成后一律自动打开主窗口，丢弃 --silent-start 与 engram:// 深链（见 lib/relaunch-args.js）
+  app.relaunch({ args: relaunchArgsLib.relaunchArgsForSourceUpdate(process.argv) });
   app.exit(0);
   return { ok: true, restarting: true };
 }
