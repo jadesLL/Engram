@@ -218,30 +218,7 @@ export interface TogglePluginBody {
   enabled: boolean;
 }
 
-/* ===== 1.4 Agent 预设 ===== */
-
-export interface PresetItemPayload {
-  id: string;
-  title: string;
-  description: string;
-  tag?: string;
-  /** 预设加载失败的原因（BFF 透传 dsh 的 broken 字段） */
-  broken?: string;
-}
-
-export interface PresetsPayload {
-  writable: boolean;
-  selected: string;
-  revision: number;
-  presets: PresetItemPayload[];
-}
-
-export interface SetDefaultPresetBody {
-  id: string;
-  expectedRevision: number;
-}
-
-/* ===== 1.5 高级 ===== */
+/* ===== 1.4 高级 ===== */
 
 export interface AdvancedPayload {
   writable: boolean;
@@ -320,16 +297,6 @@ export async function patchPluginConfig(cardKey: string, body: PatchPluginConfig
 
 export async function togglePlugin(body: TogglePluginBody): Promise<PluginsPayload> {
   const { data } = await api.patch<PluginsPayload>('/api/agent-console/plugins/toggle', body);
-  return data;
-}
-
-export async function getPresets(): Promise<PresetsPayload> {
-  const { data } = await api.get<PresetsPayload>('/api/agent-console/presets');
-  return data;
-}
-
-export async function putDefaultPreset(body: SetDefaultPresetBody): Promise<PresetsPayload> {
-  const { data } = await api.put<PresetsPayload>('/api/agent-console/presets/default', body);
   return data;
 }
 

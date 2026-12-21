@@ -83,15 +83,6 @@
             @conflict="reloadSection('plugins')"
             @retry="reloadSection('plugins')"
           />
-          <PresetsPanel
-            v-show="active === 'presets'"
-            :payload="payloads.presets"
-            :loading="loadings.presets"
-            :error="errors.presets"
-            @saved="payloads.presets = $event"
-            @conflict="reloadSection('presets')"
-            @retry="reloadSection('presets')"
-          />
           <AdvancedPanel
             v-show="active === 'advanced'"
             :payload="payloads.advanced"
@@ -113,7 +104,6 @@ import Icon from '../components/Icon.vue';
 import AdvancedPanel from '../components/agentConsole/AdvancedPanel.vue';
 import ModelsPanel from '../components/agentConsole/ModelsPanel.vue';
 import PluginsPanel from '../components/agentConsole/PluginsPanel.vue';
-import PresetsPanel from '../components/agentConsole/PresetsPanel.vue';
 import { notify } from '../lib/notify';
 import { useRuntimeCapabilities } from '../lib/capabilities';
 import {
@@ -122,13 +112,11 @@ import {
   getConsoleStatus,
   getModels,
   getPlugins,
-  getPresets,
   restartConsole,
   type AdvancedPayload,
   type ConsoleStatusPayload,
   type ModelsPayload,
   type PluginsPayload,
-  type PresetsPayload,
 } from '../lib/agentConsoleApi';
 import {
   consoleStateLabel,
@@ -137,13 +125,12 @@ import {
   normalizeConsoleState,
   normalizeModels,
   normalizePlugins,
-  normalizePresets,
 } from '../lib/agentConsoleUi';
 
 /**
  * 内置 Agent 控制台（整页）：顶栏状态 + 左侧分区 + 右侧面板。
  *
- * 数据流：本视图统一持有 status 与四份 payload（首屏并行拉取；切 tab 不重新请求），
+ * 数据流：本视图统一持有 status 与三份 payload（首屏并行拉取；切 tab 不重新请求），
  * 各面板只做表单与写操作，写接口返回的完整 payload 经 saved 事件回传；
  * 409（revision 冲突）时由这里重新拉取对应分区的数据，面板负责提示。
  *
@@ -151,7 +138,7 @@ import {
  * 交出滚动权）：本视图 height:100%，右侧 .console-main 自己滚；≤768px 退回整页滚动。
  */
 
-type SectionKey = 'models' | 'plugins' | 'presets' | 'advanced';
+type SectionKey = 'models' | 'plugins' | 'advanced';
 
 interface ConsoleTab {
   key: SectionKey;
@@ -162,7 +149,6 @@ interface ConsoleTab {
 const TABS: ConsoleTab[] = [
   { key: 'models', label: '模型', icon: 'ai' },
   { key: 'plugins', label: '搜索与工具', icon: 'plug' },
-  { key: 'presets', label: '专精模式', icon: 'compass' },
   { key: 'advanced', label: '高级', icon: 'wrench' },
 ];
 
@@ -242,19 +228,16 @@ const statusBusy = ref(false);
 const payloads = reactive({
   models: null as ModelsPayload | null,
   plugins: null as PluginsPayload | null,
-  presets: null as PresetsPayload | null,
   advanced: null as AdvancedPayload | null,
 });
 const loadings = reactive<Record<SectionKey, boolean>>({
   models: false,
   plugins: false,
-  presets: false,
   advanced: false,
 });
 const errors = reactive<Record<SectionKey, string>>({
   models: '',
   plugins: '',
-  presets: '',
   advanced: '',
 });
 
@@ -280,7 +263,7 @@ function backToSettings(): void {
 
 function selectTab(key: SectionKey): void {
   active.value = key;
-  // 四个面板共用一根滚动条：切分区回到顶部，避免带着上一个分区的滚动位置进入新面板
+  // 三个面板共用一根滚动条：切分区回到顶部，避免带着上一个分区的滚动位置进入新面板
   if (mainEl.value) mainEl.value.scrollTop = 0;
   if (!payloads[key]) void loadSection(key);
 }
@@ -293,7 +276,6 @@ async function loadSection(key: SectionKey, force = false): Promise<void> {
   try {
     if (key === 'models') payloads.models = normalizeModels(await getModels());
     else if (key === 'plugins') payloads.plugins = normalizePlugins(await getPlugins());
-    else if (key === 'presets') payloads.presets = normalizePresets(await getPresets());
     else payloads.advanced = normalizeAdvanced(await getAdvanced());
   } catch (error) {
     errors[key] = errorMessage(error, '读取配置失败');

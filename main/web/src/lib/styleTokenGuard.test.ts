@@ -31,7 +31,6 @@ const BASELINE: ReadonlyArray<readonly [string, number, number]> = [
   ['components/agentConsole/ConsoleField.vue', 1, 0],
   ['components/agentConsole/ModelsPanel.vue', 7, 0],
   ['components/agentConsole/PluginsPanel.vue', 7, 0],
-  ['components/agentConsole/PresetsPanel.vue', 4, 0],
   ['components/AppContextMenu.vue', 3, 0],
   ['components/AssetDrawer.vue', 8, 2],
   ['components/BackTrailMenu.vue', 2, 0],

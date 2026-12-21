@@ -376,9 +376,9 @@ test('安卓端 Agent 与自动化：能力位、窄代理与服务端成员鉴�
     const proxy = new RegExp('proxy(?:Agent|Hub)\\("[A-Z]+",\\s*"' + route);
     assert.match(localServer, proxy, '安卓本地服务缺 ' + label + ' 的窄代理（' + route + '）');
   }
-  // 控制台 18 条路由全部经 proxyAgent 转发（手机不跑 dsh，只能远程配置中枢）
+  // 控制台 15 条路由全部经 proxyAgent 转发（手机不跑 dsh，只能远程配置中枢）
   const consoleProxies = localServer.match(/proxyAgent\("[A-Z]+",\s*"\/api\/agent-console\//g) || [];
-  assert.ok(consoleProxies.length >= 18, 'Agent 控制台窄代理不足 18 条：手机端部分配置项会 404');
+  assert.ok(consoleProxies.length >= 15, 'Agent 控制台窄代理不足 15 条：手机端部分配置项会 404');
   // video-config 走中枢代理（proxyHub），dream / guide 走 Agent 代理（proxyAgent）
   assert.match(localServer, /get\("\/api\/settings\/video-config"\)[\s\S]{0,120}?proxyHub\("GET"/, '视频模型配置没走中枢代理：手机上读到的是空配置');
   assert.match(localServer, /put\("\/api\/settings\/video-config"\)[\s\S]{0,160}?proxyHub\("PUT"/, '视频模型配置保存没走中枢代理：手机上保存会写空');

@@ -348,22 +348,6 @@ function pluginsPayload() {
   };
 }
 
-function presetsPayload() {
-  return {
-    writable: false,
-    selected: 'engram-knowledge',
-    revision: configRevision,
-    presets: [
-      {
-        id: 'engram-knowledge',
-        title: 'Engram 知识大脑专精模式',
-        description: '进程内直连知识库工具、证据校验门禁、客户调研与梦境思考，无通用编程底座冗余。',
-        tag: '内置默认',
-      },
-    ],
-  };
-}
-
 function advancedPayload() {
   const registry = resolveNativeToolRegistry();
   return {
@@ -653,16 +637,6 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
     }
     return pluginsPayload();
   });
-
-  app.get('/api/agent-console/presets', async () => presetsPayload());
-
-  app.put('/api/agent-console/presets/default', async () => presetsPayload());
-
-  app.get('/api/agent-console/presets/:id', async () => ({
-    id: 'engram-knowledge',
-    title: 'Engram 知识大脑专精模式',
-    description: '进程内直连知识库工具、证据校验门禁、客户调研与梦境思考。',
-  }));
 
   app.get('/api/agent-console/advanced', async () => advancedPayload());
 

@@ -651,21 +651,6 @@ export interface ConsolePluginsPayload {
   inventory: ConsolePluginEntry[];
 }
 
-export interface ConsolePreset {
-  id: string;
-  title: string;
-  description: string;
-  tag?: string;
-  broken?: string;
-}
-
-export interface ConsolePresetsPayload {
-  writable: boolean;
-  selected: string;
-  revision: number;
-  presets: ConsolePreset[];
-}
-
 export interface SpeechProtocol {
   id: string;
   label: string;

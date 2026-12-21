@@ -170,7 +170,8 @@ COPY desktop/package.json /engram-manifests/desktop/
 # Root test commands and desktop release versions do not change dependencies.
 # Keep every other field strict, and require byte-identical locks/workspace/dependency manifests.
 RUN for file in pnpm-lock.yaml pnpm-workspace.yaml server/package.json web/package.json; do cmp "$file" "/engram-manifests/$file" || exit 1; done \
-  && node -e "const fs = require('node:fs'); const assert = require('node:assert/strict'); for (const [file, ignored] of [['package.json', 'scripts'], ['desktop/package.json', 'version']]) { const cached = JSON.parse(fs.readFileSync(file, 'utf8')); const source = JSON.parse(fs.readFileSync('/engram-manifests/' + file, 'utf8')); delete cached[ignored]; delete source[ignored]; assert.deepStrictEqual(source, cached, file + ' dependency requirements changed'); }"
+  && node -e "const fs = require('node:fs'); const assert = require('node:assert/strict'); for (const [file, ignored] of [['package.json', 'scripts'], ['desktop/package.json', 'version']]) { const cached = JSON.parse(fs.readFileSync(file, 'utf8')); const source = JSON.parse(fs.readFileSync('/engram-manifests/' + file, 'utf8')); delete cached[ignored]; delete source[ignored]; assert.deepStrictEqual(source, cached, file + ' dependency requirements changed'); }" \
+  && rm -rf server/src server/dist web/src web/public web/dist desktop/lib desktop/scripts desktop/build mobile harmony installer scripts docs
 COPY . /app
 RUN rm -rf server/dist web/dist && pnpm build && pnpm typecheck && pnpm test
 EOF

@@ -1,6 +1,6 @@
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
-import { AgentModelRoute, AgentRunInfo, AgentStatus, AuthStatus, Capabilities, ConsoleModels, ConsolePluginsPayload, ConsolePresetsPayload, ConsoleStatus, ChatModelsPayload, ChatQuestion, ChatSession, ExistingReport, GraphPayload, ActiveRunsPayload, InboxAdoptResult, InboxAgentTaskResult, InboxConvertResult, InboxDerived, InboxListPayload, PageAssetsPayload, PageDetail, PageMeta, ResearchRules, ResearchTask, SearchHit, SessionGroup, SessionPolicy, SessionArrangeResult, SessionsOverview, SpeechAsrPayload, SpeechStatus, SyncInvitePayload, SyncPeersPayload, TaskBoardState, VideoSettings, UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload } from './Models';
+import { AgentModelRoute, AgentRunInfo, AgentStatus, AuthStatus, Capabilities, ConsoleModels, ConsolePluginsPayload, ConsoleStatus, ChatModelsPayload, ChatQuestion, ChatSession, ExistingReport, GraphPayload, ActiveRunsPayload, InboxAdoptResult, InboxAgentTaskResult, InboxConvertResult, InboxDerived, InboxListPayload, PageAssetsPayload, PageDetail, PageMeta, ResearchRules, ResearchTask, SearchHit, SessionGroup, SessionPolicy, SessionArrangeResult, SessionsOverview, SpeechAsrPayload, SpeechStatus, SyncInvitePayload, SyncPeersPayload, TaskBoardState, VideoSettings, UpdateCheckPayload, UpdateStatePayload, VideoConfigPayload } from './Models';
 
 const PATCH_METHOD: http.RequestMethod = 'PATCH' as http.RequestMethod;
 
@@ -366,17 +366,6 @@ export class HubClient {
     const body: ConsolePluginToggleBody = { kind: kind, id: id, enabled: enabled };
     const text = await this.json(PATCH_METHOD, '/api/agent-console/plugins/toggle', body);
     return JSON.parse(text) as ConsolePluginsPayload;
-  }
-
-  async consolePresets(): Promise<ConsolePresetsPayload> {
-    const text = await this.json(http.RequestMethod.GET, '/api/agent-console/presets');
-    return JSON.parse(text) as ConsolePresetsPayload;
-  }
-
-  async saveConsolePresetDefault(id: string, revision: number): Promise<ConsolePresetsPayload> {
-    const body: ConsolePresetDefaultBody = { id: id, expectedRevision: revision };
-    const text = await this.json(http.RequestMethod.PUT, '/api/agent-console/presets/default', body);
-    return JSON.parse(text) as ConsolePresetsPayload;
   }
 
   async syncPeers(): Promise<SyncPeersPayload> {
@@ -1004,11 +993,6 @@ interface ConsolePluginToggleBody {
   kind: string;
   id: string;
   enabled: boolean;
-}
-
-interface ConsolePresetDefaultBody {
-  id: string;
-  expectedRevision: number;
 }
 
 interface SyncInviteBody {

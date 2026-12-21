@@ -59,7 +59,7 @@
       </template>
     </SettingsGroup>
 
-    <!-- 内置 Agent 控制台：Engram 原生整页（模型 / 插件 / Agent 预设 / 高级），入口卡只保留状态条与打开按钮。
+    <!-- 内置 Agent 控制台：Engram 原生整页（模型 / 搜索与工具 / 高级），入口卡只保留状态条与打开按钮。
          它是「内置 Agent」的配置入口，紧跟在卡片之后、自动化插槽之前——导航顺序 = 页面顺序。
          能力位 agentConsole 为假时不渲染（手机未绑定中枢时整个 Agent 大类本来就不出现，这里只是兜底）。 -->
     <AgentConsolePanel v-if="capabilities.features.agentConsole" />

@@ -12,8 +12,6 @@ import type {
   PluginFieldPayload,
   PluginInventoryItemPayload,
   PluginsPayload,
-  PresetItemPayload,
-  PresetsPayload,
   SelectOption,
 } from './agentConsoleApi';
 import { consoleStateLabel, formatStartedAt } from './agentConsole.ts';
@@ -408,37 +406,7 @@ export function inventoryStatusLabel(status: string, enabled = false): { text: s
   return enabled ? { text: '已启用', tone: 'ok' } : { text: '已停用', tone: 'muted' };
 }
 
-/* ── 1.4 Agent 预设 ───────────────────────────────────── */
-
-function normalizePreset(value: unknown): PresetItemPayload | null {
-  const source = record(value);
-  const id = trimmed(source.id);
-  if (!id) return null;
-  const preset: PresetItemPayload = {
-    id,
-    title: trimmed(source.title) || id,
-    description: trimmed(source.description),
-  };
-  const tag = trimmed(source.tag);
-  if (tag) preset.tag = tag;
-  const broken = trimmed(source.broken);
-  if (broken) preset.broken = broken;
-  return preset;
-}
-
-export function normalizePresets(raw: unknown): PresetsPayload {
-  const source = record(raw);
-  return {
-    writable: source.writable === true,
-    selected: trimmed(source.selected),
-    revision: revision(source.revision),
-    presets: Array.isArray(source.presets)
-      ? source.presets.map(normalizePreset).filter((item): item is PresetItemPayload => item != null)
-      : [],
-  };
-}
-
-/* ── 1.5 高级 ─────────────────────────────────────────── */
+/* ── 1.4 高级 ─────────────────────────────────────────── */
 
 export function normalizeAdvanced(raw: unknown): AdvancedPayload {
   const source = record(raw);

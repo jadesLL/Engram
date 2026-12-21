@@ -111,7 +111,7 @@
         v-if="capabilities.features.agentConsole"
         class="btn icon agent-settings"
         type="button"
-        v-tooltip="'内置 Agent 设置：模型 / 插件 / Agent 预设'"
+        v-tooltip="'内置 Agent 设置：模型 / 搜索与工具 / 高级'"
         aria-label="内置 Agent 设置"
         @click="openAgentSettings"
       >

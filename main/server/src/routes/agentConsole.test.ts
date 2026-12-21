@@ -42,7 +42,6 @@ test('控制台配置面未登录一律 401', async () => {
   for (const [method, url] of [
     ['GET', '/api/agent-console/models'],
     ['GET', '/api/agent-console/plugins'],
-    ['GET', '/api/agent-console/presets'],
     ['GET', '/api/agent-console/advanced'],
     ['GET', '/api/agent-console/settings/web'],
     ['PUT', '/api/agent-console/models/default'],
