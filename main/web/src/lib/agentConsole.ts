@@ -12,10 +12,16 @@ export interface ConsoleStatusLike {
   error: string;
 }
 
-/** 内置 Agent 卡片顶部摘要：dsh 版本 + profile，取不到显示「未知」 */
-export function agentRuntimeSummary(status: { agentVersion?: unknown; profile?: unknown } | null | undefined): string {
+/** 内置 Agent 卡片顶部摘要：原生引擎显示 Engram 原生引擎，兼容历史 dsh 字段 */
+export function agentRuntimeSummary(
+  status: { agentVersion?: unknown; profile?: unknown; engine?: unknown } | null | undefined,
+): string {
   const version = String(status?.agentVersion ?? '').trim() || '未知';
   const profile = String(status?.profile ?? '').trim() || '未知';
+  const engine = String(status?.engine ?? '').trim();
+  if (engine === 'engram-native' || profile === 'native') {
+    return `Engram 原生引擎 ${version}`;
+  }
   return `dsh ${version} · profile ${profile}`;
 }
 

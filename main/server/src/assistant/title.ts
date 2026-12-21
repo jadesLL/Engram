@@ -1,5 +1,6 @@
 import { getAgentConfig, type AgentConfig } from './config.js';
 import { customRoute } from './agentSettings.js';
+import { resolveNativeModelEndpoint } from './nativeConfig.js';
 
 /**
  * 内置 Agent 的会话自动命名。
@@ -211,7 +212,21 @@ export async function generateSessionTitle(
 ): Promise<string | null> {
   const usable = history.filter((item) => flatten(item.content));
   if (!usable.length) return null;
-  const request = titleRequest(deps.config ?? getAgentConfig(), buildTitlePrompt(usable));
+  let effectiveConfig = deps.config;
+  if (!effectiveConfig) {
+    const endpoint = resolveNativeModelEndpoint();
+    if (endpoint) {
+      effectiveConfig = {
+        apiKey: endpoint.apiKey,
+        baseUrl: endpoint.provider === 'deepseek-official' && endpoint.baseUrl === OFFICIAL_BASE_URL ? undefined : endpoint.baseUrl,
+        api: endpoint.api,
+        model: endpoint.model,
+      };
+    } else {
+      effectiveConfig = getAgentConfig();
+    }
+  }
+  const request = titleRequest(effectiveConfig, buildTitlePrompt(usable));
   if (!request) return null;
   const fetchImpl = deps.fetchImpl ?? fetch;
   try {

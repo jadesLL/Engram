@@ -3,7 +3,7 @@
     <header class="panel-head">
       <div>
         <h3>高级</h3>
-        <p>会话日志上传开关与内置 Agent 控制台的诊断信息。这里的操作只影响本机的 dsh 控制台进程。</p>
+        <p>内置 Agent 原生进程内引擎的运行状态与诊断信息；配置存于本地 SQLite，无需独立子进程。</p>
       </div>
       <span v-if="payload && !payload.writable" class="readonly-badge">只读</span>
     </header>
@@ -27,56 +27,32 @@
         <span>当前环境不允许修改高级设置：以下内容仅供查看。</span>
       </p>
 
-      <!-- Session Log -->
-      <article class="console-card">
-        <div class="card-head">
-          <div>
-            <h4>会话日志</h4>
-            <p>在使用官方模型 API 时上传 Session Log，帮助改进 DeepSeek 模型与产品。</p>
-          </div>
-        </div>
-        <div class="card-body">
-          <div class="setting-line">
-            <div class="setting-copy">
-              <strong>在使用官方模型 API 时上传 Session Log</strong>
-              <span>开启后随官方模型 API 请求向 DeepSeek 上传会话日志；只影响之后发起的对话。</span>
-            </div>
-            <label class="switch-control">
-              <input
-                type="checkbox"
-                :checked="sessionLogEnabled"
-                :disabled="!writable || savingSessionLog"
-                @change="toggleSessionLog"
-              />
-              <span aria-hidden="true"></span>
-              <em>{{ savingSessionLog ? '保存中…' : sessionLogEnabled ? '已开启' : '已关闭' }}</em>
-            </label>
-          </div>
-        </div>
-      </article>
-
       <!-- 诊断 -->
       <article class="console-card">
         <div class="card-head">
           <div>
-            <h4>控制台诊断</h4>
-            <p>dsh 运行目录与上游连接信息；刷新、重启或停止请使用右上角操作栏。</p>
+            <h4>引擎诊断</h4>
+            <p>Engram 原生进程内 Agent 引擎的数据目录与运行状态。</p>
           </div>
         </div>
         <div class="card-body">
           <div class="diag-rows">
             <div class="diag-row">
-              <span>DSH_HOME</span>
+              <span>运行引擎</span>
+              <strong class="diag-value">{{ status?.dshVersion || 'Engram Native 1.0.0' }}</strong>
+            </div>
+            <div class="diag-row">
+              <span>数据目录</span>
               <strong class="diag-value path">{{ home || '未知' }}</strong>
             </div>
             <div class="diag-row">
-              <span>上游就绪</span>
+              <span>引擎状态</span>
               <strong class="diag-value" :class="status?.upstreamReady ? 'state-ok' : 'state-muted'">
-                {{ status?.upstreamReady ? '已就绪' : '未就绪' }}
+                {{ status?.upstreamReady ? '已就绪（进程内常驻）' : '未就绪' }}
               </strong>
             </div>
             <div v-if="status?.origin" class="diag-row">
-              <span>访问地址</span>
+              <span>服务地址</span>
               <strong class="diag-value path">{{ status.origin }}</strong>
             </div>
             <div v-if="status?.error && !status.running" class="diag-row">
@@ -85,7 +61,7 @@
             </div>
           </div>
           <p class="faint small diag-foot">
-            控制台空闲 30 分钟会自动关闭，下次打开本页或发起读写时会自动拉起；当前页面不需要时也可以手动停止。
+            原生引擎直接运行在 Engram 服务进程内，零外部子进程开销；模型与联网搜索配置存于本地 SQLite，保存后立即对下一轮对话生效。
           </p>
         </div>
       </article>
@@ -94,20 +70,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed } from 'vue';
 import Icon from '../Icon.vue';
-import { notify } from '../../lib/notify';
 import {
-  errorMessage,
-  putSessionLog,
   type AdvancedPayload,
   type ConsoleStatusPayload,
 } from '../../lib/agentConsoleApi';
-import { normalizeAdvanced, revisionConflict } from '../../lib/agentConsoleUi';
+import { normalizeAdvanced } from '../../lib/agentConsoleUi';
 
 /**
- * 高级面板：Session Log 开关 + 控制台诊断。
- * 运行状态、版本、启动时间与刷新/重启/停止按钮已在控制台顶栏常驻，这里只保留顶栏没有的诊断详情。
+ * 高级面板：Engram 原生进程内 Agent 引擎诊断信息。
  */
 
 const props = defineProps<{
@@ -118,53 +90,11 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: 'saved', payload: AdvancedPayload): void;
-  (e: 'conflict'): void;
   (e: 'retry'): void;
 }>();
 
 const data = computed<AdvancedPayload>(() => props.payload ?? normalizeAdvanced(null));
-const writable = computed(() => props.payload?.writable === true);
 const home = computed(() => data.value.console.home);
-
-/** 开关的乐观值：请求返回前先按用户操作显示，失败回滚为服务端值 */
-const sessionLogOverride = ref<boolean | null>(null);
-const savingSessionLog = ref(false);
-const sessionLogEnabled = computed(
-  () => sessionLogOverride.value ?? data.value.sessionLog.enabled,
-);
-
-watch(
-  () => props.payload,
-  () => {
-    sessionLogOverride.value = null;
-  },
-);
-
-async function toggleSessionLog(): Promise<void> {
-  if (!writable.value || savingSessionLog.value) return;
-  const current = props.payload;
-  if (!current) return;
-  const nextEnabled = !sessionLogEnabled.value;
-  sessionLogOverride.value = nextEnabled;
-  savingSessionLog.value = true;
-  try {
-    const next = await putSessionLog({ enabled: nextEnabled, expectedRevision: current.sessionLog.revision });
-    sessionLogOverride.value = null;
-    emit('saved', normalizeAdvanced(next));
-    notify.success(nextEnabled ? '已开启 Session Log 上传' : '已关闭 Session Log 上传');
-  } catch (error) {
-    sessionLogOverride.value = null;
-    if (revisionConflict(error)) {
-      notify.error('配置已在别处被修改，已刷新为最新版本，请重试');
-      emit('conflict');
-    } else {
-      notify.error(errorMessage(error, '保存失败'));
-    }
-  } finally {
-    savingSessionLog.value = false;
-  }
-}
 </script>
 
 <style scoped>

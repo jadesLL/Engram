@@ -1,12 +1,13 @@
-# 内置 Agent 控制台：Engram 原生界面 + DSH 配置后端
+# 内置 Agent 控制台：Engram 原生界面 + 原生进程内引擎
 
-> 2026-10-23 起：控制台从「iframe 嵌 DeepSeek Harness 网页」改为 **Engram 原生整页**（模型 / 插件 / Agent 预设 / 高级），
-> 配置数据仍由随包 dsh 进程持有，服务端 BFF 通过 DSH 自己的 HTTP RPC 读写。
-> 聊天抽屉界面保持不变；设置页保留「内置 Agent 控制台」入口卡。
+> **2026-12 全面去 DSH 化升级**：内置 Agent 已从外部 `@deepseek-ai/dsh` 子进程全面重构为 **Engram 原生进程内专精引擎**（`server/src/assistant/nativeRuntime.ts` + `nativeConfig.ts` + `llmStream.ts` + `nativeTools.ts` + `webTools.ts` + `contextCompaction.ts`）。
+> - **配置真源**：模型提供商、API Key、联网搜索（博查 / Tavily / Serper / Exa / SearXNG + 免 Key 公共网页检索兜底）与推理循环参数全部直存 SQLite（`native_agent_models` / `native_agent_search` / `native_agent_runtime`），首次启动自动一次性迁移旧 `$DSH_HOME` 凭据与配置。
+> - **零子进程**：不再拉起 `dsh web` 或随包 `node.exe`，所有 `/api/agent-console/*` 路由保持与 Android / 鸿蒙端窄代理 100% 兼容，直接毫秒级读写 SQLite。
+> - **真流式 + 专精工具**：原生多协议流式客户端直接推送逐字正文与思考流，`AbortController` 即时中断；工具层在进程内直连知识库、收集箱、核名、客户调研与讯飞办公本，只读模式直接从工具注册层屏蔽写操作。
 
-## 为什么做这个
+## 演进背景
 
-内置 Agent 由随包依赖 `@deepseek-ai/dsh` 驱动。之前把 DSH 的 Web 界面直接塞进 iframe：
+早期版本内置 Agent 曾依赖外部 `@deepseek-ai/dsh` 并把 DSH 的 Web 界面塞进 iframe：
 
 - 在桌面端「在新标签打开」会被 Electron 的主进程收口到系统浏览器（没有 Engram 登录 cookie），显示「未授权」；
 - 网页的交互、主题、滚动与 Engram 割裂，手机上更是没法用；
@@ -30,12 +31,11 @@ DSH 仍是唯一配置真源：控制台里改的模型/插件，聊天抽屉下
 浏览器（Vue3 原生页面 /settings/agent-console）
   │  Engram 登录态 / Agent 令牌（桌面、网页）或同步成员令牌（手机经窄代理）
   ▼
-Fastify：/api/agent-console/* BFF（routes/agentConsole.ts）
-  │  ① 服务端用浏览器 Host/Origin 向 dsh 兑换 dsh-auth cookie（内存持有，token 不出服务端）
-  │  ② POST 127.0.0.1:<dsh web port>/api/<endpoint>，{type:"client-request",rpcId,method,payload:{args}} 信封
+Fastify：/api/agent-console/*（routes/agentConsole.ts）
+  │  直接读写 SQLite 配置真源（assistant/nativeConfig.ts），零子进程、零 RPC 代理
   ▼
-随包 dsh web 进程（assistant/agentConsole.ts 的 ensure/restart/stop + 空闲 30 分钟回收）
-  └─ 与聊天抽屉共用 profile / 凭据 / bundle 列表 → 控制台改动下一轮对话生效
+Engram 原生进程内引擎（assistant/nativeRuntime.ts）
+  └─ 聊天 Agent、编辑器就地 AI、自动取标题、视频理解、梦境思考与客户调研共用同一份配置
 ```
 
 - 传输层：`main/server/src/assistant/agentConsoleRpc.ts`（token→cookie 兑换、Host/Origin 围栏、401 重兑换一次、错误归一化、revision 冲突映射 409）；

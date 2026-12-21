@@ -7,22 +7,20 @@
         </button>
         <div class="head-text">
           <h2>Agent 控制台</h2>
-          <p>模型、插件与 Agent 预设：与聊天抽屉共用同一份 dsh 配置，保存后聊天 Agent 下一轮对话生效。</p>
+          <p>模型提供商、联网搜索与原生专精推理参数：保存后立即写入本机配置，聊天、就地 AI 与视频理解统一生效。</p>
         </div>
       </div>
       <div class="head-aside">
         <div class="state-line">
           <span class="state-dot" :class="`tone-${state.tone}`" aria-hidden="true" />
           <strong>{{ state.text }}</strong>
-          <span v-if="dshVersion" class="faint">dsh {{ dshVersion }}</span>
-          <span v-if="startedAtLabel" class="faint">启动于 {{ startedAtLabel }}</span>
+          <span v-if="dshVersion" class="faint">{{ dshVersion }}</span>
+          <span v-if="startedAtLabel" class="faint">就绪于 {{ startedAtLabel }}</span>
         </div>
         <div class="head-actions">
           <button class="btn small" type="button" :disabled="statusBusy" @click="refreshAll">
             {{ statusBusy ? '处理中…' : '刷新' }}
           </button>
-          <button class="btn small" type="button" :disabled="statusBusy" @click="restart">重启</button>
-          <button class="btn small" type="button" :disabled="statusBusy || !status?.running" @click="stop">停止</button>
         </div>
       </div>
     </header>
@@ -100,8 +98,6 @@
             :status="status"
             :loading="loadings.advanced"
             :error="errors.advanced"
-            @saved="payloads.advanced = $event"
-            @conflict="reloadSection('advanced')"
             @retry="reloadSection('advanced')"
           />
         </div>
@@ -128,7 +124,6 @@ import {
   getPlugins,
   getPresets,
   restartConsole,
-  stopConsole,
   type AdvancedPayload,
   type ConsoleStatusPayload,
   type ModelsPayload,
@@ -166,8 +161,8 @@ interface ConsoleTab {
 
 const TABS: ConsoleTab[] = [
   { key: 'models', label: '模型', icon: 'ai' },
-  { key: 'plugins', label: '插件', icon: 'plug' },
-  { key: 'presets', label: 'Agent 预设', icon: 'compass' },
+  { key: 'plugins', label: '搜索与工具', icon: 'plug' },
+  { key: 'presets', label: '专精模式', icon: 'compass' },
   { key: 'advanced', label: '高级', icon: 'wrench' },
 ];
 
@@ -237,8 +232,8 @@ const blockedTitle = computed(() => (
 ));
 const blockedBody = computed(() => (
   isAndroidLocal.value
-    ? '内置 Agent 运行在中枢设备上，手机不运行 dsh；绑定同步中枢后，就能在这里远程配置中枢的模型、插件与 Agent 预设（API Key 保存在中枢，不回显）。'
-    : '模型、插件与 Agent 预设只在运行 dsh 的桌面端 / Docker 服务端可用。'
+    ? '内置 Agent 运行在中枢设备上；绑定同步中枢后，就能在这里远程配置中枢的模型、联网搜索与运行时参数（API Key 保存在中枢，不回显）。'
+    : '模型、联网搜索与运行时配置只在桌面端 / Docker 服务端可用。'
 ));
 const status = ref<ConsoleStatusPayload | null>(null);
 const statusError = ref('');
@@ -275,7 +270,7 @@ const statusProblem = computed(() => {
   if (!current.running) {
     return current.error ? `控制台没能启动：${current.error}` : '控制台未启动，点「启动控制台」或「刷新」重试。';
   }
-  if (!current.upstreamReady) return '控制台进程已启动，但上游 dsh 还没就绪：稍等片刻后点「刷新」。';
+  if (!current.upstreamReady) return '内置 Agent 引擎尚未就绪：稍等片刻后点「刷新」。';
   return '';
 });
 
@@ -361,19 +356,6 @@ async function restart(): Promise<void> {
     const message = errorMessage(error, '控制台重启失败');
     statusError.value = message;
     notify.error(message);
-  } finally {
-    statusBusy.value = false;
-  }
-}
-
-async function stop(): Promise<void> {
-  if (statusBusy.value) return;
-  statusBusy.value = true;
-  try {
-    status.value = normalizeConsoleState(await stopConsole());
-    notify.success('控制台已停止');
-  } catch (error) {
-    notify.error(errorMessage(error, '控制台停止失败'));
   } finally {
     statusBusy.value = false;
   }

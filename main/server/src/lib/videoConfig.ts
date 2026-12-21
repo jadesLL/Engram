@@ -1,5 +1,6 @@
 import { getSetting, setSetting } from './db.js';
 import { bundledDshHome } from '../assistant/config.js';
+import { getNativeModelsConfig } from '../assistant/nativeConfig.js';
 import { AGENT_MODEL_CONFIG_KEY, parseAgentModelConfig, type SyncedAgentModelConfig } from './agentModelConfig.js';
 import {
   missingVideoModelFields,
@@ -123,8 +124,7 @@ function syncedModelConfig(): SyncedAgentModelConfig | null {
   }
 }
 
-function syncedVideoFallback(): VideoModelFallback {
-  const config = syncedModelConfig();
+function toVideoFallback(config: SyncedAgentModelConfig | null): VideoModelFallback {
   if (!config) return {};
   const providers: DshProvider[] = Object.entries(config.providers).map(([id, provider]) => ({
     id,
@@ -137,13 +137,23 @@ function syncedVideoFallback(): VideoModelFallback {
   return { providers, keys: config.keys };
 }
 
+function syncedVideoFallback(): VideoModelFallback {
+  return toVideoFallback(syncedModelConfig());
+}
+
 /**
- * 当前解析到的视频模型（每次实时读 dsh 配置；文件很小，读盘成本可忽略）。
- *
- * 本机已配置（provider + Key 齐全）时一律用本机；缺 Key 或本机根本没提供商时，
- * 用同步下来的同款配置兜底——对端只同步到了配置、dsh 还没重读时视频理解也能直接用。
+ * 当前解析到的视频模型：
+ *  1. 优先读取原生 SQLite 模型配置（nativeConfig）；
+ *  2. 兼容读取旧 `$DSH_HOME` 配置文件；
+ *  3. 本机未配 Key 时回退多端同步的 `agent_model_config`。
  */
 export function videoModelConfig(): VideoModelResolution {
+  const nativeConfig = getNativeModelsConfig();
+  const nativeFallback = toVideoFallback(nativeConfig);
+  const fromNative = resolveVideoModel('', nativeFallback);
+  if (fromNative.configured) {
+    return { ...fromNative, keySource: 'local' };
+  }
   const home = bundledDshHome();
   const local = resolveVideoModel(home);
   if (local.configured) return local;

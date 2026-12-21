@@ -1,7 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import { requireAuth } from './auth.js';
 import { bundledDshHome } from '../assistant/config.js';
-import { closeAllRuntimes } from '../assistant/dshRuntime.js';
+import { closeAllRuntimes } from '../assistant/nativeRuntime.js';
 import { getSetting, setSetting } from '../lib/db.js';
 import {
   DEFAULT_DOXENT_CONFIG,

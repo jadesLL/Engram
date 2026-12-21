@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { db, now } from '../lib/db.js';
 import { resolveOriginLabel, stampSessionOrigin } from '../sync/deviceLabel.js';
 import { addUsage, type UsageDto, type UsageStep } from './usage.js';
-import type { AgentModelRoute } from './agentModelRoute.js';
+import type { AgentModelRoute } from './nativeConfig.js';
 
 /**
  * 内置 Agent 的持久层：复用库里既有的 assistant_* 表（v1.1 聊天功能的表结构，

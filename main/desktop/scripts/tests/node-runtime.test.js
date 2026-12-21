@@ -89,24 +89,22 @@ test('版本记录：读写往返（打包链用它判断是否已就绪）', ()
   assert.equal(fs.existsSync(path.join(dir, ...rt.BUNDLED_NODE_REL)), false, '记录不能顺手伪造 node.exe');
 });
 
-test('打包配置：extraResources 带 node.exe，asarUnpack 解包 server/**（真实 Node 读不了 asar）', () => {
-  assert.deepEqual(pkg.build.extraResources, [{ from: 'node/node.exe', to: 'node/node.exe' }]);
-  assert.ok(pkg.build.asarUnpack.includes('server/**'), 'asarUnpack 必须包含 server/**');
+test('打包配置：已切换原生进程内 Agent，不再携带随包 node.exe 或整棵解包 server/**', () => {
+  assert.equal(pkg.build.extraResources, undefined, '不再需要随包 extraResources node.exe');
+  assert.equal(pkg.build.asarUnpack.includes('server/**'), false, '不再需要整棵解包 server/**');
+  assert.ok(pkg.build.asarUnpack.some((p) => p.includes('better-sqlite3')), '仍需解包 better-sqlite3 原生模块');
 });
 
-test('打包链三块拼图都在源码里（main.js / CI / 手动 pack-asar）', () => {
-  const mainJs = readDesktop('main.js');
-  assert.ok(mainJs.includes('resolveNodeRuntime'), 'main.js 必须解析真实 Node');
-  assert.ok(mainJs.includes('ENGRAM_NODE_BIN'), 'main.js 必须把 Node 路径传给内嵌 server');
+test('打包链与依赖均已移除 @deepseek-ai/dsh 强制耦合（CI / 手动 pack-asar / server package.json）', () => {
+  const serverPkg = JSON.parse(fs.readFileSync(path.join(MAIN, 'server', 'package.json'), 'utf8'));
+  assert.equal(serverPkg.dependencies['@deepseek-ai/dsh'], undefined, 'server 不再依赖 @deepseek-ai/dsh');
+  assert.equal(serverPkg.dependencies['@deepseek-ai/dsh-sdk-client'], undefined, 'server 不再依赖 @deepseek-ai/dsh-sdk-client');
 
   const ci = fs.readFileSync(path.join(MAIN, 'scripts', 'build-desktop-ci.sh'), 'utf8');
-  assert.ok(ci.includes('prepare-node-runtime.js --download'), 'CI 必须准备随包 Node');
-  assert.ok(ci.includes('resources/node/node.exe'), 'CI 必须断言安装包里带了 node.exe');
-  assert.ok(ci.includes('app.asar.unpacked/server/node_modules/@deepseek-ai/dsh/lib/bin.js'), 'CI 必须断言 dsh 已解包');
+  assert.equal(ci.includes('@deepseek-ai/dsh/lib/bin.js'), false, 'CI 不再断言 dsh 解包路径');
 
   const packAsar = readDesktop('scripts', 'pack-asar.js');
-  assert.ok(packAsar.includes("unpackDir: 'server/**'"), '手动打包同样要解包 server/**');
-  assert.ok(packAsar.includes("'node', 'node.exe'"), '手动打包同样要放 resources/node/node.exe');
+  assert.equal(packAsar.includes("unpackDir: 'server/**'"), false, '手动打包不再整棵解包 server/**');
 });
 
 (async () => {
