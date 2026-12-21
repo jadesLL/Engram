@@ -1,12 +1,5 @@
 <template>
   <section class="settings-panel settings-native">
-    <div class="panel-head">
-      <div>
-        <h3>Agent 与自动化</h3>
-        <p>内置 Agent 与外部 Agent 的接入：Claude Code、Codex CLI、DeepSeek Harness、ZCode、Kimi Code CLI、WorkBuddy、Qoder 与 Antigravity（反重力）都通过 engram 命令读写知识库；一键接入只安装 skill 与 CLI 包装脚本。</p>
-      </div>
-    </div>
-
     <SettingsGroup
       anchor="agent-builtin"
       level="primary"
@@ -35,17 +28,6 @@
           <span class="value-text"><code>{{ status.workspace || '—' }}</code></span>
         </li>
       </ul>
-
-      <!-- 模型与插件在控制台里配：原来的链接蓝改为行尾幽灵按钮，主入口仍在下方控制台卡 -->
-      <div class="setting-row">
-        <div class="setting-copy">
-          <strong>模型与插件</strong>
-          <span>与聊天共用下方控制台配置。</span>
-        </div>
-        <div class="setting-actions">
-          <button class="btn ghost" type="button" @click="jumpToConsole">配置</button>
-        </div>
-      </div>
 
       <p v-if="status.legacyKey" class="setting-note tone-warn">
         检测到旧版模型 Key，已作为官方 Provider 凭据继续使用；建议到控制台重新配置。
@@ -133,7 +115,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { api } from '../../api';
 import { errorMessage } from '../../lib/agentConsoleApi';
 import { notify } from '../../lib/notify';
@@ -144,7 +126,6 @@ import {
   formatCliCommand,
   groupedCliCommands,
 } from '../../lib/cliReference';
-import { expandGroup } from '../../lib/settingsCollapse';
 import AgentCliSection from './AgentCliSection.vue';
 import AppSelect from '../ui/AppSelect.vue';
 import HelpTip from '../ui/HelpTip.vue';
@@ -172,17 +153,6 @@ const status = ref<any>({
   profile: '',
   console: { running: false },
 });
-
-/**
- * 「模型与插件」行尾的「配置」：跳到同页「内置 Agent 控制台」分组（anchor: agent-console）。
- * 跳法与二级导航一致（SettingsView.scrollToAnchor）：先展开分组再滚动。
- */
-function jumpToConsole(): void {
-  expandGroup('agent-console');
-  void nextTick(() => {
-    document.getElementById('agent-console')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  });
-}
 
 async function loadBuiltin() {
   try {

@@ -60,36 +60,14 @@
         <div class="card-head">
           <div>
             <h4>控制台诊断</h4>
-            <p>dsh 运行目录与进程状态；换访问地址或进程无响应时可以重启。</p>
-          </div>
-          <div class="diag-actions">
-            <button class="btn small" type="button" :disabled="busy" @click="emit('refresh-status')">
-              {{ busy ? '处理中…' : '刷新' }}
-            </button>
-            <button class="btn small" type="button" :disabled="busy" @click="emit('restart')">重启</button>
-            <button class="btn small" type="button" :disabled="busy || !status || !status.running" @click="emit('stop')">停止</button>
+            <p>dsh 运行目录与上游连接信息；刷新、重启或停止请使用右上角操作栏。</p>
           </div>
         </div>
         <div class="card-body">
           <div class="diag-rows">
             <div class="diag-row">
-              <span>运行状态</span>
-              <strong class="diag-value" :class="`state-${state.tone}`">
-                <span class="state-dot" :class="`tone-${state.tone}`" aria-hidden="true" />
-                {{ state.text }}
-              </strong>
-            </div>
-            <div class="diag-row">
-              <span>dsh 版本</span>
-              <strong class="diag-value">{{ dshVersion || '未知' }}</strong>
-            </div>
-            <div class="diag-row">
               <span>DSH_HOME</span>
               <strong class="diag-value path">{{ home || '未知' }}</strong>
-            </div>
-            <div class="diag-row">
-              <span>启动时间</span>
-              <strong class="diag-value">{{ startedAt || '—' }}</strong>
             </div>
             <div class="diag-row">
               <span>上游就绪</span>
@@ -125,11 +103,11 @@ import {
   type AdvancedPayload,
   type ConsoleStatusPayload,
 } from '../../lib/agentConsoleApi';
-import { consoleStateLabel, formatStartedAt, normalizeAdvanced, revisionConflict } from '../../lib/agentConsoleUi';
+import { normalizeAdvanced, revisionConflict } from '../../lib/agentConsoleUi';
 
 /**
  * 高级面板：Session Log 开关 + 控制台诊断。
- * 进程生命周期按钮（刷新/重启/停止）由父级执行（父级统一持有状态与 busy），这里只发事件。
+ * 运行状态、版本、启动时间与刷新/重启/停止按钮已在控制台顶栏常驻，这里只保留顶栏没有的诊断详情。
  */
 
 const props = defineProps<{
@@ -137,24 +115,17 @@ const props = defineProps<{
   status: ConsoleStatusPayload | null;
   loading: boolean;
   error: string;
-  busy: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'saved', payload: AdvancedPayload): void;
   (e: 'conflict'): void;
   (e: 'retry'): void;
-  (e: 'refresh-status'): void;
-  (e: 'restart'): void;
-  (e: 'stop'): void;
 }>();
 
 const data = computed<AdvancedPayload>(() => props.payload ?? normalizeAdvanced(null));
 const writable = computed(() => props.payload?.writable === true);
-const state = computed(() => consoleStateLabel(props.status));
-const dshVersion = computed(() => data.value.console.dshVersion || props.status?.dshVersion || '');
 const home = computed(() => data.value.console.home);
-const startedAt = computed(() => formatStartedAt(props.status?.startedAt));
 
 /** 开关的乐观值：请求返回前先按用户操作显示，失败回滚为服务端值 */
 const sessionLogOverride = ref<boolean | null>(null);
@@ -312,13 +283,6 @@ async function toggleSessionLog(): Promise<void> {
   color: var(--text-secondary);
   font-size: var(--fs-small);
   line-height: 1.55;
-}
-.diag-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  flex: none;
 }
 .diag-rows {
   border: 0;

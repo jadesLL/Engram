@@ -1,12 +1,5 @@
 <template>
   <section class="settings-panel settings-native">
-    <div class="panel-head">
-      <div>
-        <h3>自动整理（梦境思考）</h3>
-        <p>到点让内置 Agent 在后台提炼未整理的原始资料，并做一次全库纠错。</p>
-      </div>
-    </div>
-
     <SettingsGroup
       anchor="agent-dream"
       title="自动整理（梦境思考）"
