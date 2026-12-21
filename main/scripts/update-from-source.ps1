@@ -4,8 +4,8 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\update-from-source.ps1              # 更新 + 构建 + 启动
 #   powershell -ExecutionPolicy Bypass -File scripts\update-from-source.ps1 -SkipPull    # 不拉取，仅重建（离线）
 #   powershell -ExecutionPolicy Bypass -File scripts\update-from-source.ps1 -NoLaunch    # 只更新构建，不启动
-#   -SilentStart：构建完成后把实例启动到系统托盘（应用内更新从开机自启实例交接时带这个标记，
-#                 否则更新后主窗会弹出来——2026-11-27 用户报「更新后没有静默启动」）。
+#   -SilentStart：手动调用时的可选开关，构建完成后启动到系统托盘（应用内更新交接默认不传，
+#                 更新完成后自动打开主窗口，不自动最小化）。
 #
 # 前置（一次性）：Git + Node 24 + pnpm 在 PATH，本仓库已 clone。
 # 数据与配置在 %APPDATA%\@engram\desktop，与打包版共用；本脚本只重建代码，不碰数据。
@@ -161,7 +161,11 @@ function Start-Engram {
   # 从 Electron fork 出来的交接进程或外部 Electron 宿主继承 ELECTRON_RUN_AS_NODE=1 会让
   # Engram.exe/electron.exe 退化成纯 Node 跑 main.js（app 未定义，秒退）。启动前摘掉。
   Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
-  Start-Process -FilePath $exe -ArgumentList $launchArgs -WorkingDirectory $desktop
+  if ($SilentStart) {
+    Start-Process -FilePath $exe -ArgumentList $launchArgs -WorkingDirectory $desktop
+  } else {
+    Start-Process -FilePath $exe -ArgumentList $launchArgs -WorkingDirectory $desktop -WindowStyle Normal
+  }
   Start-Sleep -Seconds 4
   $alive = Get-CimInstance Win32_Process -Filter "Name='electron.exe' OR Name='Engram.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($desktop, [System.StringComparison]::OrdinalIgnoreCase) }

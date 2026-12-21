@@ -440,7 +440,7 @@ function buildScript(opts = {}) {
     '    } else {',
     '      Set-Step "安装完成，正在启动新版 Engram…"',
     '      Write-Log ("relaunch " + $target)',
-    '      try { Start-Process -FilePath $target | Out-Null } catch { Write-Log ("relaunch failed: " + $_.Exception.Message) }',
+    '      try { Start-Process -FilePath $target -WindowStyle Normal | Out-Null } catch { Write-Log ("relaunch failed: " + $_.Exception.Message) }',
     '    }',
     '  }',
     '}',
@@ -452,7 +452,7 @@ function buildScript(opts = {}) {
     '    if (Test-Path -LiteralPath $oldApp) { $fallback = $oldApp }',
     '  }',
     '  if (-not $fallback -and $relaunchPath -and (Test-Path -LiteralPath $relaunchPath)) { $fallback = $relaunchPath }',
-    '  if ($fallback) { try { Start-Process -FilePath $fallback | Out-Null; Write-Log ("relaunch old " + $fallback) } catch {} }',
+    '  if ($fallback) { try { Start-Process -FilePath $fallback -WindowStyle Normal | Out-Null; Write-Log ("relaunch old " + $fallback) } catch {} }',
     // 失败时不留一个永远置顶的窗口：等用户处理，最多 3 分钟自动关（原因已写日志）
     '  $failureDeadline = (Get-Date).AddMinutes(3)',
     '  while ((Get-Date) -lt $failureDeadline) {',

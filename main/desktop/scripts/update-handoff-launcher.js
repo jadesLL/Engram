@@ -29,12 +29,12 @@ function main() {
   let root = '';
   let appRoot = '';
   let skipPull = false;
-  let silentStart = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--root' && argv[i + 1]) root = argv[++i];
     else if (argv[i] === '--app-root' && argv[i + 1]) appRoot = argv[++i];
     else if (argv[i] === '--skip-pull') skipPull = true;
-    else if (argv[i] === '--silent-start') silentStart = true;
+    // 兼容旧版主进程可能传入的 --silent-start，但更新完成后一律自动打开主窗口，不再转发 -SilentStart
+    else if (argv[i] === '--silent-start') continue;
   }
   // 更新脚本路径由安装根（或 appRoot）推导并校验存在，不接收外部传入的任意命令参数
   const script = root
@@ -50,9 +50,7 @@ function main() {
   // 拉起），用户按任意键再关窗口，不会「什么都没看到就消失」。
   const bat = path.join(os.tmpdir(), 'engram-source-update.cmd');
   const log = path.join(root || os.tmpdir(), 'engram-update-handoff.log');
-  const psInvoke = [skipPull ? `& '${script}' -SkipPull` : `& '${script}'`, silentStart ? '-SilentStart' : '']
-    .filter(Boolean)
-    .join(' ');
+  const psInvoke = skipPull ? `& '${script}' -SkipPull` : `& '${script}'`;
   fs.writeFileSync(
     bat,
     [
