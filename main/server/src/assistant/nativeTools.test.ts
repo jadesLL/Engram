@@ -1,0 +1,223 @@
+import test, { after, before, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * 原生内置 Agent 工具集真实 SQLite Schema 回归测试：
+ * 锁死 files_list / knowledge_status / pages_evidence / pages_list / pages_write
+ * 均严格对齐真实数据库表结构与权威账本，避免手写 SQL 出现列/表不存在的运行时报错。
+ */
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-native-tools-'));
+process.env.DATA_DIR = temp;
+
+let db: any;
+let newId: () => string;
+let now: () => string;
+let vault: typeof import('../lib/vault.js');
+let guide: typeof import('../content/agentGuide.js');
+let nativeTools: typeof import('./nativeTools.js');
+
+before(async () => {
+  const dbModule = await import('../lib/db.js');
+  db = dbModule.db;
+  newId = dbModule.newId;
+  now = dbModule.now;
+  dbModule.migrate();
+  vault = await import('../lib/vault.js');
+  guide = await import('../content/agentGuide.js');
+  nativeTools = await import('./nativeTools.js');
+});
+
+beforeEach(() => {
+  db.prepare('DELETE FROM edges').run();
+  db.prepare('DELETE FROM pages_fts').run();
+  db.prepare('DELETE FROM files_fts').run();
+  db.prepare('DELETE FROM chunks').run();
+  db.prepare('DELETE FROM ingest_facts').run();
+  db.prepare('DELETE FROM page_contributions').run();
+  db.prepare('DELETE FROM source_versions').run();
+  db.prepare('DELETE FROM file_extraction_pages').run();
+  db.prepare('DELETE FROM file_extractions').run();
+  db.prepare('DELETE FROM files').run();
+  db.prepare('DELETE FROM pages').run();
+  fs.rmSync(vault.safeJoin('原始资料'), { recursive: true, force: true });
+  fs.rmSync(vault.safeJoin('Wiki'), { recursive: true, force: true });
+});
+
+after(() => {
+  try { db.close(); } catch { /* already closed */ }
+  fs.rmSync(temp, { recursive: true, force: true });
+});
+
+function writeRaw(rel: string, content: string, mtimeMs?: number): void {
+  const abs = vault.safeJoin(rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, content, 'utf8');
+  if (mtimeMs !== undefined) {
+    const dt = new Date(mtimeMs);
+    fs.utimesSync(abs, dt, dt);
+  }
+}
+
+function insertIndexedFile(rel: string, text: string, extractionStatus?: string): string {
+  const id = newId();
+  const ts = now();
+  const ext = path.posix.extname(rel).slice(1).toLowerCase();
+  const abs = vault.safeJoin(rel);
+  const size = fs.existsSync(abs) ? fs.statSync(abs).size : 0;
+  db.prepare(
+    `INSERT INTO files (id, path, name, ext, size, text, updated_at, deleted)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+  ).run(id, rel, path.posix.basename(rel), ext, size, text, ts);
+  if (extractionStatus) {
+    db.prepare(
+      `INSERT INTO file_extractions (file_id, source_hash, text_hash, status, method, updated_at)
+       VALUES (?, 'h1', 't1', ?, 'pdf', ?)`,
+    ).run(id, extractionStatus, ts);
+  }
+  return id;
+}
+
+async function execTool(name: string, args: Record<string, unknown> = {}) {
+  const registry = nativeTools.resolveNativeToolRegistry();
+  return registry.execute(name, JSON.stringify(args), { supportsImage: false });
+}
+
+test('files_list 与 knowledge_status：对齐真实表结构与提炼账本，支持 pending/prefix/limit 筛选', async () => {
+  const baseTime = Date.now() - 60_000;
+  writeRaw('原始资料/文档/项目复盘.md', '项目复盘正文：交付周期缩短至 14 天。', baseTime + 1000);
+  writeRaw('原始资料/文档/年报.pdf', '%PDF-1.4 mock', baseTime + 2000);
+  writeRaw('原始资料/对话/客户访谈.md', '客户访谈正文：客户要求支持私有化部署。', baseTime + 3000);
+  writeRaw('原始资料/文档/扫描件.pdf', '%PDF-1.4 scan', baseTime + 4000);
+  // 图片资产不算原始资料
+  writeRaw('原始资料/文档/截图.png', 'fake-png', baseTime + 5000);
+
+  insertIndexedFile('原始资料/文档/年报.pdf', '2026 年度营收增长 35%。', 'completed');
+  insertIndexedFile('原始资料/文档/扫描件.pdf', '', 'pending');
+
+  // 将「项目复盘.md」标记为已提炼（active source_version）
+  db.prepare(
+    `INSERT INTO source_versions (id, path, content_hash, status, created_at, activated_at)
+     VALUES (?, ?, 'hash-1', 'active', ?, ?)`,
+  ).run(newId(), '原始资料/文档/项目复盘.md', now(), now());
+
+  const allRes = await execTool('files_list');
+  assert.equal(allRes.ok, true, allRes.text);
+  const allData = JSON.parse(allRes.text);
+  assert.equal(allData.count, 4, '应列出 4 份原始资料且排除 png 图片资产');
+  assert.deepEqual(
+    allData.files.map((f: any) => f.path),
+    [
+      '原始资料/文档/扫描件.pdf',
+      '原始资料/对话/客户访谈.md',
+      '原始资料/文档/年报.pdf',
+      '原始资料/文档/项目复盘.md',
+    ],
+    '应按最近修改时间倒序排列',
+  );
+  const byPath = new Map<string, any>(allData.files.map((f: any) => [f.path, f]));
+  assert.equal(byPath.get('原始资料/文档/项目复盘.md').distilled, true);
+  assert.equal(byPath.get('原始资料/文档/项目复盘.md').extractionStatus, 'md页面');
+  assert.equal(byPath.get('原始资料/文档/年报.pdf').extractionStatus, 'completed');
+  assert.equal(byPath.get('原始资料/文档/年报.pdf').readable, true);
+  assert.equal(byPath.get('原始资料/文档/扫描件.pdf').extractionStatus, 'pending');
+  assert.equal(byPath.get('原始资料/文档/扫描件.pdf').readable, false);
+
+  const pendingRes = await execTool('files_list', { pending: true });
+  assert.equal(pendingRes.ok, true, pendingRes.text);
+  const pendingData = JSON.parse(pendingRes.text);
+  assert.equal(pendingData.count, 3, 'pending=true 应包含未提炼的 md 与非 md 资料');
+  assert.equal(pendingData.files.some((f: any) => f.path === '原始资料/文档/项目复盘.md'), false);
+  assert.equal(pendingData.files.some((f: any) => f.path === '原始资料/对话/客户访谈.md'), true);
+
+  const prefixRes = await execTool('files_list', { prefix: '原始资料/文档/', pending: true, limit: 1 });
+  assert.equal(prefixRes.ok, true, prefixRes.text);
+  const prefixData = JSON.parse(prefixRes.text);
+  assert.equal(prefixData.count, 1);
+  assert.equal(prefixData.files[0].path, '原始资料/文档/扫描件.pdf');
+
+  // 也兼容省略「原始资料/」前缀的简写
+  const shortPrefixRes = await execTool('files_list', { prefix: '对话/' });
+  assert.equal(shortPrefixRes.ok, true, shortPrefixRes.text);
+  const shortPrefixData = JSON.parse(shortPrefixRes.text);
+  assert.equal(shortPrefixData.count, 1);
+  assert.equal(shortPrefixData.files[0].path, '原始资料/对话/客户访谈.md');
+
+  // knowledge_status 必须与 rawFiles 账本口径完全一致
+  const statusRes = await execTool('knowledge_status');
+  assert.equal(statusRes.ok, true, statusRes.text);
+  const statusData = JSON.parse(statusRes.text);
+  assert.equal(statusData.rawFiles, 4);
+  assert.equal(statusData.pendingFiles, 3);
+  assert.equal(statusData.guideVersion, guide.GUIDE_VERSION);
+});
+
+test('pages_evidence：读取 pages_write 落账的来源证据，非概念/实体页安全降级', async () => {
+  const srcA = '原始资料/文档/来源甲.md';
+  const srcB = '原始资料/文档/来源乙.md';
+  vault.writePage(srcA, '核心事实甲：星海系统采用双活集群架构，实测可用性达到 99.95%。', { title: '来源甲', type: 'note' });
+  vault.writePage(srcB, '核心事实乙：星海系统在华北金融客户完成首批生产切换。', { title: '来源乙', type: 'note' });
+
+  const writeRes = await execTool('pages_write', {
+    path: 'Wiki/概念/星海系统.md',
+    title: '星海系统',
+    type: 'concept',
+    tags: ['架构', '核心产品'],
+    content: '## 概述\n\n星海系统采用双活集群架构，并在华北金融客户完成首批生产切换。\n',
+    evidence: [
+      { path: srcA, quote: '星海系统采用双活集群架构，实测可用性达到 99.95%。' },
+      { path: srcB, quote: '星海系统在华北金融客户完成首批生产切换。' },
+    ],
+  });
+  assert.equal(writeRes.ok, true, writeRes.text);
+
+  const evRes = await execTool('pages_evidence', { ref: 'Wiki/概念/星海系统.md' });
+  assert.equal(evRes.ok, true, evRes.text);
+  const evData = JSON.parse(evRes.text);
+  assert.equal(evData.page.title, '星海系统');
+  assert.equal(evData.sources.length, 2);
+  assert.equal(evData.facts.length, 2);
+  assert.deepEqual(
+    evData.sources.map((s: any) => s.path).sort(),
+    [srcA, srcB].sort(),
+  );
+
+  // 普通 note 页调用 pages_evidence 不应报错
+  vault.writePage('Wiki/笔记/随手记.md', '一条普通笔记', { title: '随手记', type: 'note' });
+  const noteEvRes = await execTool('pages_evidence', { ref: 'Wiki/笔记/随手记.md' });
+  assert.equal(noteEvRes.ok, true, noteEvRes.text);
+  const noteEvData = JSON.parse(noteEvRes.text);
+  assert.deepEqual(noteEvData.facts, []);
+  assert.deepEqual(noteEvData.sources, []);
+});
+
+test('pages_list：支持 prefix / tag / outdated 组合筛选并返回规则版本标记', async () => {
+  vault.writePage('Wiki/概念/旧规则概念.md', '正文', { title: '旧规则概念', type: 'concept', tags: ['产品', '核心'] });
+  vault.writePage('Wiki/概念/新规则概念.md', '正文', { title: '新规则概念', type: 'concept', tags: ['产品'] });
+  vault.writePage('Wiki/实体/示例客户.md', '正文', { title: '示例客户', type: 'entity', tags: ['客户'] });
+  vault.writePage('Wiki/笔记/普通笔记.md', '正文', { title: '普通笔记', type: 'note', tags: ['核心'] });
+
+  db.prepare(`UPDATE pages SET guide_version = 1 WHERE path = 'Wiki/概念/旧规则概念.md'`).run();
+  db.prepare(`UPDATE pages SET guide_version = ? WHERE path = 'Wiki/概念/新规则概念.md'`).run(guide.GUIDE_VERSION);
+  db.prepare(`UPDATE pages SET guide_version = 0 WHERE path = 'Wiki/实体/示例客户.md'`).run();
+
+  const outdatedRes = await execTool('pages_list', { outdated: true });
+  assert.equal(outdatedRes.ok, true, outdatedRes.text);
+  const outdatedData = JSON.parse(outdatedRes.text);
+  assert.equal(outdatedData.guideVersion, guide.GUIDE_VERSION);
+  assert.deepEqual(
+    outdatedData.pages.map((p: any) => p.path).sort(),
+    ['Wiki/实体/示例客户.md', 'Wiki/概念/旧规则概念.md'],
+    'outdated=true 只筛选规则落后的概念/实体页，不含普通笔记与最新规则页',
+  );
+  assert.equal(outdatedData.pages.every((p: any) => p.outdated === true), true);
+
+  const tagRes = await execTool('pages_list', { prefix: 'Wiki/概念/', tag: '核心', outdated: true });
+  assert.equal(tagRes.ok, true, tagRes.text);
+  const tagData = JSON.parse(tagRes.text);
+  assert.equal(tagData.count, 1);
+  assert.equal(tagData.pages[0].path, 'Wiki/概念/旧规则概念.md');
+});
