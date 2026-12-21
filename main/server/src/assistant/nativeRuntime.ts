@@ -74,8 +74,31 @@ const IMAGE_MIME: Record<string, string> = {
 
 const MAX_INLINE_IMAGES = 6;
 const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_HISTORY_MESSAGES = 24;
+/** 分块淘汰步长（偶数以自然对齐 user 边界）：避免逐条滑窗每轮前移导致整段历史 KV 缓存失效 */
+const HISTORY_DROP_STRIDE = 8;
 /** 进程内正在运行的会话取消句柄 */
 const activeControllers = new Map<string, AbortController>();
+
+/**
+ * 缓存友好的锚点分块历史窗口：
+ *  - 条数 ≤ maxMessages 时完整保留（起点恒为 0）；
+ *  - 超出上限时按 dropStride 整块推进起点（例如 25~32 条统一起点 8，33~40 条统一起点 16），
+ *    避免逐条 `.slice(-24)` 每新增一轮就把全部历史索引前移一位而击穿前缀缓存。
+ */
+export function selectCacheFriendlyHistory<T extends { role: 'user' | 'assistant' }>(
+  history: T[],
+  maxMessages = MAX_HISTORY_MESSAGES,
+  dropStride = HISTORY_DROP_STRIDE,
+): T[] {
+  if (history.length <= maxMessages) return history;
+  const stride = Math.max(2, dropStride);
+  let drop = Math.ceil((history.length - maxMessages) / stride) * stride;
+  if (drop < history.length && history[drop]?.role === 'assistant') {
+    drop += 1;
+  }
+  return history.slice(drop);
+}
 
 function loadInlineImageBlocks(paths: string[] | undefined): LlmContentBlock[] {
   if (!paths?.length) return [];
@@ -106,8 +129,8 @@ function buildInitialMessages(options: AgentTurnOptions, supportsImage: boolean)
     { role: 'system', content: options.systemPrompt },
   ];
 
-  // 注入近期历史轮次（有界裁剪，避免首步就爆窗）
-  const history = (options.history || []).slice(-24);
+  // 注入近期历史轮次（锚点分块裁剪：有界防爆窗的同时最大化跨轮前缀缓存命中）
+  const history = selectCacheFriendlyHistory(options.history || []);
   for (const item of history) {
     const content = item.content.trim();
     if (!content) continue;
@@ -196,6 +219,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           endpoint,
           messages,
           tools: registry.definitions,
+          cacheKey: `engram:${options.key}`,
           signal: controller.signal,
           onReasoningDelta: (delta) => {
             if (!reasoningStarted) {

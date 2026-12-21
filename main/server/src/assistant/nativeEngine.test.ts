@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { streamLlmStep } from './llmStream.js';
+import { shouldSendOpenAiCacheKey, streamLlmStep } from './llmStream.js';
 import {
   executeWebFetch,
   executeWebSearch,
@@ -12,7 +12,9 @@ import {
   parseBingHtml,
   parseDuckDuckGoHtml,
 } from './webTools.js';
-import { estimateTextTokens, pruneOldToolOutputs } from './contextCompaction.js';
+import { compactMessagesIfNeeded, estimateTextTokens, pruneOldToolOutputs } from './contextCompaction.js';
+import { buildNativePromptBundle } from './prompts.js';
+import { selectCacheFriendlyHistory } from './nativeRuntime.js';
 import type { ResolvedAgentEndpoint } from './nativeConfig.js';
 
 function sseResponse(frames: string[]): Response {
@@ -199,4 +201,209 @@ test('nativeConfig 与 nativeTools：只读权限模式剥离写工具，旧 DSH
     else process.env.DATA_DIR = prevDataDir;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('contextCompaction：未超预算时严格 append-only 不改写旧消息，超预算才批量裁剪或摘要', async () => {
+  const longTool = '这是很长的知识库文档原文片段。'.repeat(300); // > 4000 字
+  const messages = [
+    { role: 'system' as const, content: 'sys' },
+    { role: 'user' as const, content: '整理资料' },
+    { role: 'assistant' as const, content: '', toolCalls: [{ id: 'c1', name: 'files_read', arguments: '{}' }] },
+    { role: 'tool' as const, toolCallId: 'c1', toolName: 'files_read', content: longTool },
+    ...Array.from({ length: 8 }, (_, i) => ({
+      role: (i % 2 === 0 ? 'assistant' : 'user') as 'assistant' | 'user',
+      content: `短消息-${i}`,
+    })),
+  ];
+
+  // 预算远高于当前 token → 严格保持原数组，保护单轮多步 KV 前缀缓存
+  const underBudget = await compactMessagesIfNeeded({
+    messages,
+    endpoint: baseEndpoint,
+    contextWindow: 128000,
+    thresholdRatio: 0.75,
+  });
+  assert.equal(underBudget.compacted, false);
+  assert.equal(underBudget.stage, 'none');
+  assert.equal(underBudget.messages, messages, '未超预算时不得改写任何历史消息');
+
+  // 构造超过 8000 token 最小预算的大工具载荷 → 触发一级批量裁剪并回落到滞回目标内
+  const hugeTool = '文档证据段落一二三四五六七八九十。'.repeat(700); // 约 9000+ 估算 token
+  const overMessages = [
+    { role: 'system' as const, content: 'sys' },
+    { role: 'user' as const, content: '整理资料' },
+    { role: 'assistant' as const, content: '', toolCalls: [{ id: 'c1', name: 'files_read', arguments: '{}' }] },
+    { role: 'tool' as const, toolCallId: 'c1', toolName: 'files_read', content: hugeTool },
+    ...Array.from({ length: 8 }, (_, i) => ({
+      role: (i % 2 === 0 ? 'assistant' : 'user') as 'assistant' | 'user',
+      content: `后续步骤-${i}`,
+    })),
+  ];
+  const prunedOut = await compactMessagesIfNeeded({
+    messages: overMessages,
+    endpoint: baseEndpoint,
+    contextWindow: 12000,
+    thresholdRatio: 0.75,
+  });
+  assert.equal(prunedOut.compacted, true);
+  assert.equal(prunedOut.stage, 'pruned');
+  assert.ok(prunedOut.messages[3].role === 'tool' && prunedOut.messages[3].content.includes('已折叠'));
+
+  // 若裁剪后仍然超出滞回目标 → 触发二级模型摘要
+  const massiveChat = [
+    { role: 'system' as const, content: 'sys' },
+    { role: 'user' as const, content: '初始任务目标' },
+    ...Array.from({ length: 12 }, (_, i) => ({
+      role: (i % 2 === 0 ? 'assistant' : 'user') as 'assistant' | 'user',
+      content: `第${i}轮长讨论内容：${'知识库分析细节'.repeat(220)}`,
+    })),
+  ];
+  const summarized = await compactMessagesIfNeeded({
+    messages: massiveChat,
+    endpoint: baseEndpoint,
+    contextWindow: 12000,
+    thresholdRatio: 0.75,
+    fetchImpl: async () =>
+      sseResponse([
+        'data: {"choices":[{"delta":{"content":"已压缩的工作纪要：保留关键路径与结论。"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]),
+  });
+  assert.equal(summarized.compacted, true);
+  assert.equal(summarized.stage, 'summarized');
+  assert.ok(summarized.messages.some((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('早期步骤工作纪要')));
+});
+
+test('llmStream (anthropic-messages)：自动写入 tools/system/末条消息 cache_control 断点，不支持时 400 自动降级', async () => {
+  const bodies: any[] = [];
+  const fakeFetch: typeof fetch = async (_url, init) => {
+    const parsed = JSON.parse(String(init?.body || '{}'));
+    bodies.push(parsed);
+    if (bodies.length === 1) {
+      return new Response(JSON.stringify({ error: { message: 'cache_control is not supported by this proxy' } }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return sseResponse([
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text"}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"降级成功"}}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":10}}\n\n',
+    ]);
+  };
+
+  const res = await streamLlmStep({
+    endpoint: { ...baseEndpoint, api: 'anthropic-messages', baseUrl: 'https://api.anthropic.com' },
+    messages: [
+      { role: 'system', content: '固定系统提示词' },
+      { role: 'user', content: '第一问' },
+      { role: 'assistant', content: '第一答' },
+      { role: 'user', content: '第二问' },
+    ],
+    tools: [
+      { name: 'knowledge_search', description: 'search', parameters: { type: 'object', properties: {} } },
+      { name: 'pages_read', description: 'read', parameters: { type: 'object', properties: {} } },
+    ],
+    fetchImpl: fakeFetch,
+  });
+
+  assert.equal(res.text, '降级成功');
+  assert.equal(bodies.length, 2);
+  // 首次请求包含 3 处 ephemeral 断点
+  const first = bodies[0];
+  assert.deepEqual(first.system, [{ type: 'text', text: '固定系统提示词', cache_control: { type: 'ephemeral' } }]);
+  assert.equal(first.tools[0].cache_control, undefined);
+  assert.deepEqual(first.tools[1].cache_control, { type: 'ephemeral' });
+  assert.deepEqual(first.messages[2].content, [{ type: 'text', text: '第二问', cache_control: { type: 'ephemeral' } }]);
+  // 降级重发剥离所有 cache_control 且 system 退回纯字符串
+  const second = bodies[1];
+  assert.equal(second.system, '固定系统提示词');
+  assert.equal(second.tools[1].cache_control, undefined);
+  assert.equal(second.messages[2].content, '第二问');
+});
+
+test('llmStream (openai)：按端点条件透传 prompt_cache_key 并在 400 时自动降级', async () => {
+  const openaiEndpoint: ResolvedAgentEndpoint = {
+    ...baseEndpoint,
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4.1',
+  };
+  assert.equal(shouldSendOpenAiCacheKey(baseEndpoint), false, 'DeepSeek 端点不发 prompt_cache_key');
+  assert.equal(shouldSendOpenAiCacheKey(openaiEndpoint), true, 'OpenAI 端点应发 prompt_cache_key');
+  assert.equal(
+    shouldSendOpenAiCacheKey({ ...baseEndpoint, api: 'openai-responses' }),
+    true,
+    'Responses 协议应发 prompt_cache_key',
+  );
+
+  const sentBodies: any[] = [];
+  const result = await streamLlmStep({
+    endpoint: openaiEndpoint,
+    messages: [{ role: 'user', content: 'ping' }],
+    cacheKey: 'engram:sess-123',
+    fetchImpl: async (_url, init) => {
+      const parsed = JSON.parse(String(init?.body || '{}'));
+      sentBodies.push(parsed);
+      if (sentBodies.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Unknown parameter: prompt_cache_key' } }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"pong"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    },
+  });
+  assert.equal(result.text, 'pong');
+  assert.equal(sentBodies[0].prompt_cache_key, 'engram:sess-123');
+  assert.equal(sentBodies[1].prompt_cache_key, undefined);
+});
+
+test('prompts：buildNativePromptBundle 保持 systemPrompt 100% 静态，动态手册与调研约束下沉至 userContent', () => {
+  const plain = buildNativePromptBundle('你好');
+  const weeklyDay1 = buildNativePromptBundle('下周的工作任务有哪些', undefined, new Date('2026-12-21T09:00:00+08:00'));
+  const weeklyDay2 = buildNativePromptBundle('下周的工作任务有哪些', undefined, new Date('2026-12-22T09:00:00+08:00'));
+  const research = buildNativePromptBundle('调研一下这家公司', {
+    currentPage: { id: 'p1', title: '客户笔记' },
+    researchTaskId: 'task-abc',
+    researchTask: { taskId: 'task-abc', target: '示例科技' },
+  });
+
+  assert.equal(plain.systemPrompt, weeklyDay1.systemPrompt);
+  assert.equal(weeklyDay1.systemPrompt, weeklyDay2.systemPrompt);
+  assert.equal(weeklyDay1.systemPrompt, research.systemPrompt);
+  assert.match(weeklyDay1.userContent, /【本轮专项作业手册】/);
+  assert.match(research.userContent, /【客户调研任务约束】/);
+  assert.ok(research.userContent.indexOf('【客户调研任务约束】') > research.userContent.indexOf('</界面上下文>'));
+  assert.ok(research.userContent.trimEnd().endsWith('调研一下这家公司'));
+});
+
+test('nativeRuntime：selectCacheFriendlyHistory 按块锚定起点，避免超 24 条后每轮前移击穿缓存', () => {
+  const makeHistory = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      content: `m-${i}`,
+    }));
+
+  const h24 = selectCacheFriendlyHistory(makeHistory(24));
+  assert.equal(h24.length, 24);
+  assert.equal(h24[0].content, 'm-0');
+
+  // 25~32 条连续 8 轮起点均稳定锚定在 m-8，前缀完全不变
+  const h25 = selectCacheFriendlyHistory(makeHistory(25));
+  const h28 = selectCacheFriendlyHistory(makeHistory(28));
+  const h32 = selectCacheFriendlyHistory(makeHistory(32));
+  assert.equal(h25[0].content, 'm-8');
+  assert.equal(h28[0].content, 'm-8');
+  assert.equal(h32[0].content, 'm-8');
+  assert.equal(h32.length, 24);
+  assert.equal(h25[0].role, 'user');
+
+  // 第 33 条整块推进到 m-16
+  const h33 = selectCacheFriendlyHistory(makeHistory(33));
+  assert.equal(h33[0].content, 'm-16');
+  assert.equal(h33[0].role, 'user');
 });

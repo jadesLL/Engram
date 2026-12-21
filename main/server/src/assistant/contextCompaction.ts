@@ -2,16 +2,21 @@ import { streamLlmStep, type LlmMessage } from './llmStream.js';
 import type { ResolvedAgentEndpoint } from './nativeConfig.js';
 
 /**
- * 面向个人知识库场景的两级上下文压缩。
+ * 面向个人知识库场景的缓存友好两级上下文压缩。
  *
- *  - 一级裁剪（零模型成本）：保留最近若干轮的完整工具输出；早期轮次超长的 tool 结果
- *    自动折叠为前 1200 字 + 截断提示，避免反复读多份资料/长网页后撑爆上下文。
- *  - 二级摘要压缩（达到窗口阈值触发）：保留 system、最开始的任务目标和最近若干条完整消息，
- *    将中间的漫长检索/提炼历史交由模型压成结构化工作纪要（保留已处理的文档路径、已写入的页面、
- *    关键证据与待办清单），确保 10~30 分钟的梦境思考与长调研不断链。
+ * Prompt Cache 友好原则：
+ *  - 未达上下文预算阈值前，**严格保持 messages[] append-only，不改写任何历史消息**，
+ *    让单轮多步推理中的 DeepSeek / OpenAI / Anthropic KV 前缀缓存持续命中；
+ *  - 仅当总估算 token 超过阈值（默认窗口 75%）时，才一次性批量整理并留出滞回余量（目标压至预算 85% 以内），
+ *    整理完成后后续步骤重新回到 append-only 状态：
+ *    1. 一级批量裁剪（零模型成本）：保留末尾最近 8 条完整消息，较早超长 tool 输出折叠为前 1400 字并释放旧图片 base64；
+ *    2. 二级摘要压缩（一级裁剪仍高于滞回目标时触发）：保留 system、初始任务和尾部完整消息，
+ *       将中间漫长检索/提炼过程交由模型压成结构化工作纪要，确保长调研与梦境思考不断链。
  */
 
-/** 粗略估算文本 token：中文字符约 1.5 字/token，ASCII 约 4 字/token */
+export type CompactionStage = 'none' | 'pruned' | 'summarized';
+
+/** 粗略估算文本 token：中文字符约 1.33 字/token（0.75 token/字），ASCII 约 3.5 字/token */
 export function estimateTextTokens(text: string): number {
   if (!text) return 0;
   let cjk = 0;
@@ -51,11 +56,14 @@ export function estimateMessagesTokens(messages: LlmMessage[]): number {
 
 const OLD_TOOL_RESULT_CHAR_LIMIT = 1400;
 const KEEP_RECENT_MESSAGES = 8;
+/** 滞回目标比例：触发压缩后至少压到预算的 85% 以内，避免每步踩线反复重建前缀 */
+const HYSTERESIS_TARGET_RATIO = 0.85;
 
 /** 一级裁剪：折叠较早轮次的超大工具输出与已读过的旧图片载荷 */
 export function pruneOldToolOutputs(messages: LlmMessage[], keepRecent = KEEP_RECENT_MESSAGES): LlmMessage[] {
   const cutoff = Math.max(0, messages.length - keepRecent);
-  return messages.map((msg, idx) => {
+  let anyChanged = false;
+  const next = messages.map((msg, idx) => {
     if (idx >= cutoff || msg.role !== 'tool') return msg;
     let changed = false;
     let content = msg.content;
@@ -65,12 +73,14 @@ export function pruneOldToolOutputs(messages: LlmMessage[], keepRecent = KEEP_RE
     }
     const dropImages = Boolean(msg.images && msg.images.length > 0);
     if (!changed && !dropImages) return msg;
+    anyChanged = true;
     return {
       ...msg,
       content,
       ...(dropImages ? { images: undefined } : {}),
     };
   });
+  return anyChanged ? next : messages;
 }
 
 function serializeForSummary(messages: LlmMessage[]): string {
@@ -94,7 +104,9 @@ function serializeForSummary(messages: LlmMessage[]): string {
 }
 
 /**
- * 必要时执行上下文压缩：先做一级裁剪；若仍超过上下文预算阈值，则触发二级摘要压缩。
+ * 必要时执行上下文压缩：
+ *  - 未超预算：原样返回（strict append-only），绝不提前改写历史消息以保护 KV 缓存命中；
+ *  - 超过预算：先一次性批量一级裁剪；若已回落到滞回目标以内则止步；否则触发二级摘要压缩。
  */
 export async function compactMessagesIfNeeded(options: {
   messages: LlmMessage[];
@@ -102,16 +114,31 @@ export async function compactMessagesIfNeeded(options: {
   contextWindow: number;
   thresholdRatio: number;
   signal?: AbortSignal;
-}): Promise<{ messages: LlmMessage[]; compacted: boolean }> {
+  fetchImpl?: typeof fetch;
+}): Promise<{ messages: LlmMessage[]; compacted: boolean; stage: CompactionStage }> {
   const budget = Math.max(8000, Math.round(options.contextWindow * options.thresholdRatio));
+  if (estimateMessagesTokens(options.messages) <= budget) {
+    return { messages: options.messages, compacted: false, stage: 'none' };
+  }
+
+  const targetBudget = Math.max(6000, Math.round(budget * HYSTERESIS_TARGET_RATIO));
   const pruned = pruneOldToolOutputs(options.messages);
-  if (estimateMessagesTokens(pruned) <= budget) {
-    return { messages: pruned, compacted: false };
+  const prunedChanged = pruned !== options.messages;
+  if (estimateMessagesTokens(pruned) <= targetBudget) {
+    return {
+      messages: pruned,
+      compacted: prunedChanged,
+      stage: prunedChanged ? 'pruned' : 'none',
+    };
   }
 
   // 至少保留 system（索引 0）、初始 user 任务（索引 1）和末尾 6 条消息
   if (pruned.length <= 8) {
-    return { messages: pruned, compacted: false };
+    return {
+      messages: pruned,
+      compacted: prunedChanged,
+      stage: prunedChanged ? 'pruned' : 'none',
+    };
   }
 
   const headCount = pruned[0]?.role === 'system' ? 2 : 1;
@@ -121,7 +148,11 @@ export async function compactMessagesIfNeeded(options: {
     tailStart += 1;
   }
   if (tailStart <= headCount + 1) {
-    return { messages: pruned, compacted: false };
+    return {
+      messages: pruned,
+      compacted: prunedChanged,
+      stage: prunedChanged ? 'pruned' : 'none',
+    };
   }
 
   const middle = pruned.slice(headCount, tailStart);
@@ -143,10 +174,17 @@ export async function compactMessagesIfNeeded(options: {
       maxTokens: 1500,
       temperature: 0.1,
       signal: options.signal,
+      fetchImpl: options.fetchImpl,
     });
 
     const summary = summaryResult.text.trim();
-    if (!summary) return { messages: pruned, compacted: false };
+    if (!summary) {
+      return {
+        messages: pruned,
+        compacted: prunedChanged,
+        stage: prunedChanged ? 'pruned' : 'none',
+      };
+    }
 
     const next: LlmMessage[] = [
       ...pruned.slice(0, headCount),
@@ -156,9 +194,13 @@ export async function compactMessagesIfNeeded(options: {
       },
       ...pruned.slice(tailStart),
     ];
-    return { messages: next, compacted: true };
+    return { messages: next, compacted: true, stage: 'summarized' };
   } catch {
-    // 压缩失败不中断主流程，退回截断版
-    return { messages: pruned, compacted: false };
+    // 压缩失败不中断主流程，退回一级裁剪版
+    return {
+      messages: pruned,
+      compacted: prunedChanged,
+      stage: prunedChanged ? 'pruned' : 'none',
+    };
   }
 }
