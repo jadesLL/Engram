@@ -19,6 +19,8 @@ import {
 } from '../pipeline/agentDelete.js';
 import { enqueuePagePipeline } from '../jobQueue.js';
 import { createRawMaterial, RawMaterialWriteError } from '../pipeline/rawMaterial.js';
+import { countRawMaterialFiles, listRawMaterialFiles } from '../pipeline/rawFiles.js';
+import { pageEvidenceResponse } from '../pipeline/pageEvidence.js';
 import { isRawPath } from '../lib/rawSections.js';
 import { isChatAttachmentPath, isInboxDerivedPath, isInboxPath } from '../lib/brainPaths.js';
 import { addInboxFile, InboxAddError } from '../pipeline/inboxAdd.js';
@@ -166,16 +168,15 @@ function buildAllTools(): NativeToolSpec[] {
       },
       execute: async () => {
         const pages = (db.prepare(`SELECT COUNT(*) AS n FROM pages WHERE deleted = 0 AND path LIKE 'Wiki/%'`).get() as any)?.n ?? 0;
-        const files = (db.prepare(`SELECT COUNT(*) AS n FROM files WHERE deleted = 0`).get() as any)?.n ?? 0;
-        const pending = (db.prepare(`SELECT COUNT(*) AS n FROM files WHERE deleted = 0 AND (ingested_at IS NULL OR ingested_at = '')`).get() as any)?.n ?? 0;
+        const rawCounts = countRawMaterialFiles();
         const totalPages = (db.prepare(`SELECT COUNT(*) AS n FROM pages WHERE deleted = 0`).get() as any)?.n ?? 0;
         return {
           ok: true,
           text: JSON.stringify({
             wikiPages: pages,
             totalPages,
-            rawFiles: files,
-            pendingFiles: pending,
+            rawFiles: rawCounts.total,
+            pendingFiles: rawCounts.pending,
             guideVersion: GUIDE_VERSION,
           }, null, 2),
         };
@@ -257,26 +258,63 @@ function buildAllTools(): NativeToolSpec[] {
     {
       definition: {
         name: 'pages_list',
-        description: '列出知识库中的 Wiki 页面（支持按路径前缀或类型筛选）。',
+        description: '列出知识库中的 Wiki 页面（支持按路径前缀、标签或规则落后状态筛选）。',
         parameters: {
           type: 'object',
           properties: {
             prefix: { type: 'string', description: '路径前缀，例如 Wiki/概念/ 或 Wiki/实体/' },
+            tag: { type: 'string', description: '按单个标签精确筛选' },
+            outdated: { type: 'boolean', description: '为 true 时只返回规则版本落后于当前作业指南的概念/实体页' },
             limit: { type: 'integer', description: '返回上限，默认 200' },
           },
         },
       },
       execute: async (args) => {
         const prefix = cleanRel(args.prefix);
+        const tag = typeof args.tag === 'string' ? args.tag.trim() : '';
+        const outdated = args.outdated === true;
         const limit = Math.min(Math.max(Math.floor(Number(args.limit) || 200), 1), 1000);
-        const rows = db.prepare(
+        const allRows = db.prepare(
           `SELECT id, path, title, type, tags, updated_at, guide_version
            FROM pages
            WHERE deleted = 0 AND path LIKE ?
-           ORDER BY updated_at DESC
-           LIMIT ?`,
-        ).all(`${prefix || 'Wiki/'}%`, limit);
-        return { ok: true, text: clipText(JSON.stringify({ count: rows.length, pages: rows }, null, 2)) };
+           ORDER BY updated_at DESC`,
+        ).all(`${prefix || 'Wiki/'}%`) as Array<{
+          id: string;
+          path: string;
+          title: string;
+          type: string;
+          tags: string;
+          updated_at: string;
+          guide_version: number;
+        }>;
+        const rows = allRows
+          .filter((row) => {
+            if (outdated) {
+              const isConceptOrEntity = row.path.startsWith('Wiki/概念/') || row.path.startsWith('Wiki/实体/');
+              if (!isConceptOrEntity || Number(row.guide_version ?? 0) >= GUIDE_VERSION) return false;
+            }
+            if (tag) {
+              try {
+                const parsed = JSON.parse(row.tags || '[]');
+                if (!Array.isArray(parsed) || !parsed.includes(tag)) return false;
+              } catch {
+                return false;
+              }
+            }
+            return true;
+          })
+          .slice(0, limit)
+          .map((row) => ({
+            ...row,
+            outdated:
+              (row.path.startsWith('Wiki/概念/') || row.path.startsWith('Wiki/实体/'))
+              && Number(row.guide_version ?? 0) < GUIDE_VERSION,
+          }));
+        return {
+          ok: true,
+          text: clipText(JSON.stringify({ count: rows.length, guideVersion: GUIDE_VERSION, pages: rows }, null, 2)),
+        };
       },
     },
     {
@@ -354,10 +392,21 @@ function buildAllTools(): NativeToolSpec[] {
       execute: async (args) => {
         try {
           const row = resolvePageRef(String(args.ref || '').trim());
-          const rows = db.prepare(
-            `SELECT id, source_path, quote, created_at FROM page_evidence WHERE page_id = ? ORDER BY id ASC`,
-          ).all(row.id);
-          return { ok: true, text: JSON.stringify({ id: row.id, title: row.title, evidence: rows }, null, 2) };
+          const evidence = pageEvidenceResponse(row.id);
+          if (!evidence) {
+            return {
+              ok: true,
+              text: JSON.stringify({
+                id: row.id,
+                title: row.title,
+                path: row.path,
+                facts: [],
+                sources: [],
+                note: '该页面不是概念/实体页，无证据账本记录。',
+              }, null, 2),
+            };
+          }
+          return { ok: true, text: clipText(JSON.stringify(evidence, null, 2)) };
         } catch (error: any) {
           if (error instanceof AgentPageError) return { ok: false, text: error.message };
           throw error;
@@ -556,29 +605,16 @@ function buildAllTools(): NativeToolSpec[] {
         const pending = args.pending === true;
         const prefix = cleanRel(args.prefix);
         const limit = Math.min(Math.max(Math.floor(Number(args.limit) || 200), 1), 1000);
-        const rows = db.prepare(
-          `SELECT path, ext, size, extract_status, ingested_at, updated_at,
-                  CASE WHEN text IS NOT NULL AND TRIM(text) != '' THEN 1 ELSE 0 END AS has_text
-           FROM files
-           WHERE deleted = 0
-             AND path LIKE ?
-             ${pending ? `AND (ingested_at IS NULL OR ingested_at = '')` : ''}
-           ORDER BY updated_at DESC
-           LIMIT ?`,
-        ).all(`${prefix || '原始资料/'}%`, limit);
-        // 同时补充树上尚未入 files 表的原始 Markdown
-        if (!pending && rows.length < limit) {
-          const rawPages = db.prepare(
-            `SELECT path, title, updated_at FROM pages WHERE deleted = 0 AND path LIKE ? ORDER BY updated_at DESC LIMIT ?`,
-          ).all(`${prefix || '原始资料/'}%`, limit) as Array<{ path: string; title: string; updated_at: string }>;
-          const known = new Set((rows as any[]).map((r) => r.path));
-          const extra = rawPages.filter((p) => !known.has(p.path));
-          return {
-            ok: true,
-            text: clipText(JSON.stringify({ count: rows.length + extra.length, files: rows, markdownRaw: extra }, null, 2)),
-          };
-        }
-        return { ok: true, text: clipText(JSON.stringify({ count: rows.length, files: rows }, null, 2)) };
+        const files = listRawMaterialFiles({ pending, prefix, limit });
+        return {
+          ok: true,
+          text: clipText(JSON.stringify({
+            count: files.length,
+            pending,
+            ...(prefix ? { prefix } : {}),
+            files,
+          }, null, 2)),
+        };
       },
     },
     {
