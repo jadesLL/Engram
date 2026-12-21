@@ -1,14 +1,20 @@
 import net from 'node:net';
-import { getNativeWebSearchConfig, type NativeWebSearchConfig } from './nativeConfig.js';
+import {
+  getNativeWebSearchConfig,
+  resolveDeepSeekOfficialApiKey,
+  type NativeWebSearchConfig,
+} from './nativeConfig.js';
 
 /**
  * 原生联网搜索与网页正文提取（零外部依赖）。
  *
  * 双轨策略：
- *  1. 优先使用用户在配置页填写的搜索 API（博查 Bocha / Tavily / Serper / Exa / 自建 SearXNG）；
+ *  1. 优先使用用户在配置页选择的搜索服务商（DeepSeek Search/Fetch API、DeepSeek Messages 网页搜索、
+ *     博查 Bocha / Tavily / Serper / Exa / 自建 SearXNG），其中 DeepSeek 支持留空自动复用官方模型 Key；
  *  2. 未配置 API Key 或主搜索不可用（且开启兜底）时，自动回退免 Key 公共网页检索（DuckDuckGo HTML / 必应中文轻量解析），
  *     保障客户调研与公司工商全名核验开箱即用。
- *  3. `webFetch` 带 SSRF 防护与轻量 HTML → 纯文本清洗，支持截断与超时控制。
+ *  3. `webFetch` 带 SSRF 防护与轻量 HTML → 纯文本清洗，选用 DeepSeek 搜索 API 时优先走 `/v1/tools/fetch` 拿干净 Markdown，
+ *     不可用时自动回退本地直连抓取。
  */
 
 export interface WebSearchHit {
@@ -37,6 +43,67 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 const FETCH_MAX_BYTES = 1_500_000;
 const FETCH_MAX_CHARS = 18_000;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+/** DeepSeek 官方新版 Search / Fetch API 默认基础地址（追加 `/search` 与 `/fetch`） */
+export const DEEPSEEK_WEB_API_BASE_URL = 'https://api.deepseek.com/v1/tools';
+/** DeepSeek 官方 Messages 网页搜索默认基础地址（追加 `/messages`） */
+export const DEEPSEEK_MESSAGES_SEARCH_BASE_URL = 'https://api.deepseek.com/anthropic/v1';
+const DEEPSEEK_MESSAGES_DEFAULT_MODEL = 'deepseek-v4-flash';
+const DEEPSEEK_MESSAGES_FALLBACK_MODEL = 'deepseek-chat';
+
+/** 规范化 DeepSeek Search / Fetch API 端点地址 */
+export function resolveDeepSeekToolsEndpoint(baseUrl: string, op: 'search' | 'fetch'): string {
+  const trimmed = (baseUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return `${DEEPSEEK_WEB_API_BASE_URL}/${op}`;
+  if (trimmed.endsWith(`/${op}`)) return trimmed;
+  const other = op === 'search' ? 'fetch' : 'search';
+  if (trimmed.endsWith(`/${other}`)) return `${trimmed.slice(0, -(other.length + 1))}/${op}`;
+  if (/\/v\d+\/tools$/i.test(trimmed) || trimmed.endsWith('/tools')) return `${trimmed}/${op}`;
+  if (/\/v\d+$/i.test(trimmed)) return `${trimmed}/tools/${op}`;
+  return `${trimmed}/v1/tools/${op}`;
+}
+
+/** 规范化 DeepSeek Anthropic 兼容 Messages 搜索端点地址 */
+export function resolveDeepSeekMessagesEndpoint(baseUrl: string): string {
+  const trimmed = (baseUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return `${DEEPSEEK_MESSAGES_SEARCH_BASE_URL}/messages`;
+  if (trimmed.endsWith('/messages')) return trimmed;
+  if (/\/v\d+$/i.test(trimmed)) return `${trimmed}/messages`;
+  if (trimmed.endsWith('/anthropic')) return `${trimmed}/v1/messages`;
+  return `${trimmed}/anthropic/v1/messages`;
+}
+
+async function extractApiErrorDetail(res: Response): Promise<string> {
+  try {
+    const json: any = await res.json();
+    const detail = typeof json?.error === 'string'
+      ? json.error
+      : typeof json?.error?.message === 'string'
+        ? json.error.message
+        : typeof json?.message === 'string'
+          ? json.message
+          : '';
+    return detail ? `: ${detail}` : '';
+  } catch {
+    return '';
+  }
+}
+
+function safeResolveOfficialDeepSeekKey(): string {
+  try {
+    return resolveDeepSeekOfficialApiKey();
+  } catch {
+    return (process.env.DEEPSEEK_API_KEY || '').trim();
+  }
+}
+
+function safeGetWebSearchConfig(): NativeWebSearchConfig | null {
+  try {
+    return getNativeWebSearchConfig();
+  } catch {
+    return null;
+  }
+}
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -108,6 +175,180 @@ export function isBlockedFetchHost(hostname: string): boolean {
 /* ------------------------------------------------------------------ *
  * 专业搜索 API 适配器
  * ------------------------------------------------------------------ */
+
+/** 解析 DeepSeek Messages (`web_search_20250305`) 响应中的搜索结果与引用摘要 */
+export function parseDeepSeekMessagesSearchResponse(payload: unknown, limit: number): WebSearchHit[] {
+  const blocks = Array.isArray((payload as any)?.content) ? (payload as any).content : [];
+  const resultBlocks = blocks.filter((b: any) => b && b.type === 'web_search_tool_result');
+  if (resultBlocks.length === 0) {
+    throw new Error('DeepSeek Messages 未返回 web_search_tool_result 结果块（当前端点或模型可能未启用原生联网搜索）');
+  }
+
+  const citationMap = new Map<string, string>();
+  for (const block of blocks) {
+    if (block?.type !== 'text' || !Array.isArray(block.citations)) continue;
+    for (const cite of block.citations) {
+      const url = typeof cite?.url === 'string' ? cite.url.trim() : '';
+      const text = typeof cite?.cited_text === 'string' ? cite.cited_text.trim() : '';
+      if (url && text && !citationMap.has(url)) citationMap.set(url, text);
+    }
+  }
+
+  const seen = new Set<string>();
+  const hits: WebSearchHit[] = [];
+  for (const block of resultBlocks) {
+    const items = Array.isArray(block.content) ? block.content : [];
+    for (const item of items) {
+      if (item?.type !== 'web_search_result') continue;
+      const url = typeof item.url === 'string' ? item.url.trim() : '';
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      const title = typeof item.title === 'string' ? item.title.trim() : '';
+      const rawSnippet = typeof item.snippet === 'string' ? item.snippet.trim() : '';
+      const snippet = rawSnippet || citationMap.get(url) || '';
+      const source = typeof item.page_age === 'string' && item.page_age.trim() ? item.page_age.trim() : undefined;
+      hits.push({ title, url, snippet, ...(source ? { source } : {}) });
+      if (hits.length >= limit) return hits;
+    }
+  }
+  return hits;
+}
+
+async function searchDeepSeekApi(
+  query: string,
+  apiKey: string,
+  baseUrl: string,
+  limit: number,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<WebSearchHit[]> {
+  const endpoint = resolveDeepSeekToolsEndpoint(baseUrl, 'search');
+  const res = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json',
+      authorization: `Bearer ${apiKey}`,
+      'user-agent': UA,
+    },
+    body: JSON.stringify({ query, count: limit, need_content: false }),
+    signal,
+  });
+  if (!res.ok) {
+    const detail = await extractApiErrorDetail(res);
+    throw new Error(`DeepSeek 搜索 API 返回 HTTP ${res.status}${detail}`);
+  }
+  const json: any = await res.json();
+  if (!json || !Array.isArray(json.results)) {
+    throw new Error('DeepSeek 搜索 API 返回了无效的响应格式');
+  }
+  return json.results
+    .slice(0, limit)
+    .map((item: any) => ({
+      title: typeof item?.title === 'string' ? item.title.trim() : '',
+      url: typeof item?.url === 'string' ? item.url.trim() : '',
+      snippet: typeof item?.summary === 'string' && item.summary.trim()
+        ? item.summary.trim()
+        : typeof item?.snippet === 'string'
+          ? item.snippet.trim()
+          : '',
+      ...(typeof item?.date === 'string' && item.date.trim() ? { source: item.date.trim() } : {}),
+    }))
+    .filter((h: WebSearchHit) => Boolean(h.url));
+}
+
+async function searchDeepSeekMessages(
+  query: string,
+  apiKey: string,
+  baseUrl: string,
+  limit: number,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<WebSearchHit[]> {
+  const endpoint = resolveDeepSeekMessagesEndpoint(baseUrl);
+  const maxUses = Math.min(Math.max(Math.ceil(limit / 2), 2), 5);
+  const send = (model: string) =>
+    fetchImpl(endpoint, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'x-api-key': apiKey,
+        authorization: `Bearer ${apiKey}`,
+        'anthropic-version': '2023-06-01',
+        'user-agent': UA,
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 4096,
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'text', text: `Perform a web search for the query: ${query}` }],
+          },
+        ],
+        tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: maxUses }],
+        thinking: { type: 'disabled' },
+      }),
+      signal,
+    });
+
+  let res = await send(DEEPSEEK_MESSAGES_DEFAULT_MODEL);
+  if (!res.ok && (res.status === 400 || res.status === 404)) {
+    const detail = await extractApiErrorDetail(res);
+    if (/model|not.?found|does not exist/i.test(detail)) {
+      res = await send(DEEPSEEK_MESSAGES_FALLBACK_MODEL);
+    } else {
+      throw new Error(`DeepSeek 网页搜索（Messages）返回 HTTP ${res.status}${detail}`);
+    }
+  }
+  if (!res.ok) {
+    const detail = await extractApiErrorDetail(res);
+    throw new Error(`DeepSeek 网页搜索（Messages）返回 HTTP ${res.status}${detail}`);
+  }
+  const json = await res.json();
+  return parseDeepSeekMessagesSearchResponse(json, limit);
+}
+
+async function fetchViaDeepSeekApi(
+  url: string,
+  apiKey: string,
+  baseUrl: string,
+  maxChars: number,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<WebFetchOutcome> {
+  const endpoint = resolveDeepSeekToolsEndpoint(baseUrl, 'fetch');
+  const res = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json',
+      authorization: `Bearer ${apiKey}`,
+      'user-agent': UA,
+    },
+    body: JSON.stringify({ url }),
+    signal,
+  });
+  if (!res.ok) {
+    const detail = await extractApiErrorDetail(res);
+    throw new Error(`DeepSeek Fetch API 返回 HTTP ${res.status}${detail}`);
+  }
+  const json: any = await res.json();
+  if (!json || typeof json.content !== 'string' || !json.content.trim()) {
+    throw new Error('DeepSeek Fetch API 未返回有效网页正文');
+  }
+  const text = json.content.trim();
+  const headingMatch = /^#\s+(.+)$/m.exec(text);
+  const title = headingMatch ? headingMatch[1].trim().slice(0, 200) : '';
+  const truncated = text.length > maxChars;
+  return {
+    url,
+    title,
+    content: truncated ? `${text.slice(0, maxChars)}\n\n[正文已截断，仅保留前 ${maxChars} 字]` : text,
+    truncated,
+  };
+}
 
 async function searchBocha(query: string, apiKey: string, limit: number, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<WebSearchHit[]> {
   const res = await fetchImpl('https://api.bochaai.com/v1/web-search', {
@@ -292,6 +533,8 @@ export async function executeWebSearch(
   options: {
     limit?: number;
     config?: NativeWebSearchConfig;
+    /** 可选覆盖 DeepSeek 官方模型 Key（用于单测或调用方显式注入；缺省按本机模型配置自动复用） */
+    officialApiKey?: string;
     fetchImpl?: typeof fetch;
     signal?: AbortSignal;
   } = {},
@@ -306,16 +549,53 @@ export async function executeWebSearch(
   const fetchImpl = options.fetchImpl ?? fetch;
   const signal = combineSignal(options.signal);
 
+  const resolveDeepSeekKey = (): string => {
+    if (config.apiKey) return config.apiKey;
+    if (options.officialApiKey !== undefined) return options.officialApiKey.trim();
+    // 显式传 config 且处于 auto 模式时，避免外部宿主环境变量干扰纯离线单测；其余真实运行场景自动复用官方模型 Key
+    if (options.config && config.provider === 'auto') return '';
+    return safeResolveOfficialDeepSeekKey();
+  };
+
   const tryConfigured = async (): Promise<WebSearchOutcome | null> => {
     const p = config.provider;
     if (p === 'duckduckgo') return null;
+    if (p === 'deepseek') {
+      const key = resolveDeepSeekKey();
+      if (!key) return null;
+      const hits = await searchDeepSeekApi(q, key, config.baseUrl, limit, fetchImpl, signal);
+      return { provider: 'deepseek', query: q, hits };
+    }
+    if (p === 'deepseek-messages') {
+      const key = resolveDeepSeekKey();
+      if (!key) return null;
+      const hits = await searchDeepSeekMessages(q, key, config.baseUrl, limit, fetchImpl, signal);
+      return { provider: 'deepseek-messages', query: q, hits };
+    }
     if (p === 'searxng') {
       if (!config.baseUrl) return null;
       const hits = await searchSearxng(q, config.baseUrl, limit, fetchImpl, signal);
       return { provider: 'searxng', query: q, hits };
     }
+    if (p === 'auto') {
+      if (config.apiKey) {
+        const hits = await searchBocha(q, config.apiKey, limit, fetchImpl, signal);
+        return { provider: 'bocha', query: q, hits };
+      }
+      const deepseekKey = resolveDeepSeekKey();
+      if (deepseekKey) {
+        try {
+          const hits = await searchDeepSeekApi(q, deepseekKey, config.baseUrl, limit, fetchImpl, signal);
+          return { provider: 'deepseek', query: q, hits };
+        } catch {
+          const hits = await searchDeepSeekMessages(q, deepseekKey, config.baseUrl, limit, fetchImpl, signal);
+          return { provider: 'deepseek-messages', query: q, hits };
+        }
+      }
+      return null;
+    }
     if (!config.apiKey) return null;
-    if (p === 'bocha' || p === 'auto') {
+    if (p === 'bocha') {
       const hits = await searchBocha(q, config.apiKey, limit, fetchImpl, signal);
       return { provider: 'bocha', query: q, hits };
     }
@@ -346,7 +626,7 @@ export async function executeWebSearch(
     throw new Error(
       primaryError
         ? `联网搜索失败：${primaryError}`
-        : '尚未配置联网搜索 API Key（可到 设置 → 内置 Agent 控制台 → 搜索与工具 配置博查/Tavily/Serper/SearXNG，或开启免 Key 公共检索兜底）',
+        : '尚未配置联网搜索 API Key（可到 设置 → 内置 Agent 控制台 → 搜索与工具 配置 DeepSeek/博查/Tavily/Serper/SearXNG，或开启免 Key 公共检索兜底）',
     );
   }
 
@@ -363,7 +643,13 @@ export async function executeWebSearch(
 /** 抓取网页并抽取干净正文 */
 export async function executeWebFetch(
   rawUrl: string,
-  options: { maxChars?: number; fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+  options: {
+    maxChars?: number;
+    config?: NativeWebSearchConfig;
+    officialApiKey?: string;
+    fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<WebFetchOutcome> {
   const trimmed = rawUrl.trim();
   let parsed: URL;
@@ -380,10 +666,34 @@ export async function executeWebFetch(
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
+  const maxChars = Math.min(Math.max(options.maxChars ?? FETCH_MAX_CHARS, 1000), 40_000);
+  const fetchSignal = combineSignal(options.signal, 25_000);
+
+  // 当用户选用 DeepSeek 搜索 API（/v1/tools）时，优先走 DeepSeek Fetch API 获取干净 Markdown；失败自动回退本地直连抓取
+  const activeConfig = options.config ?? safeGetWebSearchConfig();
+  if (activeConfig?.enabled && activeConfig.provider === 'deepseek') {
+    const deepseekKey = activeConfig.apiKey
+      || (options.officialApiKey !== undefined ? options.officialApiKey.trim() : safeResolveOfficialDeepSeekKey());
+    if (deepseekKey) {
+      try {
+        return await fetchViaDeepSeekApi(
+          parsed.toString(),
+          deepseekKey,
+          activeConfig.baseUrl,
+          maxChars,
+          fetchImpl,
+          fetchSignal,
+        );
+      } catch {
+        /* DeepSeek Fetch API 不可用时平滑回退本地直连 HTTP 抓取 */
+      }
+    }
+  }
+
   const res = await fetchImpl(parsed.toString(), {
     headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5' },
     redirect: 'follow',
-    signal: combineSignal(options.signal, 25_000),
+    signal: fetchSignal,
   });
   if (!res.ok) throw new Error(`网页抓取返回 HTTP ${res.status}`);
 
@@ -396,7 +706,6 @@ export async function executeWebFetch(
     if (error instanceof Error && error.message.includes('内网')) throw error;
   }
 
-  const maxChars = Math.min(Math.max(options.maxChars ?? FETCH_MAX_CHARS, 1000), 40_000);
   const buffer = await res.arrayBuffer();
   const sliced = buffer.byteLength > FETCH_MAX_BYTES ? buffer.slice(0, FETCH_MAX_BYTES) : buffer;
   const rawText = new TextDecoder('utf-8', { fatal: false }).decode(sliced);

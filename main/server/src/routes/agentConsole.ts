@@ -15,6 +15,7 @@ import {
   OFFICIAL_BASE_URL,
   OFFICIAL_PROVIDER_ID,
   PROVIDER_PRESET_TEMPLATES,
+  resolveDeepSeekOfficialApiKey,
   saveNativeModelsConfig,
   saveNativeRuntimeSettings,
   saveNativeWebSearchConfig,
@@ -158,6 +159,13 @@ function pluginsPayload() {
   const runtime = getNativeRuntimeSettings();
   const registry = resolveNativeToolRegistry();
   const toolNames = new Set(registry.definitions.map((d) => d.name));
+  const hasDeepSeekModelKey = Boolean(resolveDeepSeekOfficialApiKey());
+  const isDeepSeekProvider = search.provider === 'deepseek' || search.provider === 'deepseek-messages';
+  const baseUrlPlaceholder = search.provider === 'deepseek'
+    ? 'https://api.deepseek.com/v1/tools'
+    : search.provider === 'deepseek-messages'
+      ? 'https://api.deepseek.com/anthropic/v1'
+      : 'https://your-searxng.example.com';
 
   return {
     writable: true,
@@ -165,7 +173,7 @@ function pluginsPayload() {
       {
         key: 'web',
         title: '联网搜索与网页读取',
-        description: '用于客户调研与公司工商全名核验。优先走所选搜索 API，未填 Key 或失败时可自动回退免 Key 公共网页检索。',
+        description: '用于客户调研与公司工商全名核验。支持 DeepSeek 官方搜索（自动复用模型 Key）、博查 / Tavily / Serper / Exa / SearXNG，未填 Key 或失败时可回退免 Key 公共检索。',
         icon: 'globe',
         revisions: { web: configRevision },
         fields: [
@@ -179,11 +187,13 @@ function pluginsPayload() {
           {
             key: 'provider',
             label: '搜索服务商',
-            hint: '推荐中文客户调研选「博查 Bocha」，国际资料选「Tavily / Serper / Exa」，也可自建 SearXNG 或免 Key 直连。',
+            hint: '已配 DeepSeek 官方 Key 时可直接选「DeepSeek 搜索 API」或「DeepSeek 网页搜索（Messages）」免重复填 Key；也可按需选博查、Tavily、Serper、Exa、自建 SearXNG 或免 Key 公共检索。',
             type: 'select',
             value: search.provider,
             options: [
-              { value: 'auto', label: '自动（填了 Key 走博查，未填走免 Key 公共检索）' },
+              { value: 'auto', label: '自动（优先独立搜索 Key，其次复用 DeepSeek 官方 Key，否则免 Key 兜底）' },
+              { value: 'deepseek', label: 'DeepSeek 搜索 API（/v1/tools，支持网页 Markdown 读取，可复用模型 Key）' },
+              { value: 'deepseek-messages', label: 'DeepSeek 网页搜索（Messages 工具模式，消耗模型 Token，可复用模型 Key）' },
               { value: 'bocha', label: '博查 Bocha（推荐中文工商/资讯）' },
               { value: 'tavily', label: 'Tavily Search' },
               { value: 'serper', label: 'Serper（Google 搜索）' },
@@ -195,18 +205,22 @@ function pluginsPayload() {
           {
             key: 'apiKey',
             label: '搜索 API Key',
-            hint: '博查 / Tavily / Serper / Exa 使用；留空保持不变，填新值覆盖（只写不读）。',
+            hint: hasDeepSeekModelKey
+              ? '选择 DeepSeek 时留空将自动复用「模型与密钥」中的 DeepSeek 官方 Key，也可在此填独立 Key 覆盖；博查 / Tavily / Serper / Exa 需填对应 Key（只写不读）。'
+              : '选择 DeepSeek 时可留空复用官方模型 Key（当前尚未配置）或直接填 DeepSeek Key；博查 / Tavily / Serper / Exa 需填对应 Key（留空保持不变，只写不读）。',
             type: 'secret',
             configured: Boolean(search.apiKey),
-            placeholder: '留空或填对应搜索服务商 API Key',
+            placeholder: isDeepSeekProvider && !search.apiKey && hasDeepSeekModelKey
+              ? '留空自动复用 DeepSeek 官方模型 Key'
+              : '留空或填对应搜索服务商 API Key',
           },
           {
             key: 'baseUrl',
-            label: 'SearXNG 实例地址（可选）',
-            hint: '仅当搜索服务商选择「自建 SearXNG」时填写，如 https://search.example.com',
+            label: '自定义接口地址（可选）',
+            hint: 'DeepSeek 搜索留空默认官方地址（https://api.deepseek.com/v1/tools 或 /anthropic/v1）；自建 SearXNG 填实例地址（如 https://search.example.com）。',
             type: 'text',
             value: search.baseUrl,
-            placeholder: 'https://your-searxng.example.com',
+            placeholder: baseUrlPlaceholder,
           },
           {
             key: 'fallbackDuckDuckGo',

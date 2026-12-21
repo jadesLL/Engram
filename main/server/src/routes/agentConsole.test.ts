@@ -112,6 +112,24 @@ test('原生控制台状态常驻就绪且可直接读写模型与联网搜索�
   assert.equal(webCard.fields.find((f: any) => f.key === 'apiKey').configured, true);
   assert.equal(JSON.stringify(webPatch.json()).includes('bocha-secret-key'), false, '搜索 Key 同样绝不回显明文');
 
+  // 搜索与引擎配置支持 DeepSeek（直连 Search API 与 Messages 工具模式），并支持留空复用官方模型 Key
+  const providerOptions: Array<{ value: string }> = webCard.fields.find((f: any) => f.key === 'provider').options;
+  assert.ok(providerOptions.some((o) => o.value === 'deepseek'), '应包含 deepseek 搜索服务商');
+  assert.ok(providerOptions.some((o) => o.value === 'deepseek-messages'), '应包含 deepseek-messages 搜索服务商');
+
+  const dsWebPatch = await app.inject({
+    method: 'PATCH',
+    url: '/api/agent-console/plugins/config/web',
+    headers: authHeaders(),
+    payload: { values: { provider: 'deepseek', clearApiKey: true, baseUrl: 'https://api.deepseek.com/v1/tools' } },
+  });
+  assert.equal(dsWebPatch.statusCode, 200);
+  const dsCard = dsWebPatch.json().cards.find((c: any) => c.key === 'web');
+  assert.equal(dsCard.fields.find((f: any) => f.key === 'provider').value, 'deepseek');
+  assert.equal(dsCard.fields.find((f: any) => f.key === 'apiKey').configured, false);
+  assert.match(dsCard.fields.find((f: any) => f.key === 'apiKey').placeholder, /复用 DeepSeek 官方模型 Key/);
+  assert.equal(dsCard.fields.find((f: any) => f.key === 'baseUrl').value, 'https://api.deepseek.com/v1/tools');
+
   // 删除自定义提供商，默认模型自动回落官方
   const deleted = await app.inject({
     method: 'DELETE',

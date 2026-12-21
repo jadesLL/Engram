@@ -40,6 +40,8 @@ export type ModelWireApi = 'openai-completions' | 'openai-responses' | 'anthropi
 
 export type WebSearchProvider =
   | 'auto'
+  | 'deepseek'
+  | 'deepseek-messages'
   | 'bocha'
   | 'tavily'
   | 'serper'
@@ -194,7 +196,7 @@ const DEFAULT_RUNTIME_SETTINGS: NativeAgentRuntimeSettings = {
 
 const VALID_APIS = new Set<ModelWireApi>(['openai-completions', 'openai-responses', 'anthropic-messages']);
 const VALID_SEARCH_PROVIDERS = new Set<WebSearchProvider>([
-  'auto', 'bocha', 'tavily', 'serper', 'exa', 'searxng', 'duckduckgo',
+  'auto', 'deepseek', 'deepseek-messages', 'bocha', 'tavily', 'serper', 'exa', 'searxng', 'duckduckgo',
 ]);
 
 function normalizeApi(value: unknown): ModelWireApi {
@@ -468,6 +470,13 @@ export function saveNativeRuntimeSettings(patch: Partial<NativeAgentRuntimeSetti
   };
   setSetting(NATIVE_RUNTIME_SETTING_KEY, JSON.stringify(next));
   return next;
+}
+
+/** 读取 DeepSeek 官方模型配置的 API Key（供 DeepSeek 联网搜索与网页抓取自动复用） */
+export function resolveDeepSeekOfficialApiKey(env: NodeJS.ProcessEnv = process.env): string {
+  const models = getNativeModelsConfig();
+  const officialRef = officialKeyRef(models.official);
+  return (models.keys[officialRef] || env[officialRef] || env.DEEPSEEK_API_KEY || '').trim();
 }
 
 /** 检查是否已存在任何可用的模型凭据 */
