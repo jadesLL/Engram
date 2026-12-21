@@ -6,22 +6,22 @@
       :badge="status.bundled ? '' : '缺依赖'"
       :badge-tone="status.bundled ? 'ok' : 'warn'"
       title="内置 Agent（聊天抽屉）"
-      hint="随包的 DeepSeek Harness"
-      help="点左栏 ✨ 打开聊天抽屉；工作目录为独立空壳，知识库只经 engram 命令读写。"
+      hint="Engram 原生进程内知识库 Agent 引擎"
+      help="点左栏 ✨ 打开聊天抽屉；原生引擎运行在进程内，直连知识库、联网搜索与工具能力，逐字流式输出且无需外部子进程。"
     >
-      <!-- 运行时清单（来自 /api/assistant/status）：版本 / profile / 工作目录走值列表，不再套灰底带框表格 -->
+      <!-- 运行时清单（来自 /api/assistant/status）：引擎 / 版本 / 模式 / 工作目录走值列表 -->
       <ul class="value-list">
         <li class="value-row">
-          <span class="value-label">dsh 运行时</span>
-          <span class="value-text is-muted">{{ status.bundled ? '已随包内置' : '未找到（依赖缺失）' }}</span>
+          <span class="value-label">内置引擎</span>
+          <span class="value-text is-muted">{{ status.bundled ? 'Engram 原生引擎（进程内常驻）' : '未就绪' }}</span>
         </li>
         <li class="value-row">
-          <span class="value-label">dsh 版本</span>
+          <span class="value-label">引擎版本</span>
           <span class="value-text">{{ status.agentVersion || '—' }}</span>
         </li>
         <li class="value-row">
-          <span class="value-label">运行 profile</span>
-          <span class="value-text">{{ status.profile || 'web' }}</span>
+          <span class="value-label">运行模式</span>
+          <span class="value-text">{{ status.profile || 'in-process' }}</span>
         </li>
         <li class="value-row">
           <span class="value-label">工作目录</span>
@@ -40,7 +40,7 @@
           <div class="setting-copy">
             <span class="setting-title-row">
               <strong>权限</strong>
-              <HelpTip title="内置 Agent 权限" text="权限改动会重启控制台与聊天运行时，对新会话生效。" />
+              <HelpTip title="内置 Agent 权限" text="权限改动即时生效：完全访问 / 工作区写入允许知识库读写，只读模式从工具层禁用全部写操作。" />
             </span>
             <span>{{ permissionHint }}</span>
           </div>

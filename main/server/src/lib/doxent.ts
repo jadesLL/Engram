@@ -7,7 +7,7 @@ import {
   type DoxentAccountDisplay,
   type DoxentCredentialOptions,
 } from './doxentCredentials.js';
-import { ensureAgentNodeRuntime } from '../assistant/agentNode.js';
+import { findPlainNodeBinary } from './plainNode.js';
 import { managedPythonInterpreter } from './pythonRuntime.js';
 
 /**
@@ -619,14 +619,9 @@ export function withDoxentNodeEnv(
   return next;
 }
 
-/** 当前进程可用的真实 Node（安装包 resources/node / 便携 / 系统 / Docker 的 node） */
+/** 当前进程可用的真实 Node（便携 / 系统 / Docker 的 node） */
 function doxentNodeRuntimePath(): string | null {
-  try {
-    const status = ensureAgentNodeRuntime();
-    return status.ok && status.path ? status.path : null;
-  } catch {
-    return null;
-  }
+  return findPlainNodeBinary();
 }
 
 /** 跑官方客户端的一个 CLI 动作（--cli-action login / login-status / logout） */

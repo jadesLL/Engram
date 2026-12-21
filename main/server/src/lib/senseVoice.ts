@@ -6,11 +6,9 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { bundledDshBin, bundledDshHome } from '../assistant/config.js';
-import {
-  ensureAgentNodeRuntime,
-  nativePathForPlainNode,
-} from '../assistant/agentNode.js';
+import { bundledDshHome } from '../assistant/config.js';
+import { findPlainNodeBinary } from './plainNode.js';
+import { nativePathForPlainNode } from './asarPath.js';
 import {
   SENSEVOICE_ASSETS,
   SENSEVOICE_MODEL_INT8,
@@ -82,18 +80,18 @@ function senseVoicePlatformSupported(): boolean {
   return SUPPORTED_PLATFORMS.has(senseVoicePlatform());
 }
 
-/** worker 脚本在随包 dsh 依赖里；打包后要从 app.asar.unpacked 走真实路径 */
+/** 尝试解析可选安装的独立 SenseVoice worker（不再依赖随包 @deepseek-ai/dsh） */
 let workerPathCache: { value: string | null } | null = null;
 
 function resolveWorkerPath(): string | null {
   if (workerPathCache) return workerPathCache.value;
-  const dshBin = bundledDshBin();
-  if (!dshBin) {
-    workerPathCache = { value: null };
-    return null;
+  const envWorker = (process.env.ENGRAM_SENSEVOICE_WORKER || '').trim();
+  if (envWorker && fs.existsSync(envWorker)) {
+    workerPathCache = { value: nativePathForPlainNode(envWorker) };
+    return workerPathCache.value;
   }
   try {
-    const require = createRequire(dshBin);
+    const require = createRequire(import.meta.url);
     const resolved = require.resolve('@deepseek-ai/dsh-experimental-speech-to-text-sensevoice/worker');
     workerPathCache = { value: nativePathForPlainNode(resolved) };
   } catch {
@@ -102,20 +100,14 @@ function resolveWorkerPath(): string | null {
   return workerPathCache.value;
 }
 
-/**
- * 真实 Node：Electron 进程不能直接跑 sherpa 原生模块（ABI / V8 内存笼），与 dsh 同一套解析。
- * 必须复用 ensureAgentNodeRuntime() 的结果：它成功后会故意把 process.execPath 改指真实 Node，
- * 若这里再拿默认的 agentNodeCandidates() 扫一遍，会把那个真实 Node 当成「进程自身」排除掉
- * （2026-11-23 语音面板报 Node 缺失的根因）。
- */
 let nodePathCache: { ok: boolean; path: string; error: string } | null = null;
 
 function resolveNodePath(): { ok: boolean; path: string; error: string } {
   if (nodePathCache) return nodePathCache;
-  const runtime = ensureAgentNodeRuntime();
-  nodePathCache = runtime.ok
-    ? { ok: true, path: runtime.path, error: '' }
-    : { ok: false, path: '', error: runtime.error };
+  const bin = findPlainNodeBinary();
+  nodePathCache = bin
+    ? { ok: true, path: bin, error: '' }
+    : { ok: false, path: '', error: '未找到本机 Node.js 运行时，本机离线语音将回退至系统语音识别' };
   return nodePathCache;
 }
 
@@ -128,9 +120,9 @@ function runtimePaths(): {
   const node = resolveNodePath();
   let workerError = '';
   if (!senseVoicePlatformSupported()) {
-    workerError = `当前平台（${senseVoicePlatform()}）没有随包的 SenseVoice 原生运行时`;
+    workerError = `当前平台（${senseVoicePlatform()}）不支持本机 SenseVoice 原生运行时`;
   } else if (!workerPath) {
-    workerError = '随包 dsh 里没有找到 SenseVoice worker，请更新/重装 Engram';
+    workerError = '未安装可选离线语音运行时（sherpa-onnx SenseVoice），将自动回退系统语音或云端转写';
   } else if (!node.ok) {
     workerError = node.error;
   }

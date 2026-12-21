@@ -1,7 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { requireAuth } from './auth.js';
-import { closeAllRuntimes } from '../assistant/dshRuntime.js';
-import { stopConsole } from '../assistant/agentConsole.js';
+import { closeAllRuntimes } from '../assistant/nativeRuntime.js';
 import {
   cancelPythonRuntimeInstall,
   pythonRuntimeStatus,
@@ -35,11 +34,6 @@ export async function pythonRuntimeRoutes(app: FastifyInstance) {
             closeAllRuntimes();
           } catch (error) {
             console.warn('[python] 关闭聊天运行时失败（下次对话仍会重开）', error);
-          }
-          try {
-            stopConsole();
-          } catch (error) {
-            console.warn('[python] 停止内置 Agent 控制台失败（下次打开会重开）', error);
           }
         },
       });

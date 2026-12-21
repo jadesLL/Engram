@@ -2,11 +2,11 @@
   <SettingsGroup
     anchor="agent-console"
     title="内置 Agent 控制台"
-    hint="模型、插件与 Agent 预设的配置入口"
+    hint="模型提供商、联网搜索与专精推理引擎的配置入口"
   >
     <div class="setting-row">
       <div class="setting-copy">
-        <strong>运行状态</strong>
+        <strong>引擎状态</strong>
         <span>{{ statusDetail }}</span>
       </div>
       <!-- 状态只在这里出现一处：卡头不再重复徽标，也不再用状态点 + 文字的旧写法 -->
@@ -16,15 +16,13 @@
     <div class="setting-row">
       <div class="setting-copy">
         <strong>控制台</strong>
-        <span>重启或停止只影响控制台进程，聊天不受影响。</span>
+        <span>进程内原生专精引擎常驻就绪，修改模型或搜索配置立即对下一轮对话生效。</span>
       </div>
       <div class="setting-actions">
         <button class="btn primary" type="button" @click="openConsole">打开控制台</button>
         <button class="btn ghost" type="button" :disabled="busy" @click="refresh">
           {{ busy ? '处理中…' : '刷新' }}
         </button>
-        <button class="btn ghost" type="button" :disabled="busy" @click="restart">重启</button>
-        <button class="btn ghost" type="button" :disabled="busy || !status?.running" @click="stop">停止</button>
         <!-- 新标签只对浏览器 / Docker 端有意义：Electron 壳与手机 App 里都没有真正的浏览器标签页 -->
         <a
           v-if="!isDesktop && !isAndroidLocal"
@@ -37,7 +35,7 @@
     </div>
 
     <p v-if="problem" class="setting-note tone-warn">{{ problem }}</p>
-    <p class="setting-note">控制台空闲 30 分钟自动关闭，下次打开本页会重新拉起。</p>
+    <p class="setting-note">原生引擎直连知识库与 SQLite 配置，无需额外后台子进程或 Node 运行时。</p>
   </SettingsGroup>
 </template>
 
@@ -49,8 +47,6 @@ import SettingsGroup from './SettingsGroup.vue';
 import {
   errorMessage,
   getConsoleStatus,
-  restartConsole,
-  stopConsole,
   type ConsoleStatusPayload,
 } from '../../lib/agentConsoleApi';
 import { consoleStateLabel, formatStartedAt, normalizeConsoleState } from '../../lib/agentConsoleUi';
@@ -102,7 +98,7 @@ const problem = computed(() => {
       ? `启动失败：${current.error}`
       : '点「刷新」拉起控制台，或进控制台页里重试。';
   }
-  if (!current.upstreamReady) return '上游 dsh 还没就绪，稍等片刻再点「刷新」。';
+  if (!current.upstreamReady) return '内置 Agent 引擎尚未就绪，稍等片刻再点「刷新」。';
   return '';
 });
 
@@ -126,35 +122,6 @@ async function refresh(): Promise<void> {
   try {
     await load();
     if (status.value?.running) notify.success('控制台状态已刷新');
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function restart(): Promise<void> {
-  if (busy.value) return;
-  busy.value = true;
-  loadError.value = '';
-  try {
-    const next = normalizeConsoleState(await restartConsole());
-    status.value = next;
-    if (next.running) notify.success('控制台已重启');
-    else notify.error(next.error || '控制台重启失败');
-  } catch (error) {
-    notify.error(errorMessage(error, '控制台重启失败'));
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function stop(): Promise<void> {
-  if (busy.value) return;
-  busy.value = true;
-  try {
-    status.value = normalizeConsoleState(await stopConsole());
-    notify.success('控制台已停止');
-  } catch (error) {
-    notify.error(errorMessage(error, '停止失败'));
   } finally {
     busy.value = false;
   }

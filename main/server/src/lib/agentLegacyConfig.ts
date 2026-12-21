@@ -1,8 +1,59 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { cleanupLegacyMcpPatches } from '../assistant/agentPatch.js';
 import { removeAgentSkills } from './agentSkill.js';
 import type { AgentClientId } from './agentAccess.js';
+
+const LEGACY_DSH_PATCH_FILE = 'engram.cordis.yml';
+const LEGACY_DSH_HOME_PATCH_FILE = 'cordis.patch.yml';
+const TOP_LEVEL_YAML_ITEM = /^-(\s|$)/;
+
+/** 清理外部 DSH 客户端旧版残留的 mcp-engram 补丁条目（只删本方条目，保留用户手写配置） */
+function cleanupLegacyMcpPatches(home: string): { removedAgentPatch: boolean; cleanedHomePatch: boolean } {
+  let removedAgentPatch = false;
+  try {
+    const legacy = path.join(home, LEGACY_DSH_PATCH_FILE);
+    if (fs.existsSync(legacy)) {
+      fs.rmSync(legacy, { force: true });
+      removedAgentPatch = true;
+    }
+  } catch { /* ignore */ }
+
+  let cleanedHomePatch = false;
+  try {
+    const patch = path.join(home, LEGACY_DSH_HOME_PATCH_FILE);
+    if (fs.existsSync(patch)) {
+      const lines = fs.readFileSync(patch, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/);
+      let changed = false;
+      for (;;) {
+        const hit = lines.findIndex((line) =>
+          /^\s*-\s+id:\s*mcp-engram(\s|$)/.test(line) || /^\s*serverName:\s*['"]?engram['"]?(\s|$)/.test(line),
+        );
+        if (hit < 0) break;
+        let start = hit;
+        while (start > 0 && !TOP_LEVEL_YAML_ITEM.test(lines[start])) start--;
+        if (!TOP_LEVEL_YAML_ITEM.test(lines[start])) break;
+        let end = start + 1;
+        while (end < lines.length && !TOP_LEVEL_YAML_ITEM.test(lines[end])) end++;
+        while (start > 0 && /^\s*#/.test(lines[start - 1])) start--;
+        lines.splice(start, end - start);
+        changed = true;
+      }
+      if (changed) {
+        if (!lines.some((line) => TOP_LEVEL_YAML_ITEM.test(line))) {
+          fs.rmSync(patch, { force: true });
+        } else {
+          fs.writeFileSync(
+            patch,
+            lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '').replace(/\n+$/, '') + '\n',
+            'utf8',
+          );
+        }
+        cleanedHomePatch = true;
+      }
+    }
+  } catch { /* ignore */ }
+  return { removedAgentPatch, cleanedHomePatch };
+}
 
 /**
  * 旧版本写入的 Engram 客户端配置清理（MCP 时代遗留）。

@@ -2,8 +2,8 @@
   <section class="console-panel settings-native">
     <header class="panel-head">
       <div>
-        <h3>插件</h3>
-        <p>内置插件的参数在卡片里直接改；实验性插件在这里启用或停用，插件清单只读展示当前的运行状态。</p>
+        <h3>搜索与工具</h3>
+        <p>配置联网搜索服务商（博查 / Tavily / Serper / Exa / SearXNG 及免 Key 公共检索兜底）与推理循环参数，查看进程内直连能力清单。</p>
       </div>
       <span v-if="payload && !payload.writable" class="readonly-badge">只读</span>
     </header>
@@ -28,12 +28,12 @@
         <span>当前环境不允许修改插件配置：以下内容仅供查看。</span>
       </p>
 
-      <!-- 内置插件配置 -->
+      <!-- 内置能力配置 -->
       <article class="console-card">
         <div class="card-head">
           <div>
-            <h4>内置插件配置</h4>
-            <p>点击卡片展开表单；保存后对聊天 Agent 生效（部分插件只影响新会话）。</p>
+            <h4>搜索与引擎配置</h4>
+            <p>点击卡片展开表单；保存后立即对内置 Agent 的下一轮对话生效。</p>
           </div>
         </div>
         <div class="card-body">
@@ -142,12 +142,12 @@
         </div>
       </article>
 
-      <!-- 插件清单（只读） -->
+      <!-- 内置能力清单（只读） -->
       <article class="console-card">
         <div class="card-head">
           <div>
-            <h4>插件清单</h4>
-            <p>只读：当前鉴权与所有会话加载的插件及运行状态，按作用域分组。</p>
+            <h4>内置能力清单</h4>
+            <p>只读：Engram 原生进程内引擎当前启用的核心能力与直连工具状态。</p>
           </div>
           <button class="btn small" type="button" :aria-expanded="inventoryOpen" @click="inventoryOpen = !inventoryOpen">
             {{ inventoryOpen ? '收起清单' : `展开清单（${data.inventory.length}）` }}

@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addUsage, parseUsage, type UsageDto } from './usage.js';
-import { mapChildSessionEvent, mapSessionEvent } from './mapping.js';
 
 test('parseUsage：正常载荷逐字段取，缺省桶不补 0（缺省 = 这条路由没报）', () => {
   assert.deepEqual(parseUsage({ inputTokens: 1000, outputTokens: 500, cacheReadTokens: 9000 }), {
@@ -59,32 +58,4 @@ test('addUsage：逐步累加，缓存桶任一步报过就保留（没报过的
     outputTokens: 2,
   });
   assert.equal(partial.totalTokens, undefined);
-});
-
-test('映射层：一步的 usage 变成 usage 事件，子会话的变成 subagent-usage', () => {
-  const message = {
-    message: { content: [{ type: 'text', text: '好了' }] },
-    usage: { inputTokens: 1000, outputTokens: 500, cacheReadTokens: 9000, totalTokens: 10_500 },
-  };
-  const events = mapSessionEvent('assistant/message', message);
-  assert.deepEqual(
-    events.map((event) => event.kind),
-    ['text', 'usage']
-  );
-  assert.deepEqual(
-    events.find((event) => event.kind === 'usage'),
-    { kind: 'usage', usage: { inputTokens: 1000, outputTokens: 500, cacheReadTokens: 9000, totalTokens: 10_500 } }
-  );
-
-  // 没有 usage 的老事件：不凭空造一条用量事件
-  const plain = mapSessionEvent('assistant/message', { message: { content: [{ type: 'text', text: '嗯' }] } });
-  assert.deepEqual(plain.map((event) => event.kind), ['text']);
-
-  // 子代理的用量单独成事件，并带上子会话 id（不混进主对话的命中率）
-  const child = mapChildSessionEvent('child-1', 'assistant/message', message);
-  assert.deepEqual(child.map((event) => event.kind), ['subagent-text', 'subagent-usage']);
-  assert.deepEqual(
-    child.find((event) => event.kind === 'subagent-usage'),
-    { kind: 'subagent-usage', childSessionId: 'child-1', usage: { inputTokens: 1000, outputTokens: 500, cacheReadTokens: 9000, totalTokens: 10_500 } }
-  );
 });

@@ -88,7 +88,7 @@ test('owner 保存合法模式后状态立即回显，控制台未被拉起', as
   const body = saved.json();
   assert.equal(body.ok, true);
   assert.equal(body.permission.mode, 'workspace-write');
-  assert.equal(body.console.running, false, '控制台本来没在跑，改权限不该把它拉起来');
+  assert.equal(body.console.running, true, '原生进程内引擎常驻就绪，改权限即时生效');
 
   const status = await app.inject({ method: 'GET', url: '/api/assistant/status', headers: authHeaders() });
   assert.equal(status.json().permission.mode, 'workspace-write');

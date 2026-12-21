@@ -41,7 +41,6 @@ import { initializeAgentModelSync } from './sync/agentModelSync.js';
 import { initializeDoxentSync } from './sync/doxentSync.js';
 import { migrateConflictBackupDir } from './sync/hub.js';
 import { registerOfficeProxy } from './office/proxy.js';
-import { registerAgentConsoleProxy } from './assistant/agentConsoleProxy.js';
 import { pruneChatAttachments } from './lib/chatAttachments.js';
 import { agentToolRoutes } from './routes/agentTools.js';
 import { assetRoutes } from './routes/assets.js';
@@ -123,9 +122,7 @@ import { startJobRunner, stopJobRunner } from './jobs.js';
 import type { LoadedCert } from './lib/tls.js';
 import { startDdnsScheduler, stopDdnsScheduler } from './lib/ddns.js';
 import { startDreamScheduler, stopDreamScheduler } from './assistant/dreamCycle.js';
-import { closeConsoleOnExit } from './assistant/agentConsole.js';
-import { closeAllRuntimes } from './assistant/dshRuntime.js';
-import { ensureAgentNodeRuntime, prepareAgentNodeRuntime } from './assistant/agentNode.js';
+import { closeAllRuntimes } from './assistant/nativeRuntime.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -152,8 +149,6 @@ async function createApp(https?: { key: string; cert: string }): Promise<Fastify
   } as any);
 
   await registerOfficeProxy(app);
-  // 内置 Agent 控制台的同源反向代理（/agent-console/*，含 WebSocket）；须早于静态托管注册
-  await registerAgentConsoleProxy(app);
   await app.register(authRoutes);
   await app.register(runtimeRoutes);
   await app.register(healthRoutes);
@@ -292,19 +287,7 @@ async function runBackgroundStartup(app: FastifyInstance): Promise<void> {
 async function main() {
   ensureDirs();
   markStartup('ensure-dirs');
-  // 桌面端：把进程的 Node 运行时指向「真实 Node.js」——内置 Agent 的 dsh 原生模块不认 Electron 36
-  // 的 V8 指纹（见 assistant/agentNode.ts）。Docker / 源码直跑时进程本身就是 Node，这里是 no-op。
-  // 失败不阻断 Engram 启动：打开内置 Agent 时控制台状态里会给出明确原因。
-  const agentNode = ensureAgentNodeRuntime();
-  console.log(
-    agentNode.ok
-      ? `[agent] dsh 运行时 Node：${agentNode.path}（${agentNode.source}，v${agentNode.version}）`
-      : `[agent] 未找到可用的 Node.js 运行时：${agentNode.error}`,
-  );
-  // 旧机器（源码模式的便携 Node 还是 22）缺 Node 24：后台自动下载到数据目录，不阻塞启动。
-  // 打开 Agent 控制台/发消息时如果还没下完，会在那里等同一份下载（单飞）。
-  prepareAgentNodeRuntime();
-  markStartup('agent-node');
+  console.log('[agent] 内置 Agent 已切换为 Engram 原生进程内引擎');
   migrate();
   markStartup('migrate');
   ensureDefaultPassword();
@@ -365,7 +348,6 @@ async function main() {
         stopDdnsScheduler,
         stopFeishuSyncScheduler,
         stopDreamScheduler,
-        closeConsoleOnExit,
         closeAllRuntimes,
         flushDerivedRebuild,
       ]) {

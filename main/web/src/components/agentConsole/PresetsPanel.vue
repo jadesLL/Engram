@@ -3,7 +3,7 @@
     <header class="panel-head">
       <div>
         <h3>Agent 预设</h3>
-        <p>选择 Agent 的工具和工作方式。日常任务用「标准模式」，扩展 DSH 的能力用「创造模式」。新任务默认使用这里选中的预设。</p>
+        <p>内置 Agent 现由 Engram 原生知识库引擎专精驱动，针对问答、整理、联网调研与公司全名核验直接优化。</p>
       </div>
       <span v-if="payload && !payload.writable" class="readonly-badge">只读</span>
     </header>

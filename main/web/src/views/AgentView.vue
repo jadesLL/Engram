@@ -111,7 +111,7 @@ const sourceLabel = computed(() => (sourceKind.value === 'hub' ? '中枢' : sour
 const sourceTip = computed(() => {
   if (sourceKind.value === 'hub') return '对话经本机 loopback 窄代理到已绑定的中枢运行：手机退到后台任务仍会继续';
   if (sourceKind.value === 'off') return '还没绑定中枢：先在 设置 → 多端同步 绑定，才能在手机上使用 Agent';
-  return '由 Engram 随包的 DeepSeek Harness 驱动：可以问知识库，也可以让它检索、提炼与写页';
+  return '由 Engram 原生知识库 Agent 引擎驱动：支持知识库问答、检索、提炼、联网调研与写页';
 });
 
 /* ===== 输入区让开底部导航 =====

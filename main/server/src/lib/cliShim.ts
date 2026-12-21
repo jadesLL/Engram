@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ensureAgentNodeRuntime } from '../assistant/agentNode.js';
+import { findPlainNodeBinary } from './plainNode.js';
 import { installAgentSkills } from './agentSkill.js';
 
 /**
@@ -72,15 +72,9 @@ export function cliConfigPath(home = os.homedir()): string {
   return path.join(home, '.engram', 'config.json');
 }
 
-/** 解析 Node：桌面端用随包 / 便携的真实 Node，失败退回进程自身 */
+/** 解析 Node：优先系统/便携真实 Node，找不到退回进程自身 */
 function resolveNodePath(): string {
-  try {
-    const runtime = ensureAgentNodeRuntime();
-    if (runtime.ok && runtime.path) return runtime.path;
-  } catch {
-    /* 探测异常按进程自身处理 */
-  }
-  return process.execPath;
+  return findPlainNodeBinary() || process.execPath;
 }
 
 function quoted(value: string): string {

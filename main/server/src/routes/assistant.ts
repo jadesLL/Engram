@@ -4,17 +4,14 @@ import { sse } from '../lib/sse.js';
 import { saveChat } from '../lib/chat.js';
 import { subscribeRun } from '../assistant/events.js';
 import { AgentNotConfiguredError, cancelRun, isRunning, RunConflictError, submitMessage } from '../assistant/runner.js';
-import { agentRuntimeStatus } from '../assistant/dshRuntime.js';
-import { ensureAgentNodeReady } from '../assistant/agentNode.js';
+import { agentRuntimeStatus } from '../assistant/nativeRuntime.js';
 import { chatModelsPayload } from '../assistant/chatModels.js';
 import { AgentQuestionError, answerAgentQuestion } from '../assistant/questions.js';
 import {
   agentModelConfigured,
   agentPermissionMode,
-  bundledDshBin,
-  bundledDshVersion,
-  bundledSdkClientVersion,
   getAgentConfig,
+  nativeEngineVersion,
   setAgentConfig,
 } from '../assistant/config.js';
 import {
@@ -22,13 +19,6 @@ import {
   agentPermissionOptions,
   type AgentPermissionMode,
 } from '../assistant/permissionMode.js';
-import {
-  consoleStatus,
-  ensureConsole,
-  normalizeOrigin,
-  restartConsole,
-  stopConsole,
-} from '../assistant/agentConsole.js';
 import { clampDreamIntervalDays, parseClock, writeDreamConfig } from '../assistant/dreamConfig.js';
 import { dreamStatus, settleDreamRun, startDreamRun } from '../assistant/dreamCycle.js';
 import * as repo from '../assistant/repository.js';
@@ -99,88 +89,42 @@ export async function assistantRoutes(app: FastifyInstance) {
 
   // ---------- 状态 ----------
 
+  const startedAt = Date.now();
+  const nativeConsoleState = () => ({
+    running: true,
+    startedAt,
+    error: '',
+    dshVersion: `Engram Native ${nativeEngineVersion()}`,
+  });
+
   app.get('/api/assistant/status', async () => {
     const config = getAgentConfig();
-    const consoleInfo = consoleStatus();
+    const consoleInfo = nativeConsoleState();
     return {
       ...agentRuntimeStatus(),
-      // 权限模式：设置页「内置 Agent」里的选择项（owner 可改，见 PUT /api/assistant/permission）
       permission: {
         mode: agentPermissionMode(),
         options: agentPermissionOptions(),
       },
-      bundled: Boolean(bundledDshBin()),
+      bundled: true,
       dshPath: config.dshPath || '',
-      dshVersion: bundledDshVersion(),
-      sdkClientVersion: bundledSdkClientVersion(),
-      // 是否已有可用的模型凭据（旧配置 / DEEPSEEK_API_KEY / dsh 凭据文件任一命中）。
-      // 聊天抽屉据此决定首启是否显示「填 API Key 即可开始」的引导卡片。
+      dshVersion: `Engram Native ${nativeEngineVersion()}`,
+      sdkClientVersion: nativeEngineVersion(),
       modelConfigured: agentModelConfigured(),
-      // 成员端也能看到状态，但控制台的 iframe 地址（带 token）只在 owner 接口里给
-      console: {
-        running: consoleInfo.running,
-        startedAt: consoleInfo.startedAt,
-        error: consoleInfo.error,
-        dshVersion: consoleInfo.dshVersion,
-      },
+      console: consoleInfo,
     };
   });
 
-  /**
-   * 本对话可选的模型：官方目录 + 自定义提供商，外加当前有效默认模型。
-   * 刻意不经过控制台进程（不 ensureConsole）：聊天抽屉打开模型菜单不该顺带拉起一个 dsh web；
-   * 配置真源是 profile patch 与 dsh 的 dump-config（有效默认），两者都不依赖控制台在跑。
-   */
   app.get('/api/assistant/models', async () => chatModelsPayload());
 
-  // ---------- 内置 Agent 控制台（DSH 原生插件页 / 设置页） ----------
+  app.get('/api/assistant/console', { preHandler: requireAuth }, async () => nativeConsoleState());
 
-  /** 从请求头还原浏览器访问 Engram 的 origin（反代/HTTPS 场景走 x-forwarded-*） */
-  function requestOrigin(req: any): string | null {
-    const protoHeader = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-    const proto = protoHeader || String(req.protocol || 'http');
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-    return normalizeOrigin(proto, host);
-  }
+  app.post('/api/assistant/console/restart', { preHandler: requireAuth }, async () => nativeConsoleState());
 
-  /**
-   * 控制台状态；`?start=1`（默认）会确保控制台已启动。
-   * 返回的 iframePath 是同源路径（/agent-console/?token=…），前端直接塞进 iframe。
-   */
-  app.get('/api/assistant/console', { preHandler: requireAuth }, async (req, reply) => {
-    const origin = requestOrigin(req);
-    if (!origin) return reply.code(400).send({ error: '无法识别访问地址（Host 头缺失或非法）' });
-    const query = (req.query || {}) as Record<string, string | undefined>;
-    const skipStart = query.start === '0' || query.start === 'false';
-    const status = skipStart ? consoleStatus() : await ensureConsole(origin);
-    return { ...status, origin };
-  });
-
-  /** 重启控制台（改了端口/访问地址，或界面连不上时用） */
-  app.post('/api/assistant/console/restart', { preHandler: requireAuth }, async (req, reply) => {
-    const origin = requestOrigin(req);
-    if (!origin) return reply.code(400).send({ error: '无法识别访问地址（Host 头缺失或非法）' });
-    return restartConsole(origin);
-  });
-
-  /** 停止控制台（省内存；下次打开设置页会重新拉起） */
-  app.post('/api/assistant/console/stop', { preHandler: requireAuth }, async () => {
-    stopConsole();
-    return consoleStatus();
-  });
+  app.post('/api/assistant/console/stop', { preHandler: requireAuth }, async () => nativeConsoleState());
 
   // ---------- 内置 Agent 权限 ----------
 
-  /**
-   * 保存内置 Agent 的权限模式（owner-only）。
-   *
-   * 权限靠 dsh 进程环境变量 DSH_PERMISSION_MODE 生效，只在启动时读一次，所以改完要：
-   *  1. 控制台在跑就用当前访问 origin 重启（没跑就不为改一个环境变量把它拉起来）；
-   *  2. 聊天运行时不用在这里强制回收：权限已算进运行时配置指纹（见 dshRuntime.runtimeConfigKey），
-   *     下一轮 acquireRuntime 发现指纹变化会自然重开——不能在这里 closeAllRuntimes，
-   *     否则正在跑的一轮会被无辜中断。
-   * 返回 owner 之外的人拿不到写入口——权限是中枢级配置，手机端不改（requireAuth 拦住成员令牌）。
-   */
   app.put('/api/assistant/permission', { preHandler: requireAuth }, async (req, reply) => {
     const body = (req.body || {}) as { mode?: unknown };
     const raw = typeof body.mode === 'string' ? body.mode.trim() : '';
@@ -189,21 +133,10 @@ export async function assistantRoutes(app: FastifyInstance) {
     }
     const mode = raw as AgentPermissionMode;
     setAgentConfig({ permissionMode: mode });
-    let consoleInfo = consoleStatus();
-    if (consoleInfo.running) {
-      const origin = requestOrigin(req);
-      if (origin) {
-        consoleInfo = await restartConsole(origin);
-      } else {
-        // 拿不到访问地址就没法给控制台重新生成 public-url：先停掉，下次打开按新权限启动
-        stopConsole();
-        consoleInfo = consoleStatus();
-      }
-    }
     return {
       ok: true,
       permission: { mode: agentPermissionMode(), options: agentPermissionOptions() },
-      console: { running: consoleInfo.running, error: consoleInfo.error },
+      console: { running: true, error: '' },
     };
   });
 
@@ -440,9 +373,6 @@ export async function assistantRoutes(app: FastifyInstance) {
     const body = (req.body || {}) as { message?: string; context?: InterfaceContext };
     const message = (body.message || '').trim();
     if (!message) return reply.code(400).send({ error: 'message 不能为空' });
-    // 旧机器缺 Node 24 时先自动下载运行时再起 dsh（首次约 87MB，只发生一次）
-    const node = await ensureAgentNodeReady();
-    if (!node.ok) return reply.code(503).send({ error: node.error });
     try {
       const { run, queued } = submitMessage({ sessionId, message, context: body.context });
       return reply.code(202).send({ run, queued });
@@ -510,8 +440,6 @@ export async function assistantRoutes(app: FastifyInstance) {
     } catch {
       context = undefined;
     }
-    const node = await ensureAgentNodeReady();
-    if (!node.ok) return reply.code(503).send({ error: node.error });
     try {
       const researchTaskId = customerResearchRetryTask(run.id, context?.researchTaskId);
       const { run: next, queued } = submitMessage({ sessionId: run.sessionId, message: message.content, context });

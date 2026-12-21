@@ -1,20 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { bundledDshHome, getAgentConfig, type AgentConfig } from '../assistant/config.js';
+import {
+  OFFICIAL_BASE_URL,
+  OFFICIAL_PROVIDER_ID,
+  resolveNativeModelEndpoint,
+} from '../assistant/nativeConfig.js';
 import { officialKeyRef, readAgentModelConfig, type SyncedAgentModelConfig } from './agentModelConfig.js';
 import { modelKeyRef, parseCredentialRefs } from './videoModel.js';
 
+const BUNDLE_DEFAULT_MODEL = 'deepseek-flash';
+
 /**
- * 服务端直调模型（收集箱转换 / 视频成文 / 编辑器 AI）的路由：跟随内置 Agent 控制台的默认模型。
+ * 服务端直调模型（收集箱转换 / 视频成文 / 编辑器 AI）的路由：跟随内置 Agent 的默认模型。
  *
- * 背景（2026-12 修复）：内置 Agent 跑 dsh，用的是 dsh 控制台的默认模型与 `.credentials.yaml`
- * 里的凭据；服务端直调模型以前读 Engram 旧版 `agent_config`（0.1.x 面板留下的 Key）。
- * 用户换过 Key 之后那把旧 Key 已失效，于是出现「让 Agent 提炼能用、直接点提炼 401」。
- *
- * 现在的优先级：
- *  - 官方 provider：用 `llm-deepseek` 的 apiKeyEnv（缺省 DEEPSEEK_API_KEY）从凭据文件解析，其次环境变量；
- *  - 自定义 provider（如 DashScope）：用 `llm-pi-ai` 的 baseURL / api / apiKeyEnv + 凭据文件；
- *  - 控制台完全解析不到可用模型或凭据时，返回 null，由调用方回退旧 `agent_config`。
+ * 优先级：
+ *  1. 显式传入配置（测试/单次指定）；
+ *  2. 原生 SQLite 配置中的默认模型（nativeConfig.resolveNativeModelEndpoint）；
+ *  3. 若显式传入历史 home 目录（兼容历史单测），按旧文件解析；
+ *  4. 兜底回退旧 `agent_config`。
  */
 
 export interface EditorCandidate {
@@ -22,10 +26,7 @@ export interface EditorCandidate {
   label: string;
 }
 
-const OFFICIAL_PROVIDERS = new Set(['deepseek-official', 'deepseek']);
-/** dsh 控制台没保存过默认模型时的 bundle 默认值（见 assistant/agentModelRoute.ts 注释） */
-const BUNDLE_DEFAULT_MODEL = 'deepseek-flash';
-const BUNDLE_DEFAULT_PROVIDER = 'deepseek-official';
+const OFFICIAL_PROVIDERS = new Set([OFFICIAL_PROVIDER_ID, 'deepseek']);
 
 function readText(file: string): string {
   try {
@@ -35,7 +36,6 @@ function readText(file: string): string {
   }
 }
 
-/** 只解析 `.credentials.yaml` 的 refs 段：控制台保存官方 Key 时未必会写 llm-deepseek 配置，得单独兜一层 */
 function credentialRefs(home: string): Record<string, string> {
   return parseCredentialRefs(readText(path.join(home, '.credentials.yaml')));
 }
@@ -44,14 +44,13 @@ function nonEmpty(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-/** 控制台当前的默认 provider/model（没显式保存时按 dsh bundle 默认值；自定义 provider 取目录第一个模型） */
 function consoleSelection(settings: SyncedAgentModelConfig): { provider: string; model: string } {
   let provider = nonEmpty(settings.default?.provider);
   let model = nonEmpty(settings.default?.model);
   const officialModels = Array.isArray(settings.official?.models) ? settings.official.models : [];
   const providerIds = Object.keys(settings.providers || {});
   if (!provider) {
-    provider = officialModels.length ? BUNDLE_DEFAULT_PROVIDER : (providerIds[0] || BUNDLE_DEFAULT_PROVIDER);
+    provider = officialModels.length ? OFFICIAL_PROVIDER_ID : (providerIds[0] || OFFICIAL_PROVIDER_ID);
   }
   if (!model) {
     if (OFFICIAL_PROVIDERS.has(provider)) model = nonEmpty(officialModels[0]?.id) || BUNDLE_DEFAULT_MODEL;
@@ -61,16 +60,28 @@ function consoleSelection(settings: SyncedAgentModelConfig): { provider: string;
 }
 
 /**
- * 解析 dsh 控制台当前默认模型对应的配置（只读 dsh 文件，不启动 dsh）。
- *
- * @param home DSH_HOME（默认 <数据目录>/dsh）
- * @param env 额外的环境变量来源（单测注入）
- * @returns 带 Key 的配置；控制台没有可用 provider / 凭据时返回 null，交给调用方回退旧 agent_config
+ * 解析当前默认模型对应的配置。
+ * - 不传 `home` 时优先读取 SQLite 原生配置，未配置时兼容回退历史 `$DSH_HOME`；
+ * - 显式传 `home` 时按指定目录解析（保留单测兼容）。
  */
 export function resolveEditorConfig(
-  home: string = bundledDshHome(),
+  home?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): AgentConfig | null {
+  if (!home) {
+    const endpoint = resolveNativeModelEndpoint(null, env);
+    if (endpoint) {
+      const isDefaultOfficial = endpoint.provider === OFFICIAL_PROVIDER_ID && endpoint.baseUrl === OFFICIAL_BASE_URL;
+      return {
+        model: endpoint.model,
+        apiKey: endpoint.apiKey,
+        api: endpoint.api,
+        ...(isDefaultOfficial ? {} : { baseUrl: endpoint.baseUrl }),
+      };
+    }
+    home = bundledDshHome();
+  }
+
   let settings: SyncedAgentModelConfig;
   try {
     settings = readAgentModelConfig(home);
@@ -108,7 +119,7 @@ export function resolveEditorConfig(
   };
 }
 
-/** 去重并保留顺序：显式注入（测试）→ 控制台默认 → 旧 agent_config */
+/** 去重并保留顺序：显式注入（测试）→ 内置 Agent 默认模型 → 旧 agent_config */
 export function editorCandidates(options: {
   explicit?: AgentConfig;
   home?: string;

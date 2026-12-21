@@ -7,7 +7,8 @@ import {
   formatStartedAt,
 } from './agentConsole.ts';
 
-test('agentRuntimeSummary：dsh 版本 + profile，缺字段显示未知', () => {
+test('agentRuntimeSummary：原生引擎与历史 dsh 摘要', () => {
+  assert.equal(agentRuntimeSummary({ agentVersion: '1.0.0', profile: 'native', engine: 'engram-native' }), 'Engram 原生引擎 1.0.0');
   assert.equal(agentRuntimeSummary({ agentVersion: '0.2.1-rc.2', profile: 'web' }), 'dsh 0.2.1-rc.2 · profile web');
   assert.equal(agentRuntimeSummary({}), 'dsh 未知 · profile 未知');
   assert.equal(agentRuntimeSummary(null), 'dsh 未知 · profile 未知');

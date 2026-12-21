@@ -1,4 +1,4 @@
-import { closeAllRuntimes } from '../assistant/dshRuntime.js';
+import { closeAllRuntimes } from '../assistant/nativeRuntime.js';
 import { bundledDshHome } from '../assistant/config.js';
 import { getSetting, setSetting } from '../lib/db.js';
 import type { DoxentLoginInfo } from '../lib/doxent.js';

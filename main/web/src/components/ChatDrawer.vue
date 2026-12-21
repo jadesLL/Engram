@@ -842,7 +842,7 @@ const agentName = computed(() => isHubAgent.value ? '服务器 Agent' : isAgentU
 const agentHint = computed(() => {
   if (isHubAgent.value) return '由已绑定的 Docker 中枢持续运行：手机退到后台后任务仍会继续，回来即可接着查看。';
   if (isAgentUnavailable.value) return '先在 设置 → 连接与同步 → 多端同步 中绑定 Docker 中枢，即可在手机上使用服务器 Agent。';
-  return '由 Engram 随包的 DeepSeek Harness 驱动：可以直接问知识库，也可以让它检索、提炼与写页（写页走证据门禁）。';
+  return '由 Engram 原生知识库 Agent 引擎驱动：支持逐字流式输出、知识库检索读写、联网调研与公司全名核验。';
 });
 const draft = ref('');
 const scrollEl = ref<HTMLElement | null>(null);

@@ -12,7 +12,6 @@ process.env.DATA_DIR = temp;
 let app: ReturnType<typeof Fastify>;
 let db: any;
 let token = '';
-/** 手机（Android 本地服务）只持同步成员令牌；v1.5.1 起它也能进控制台配置面 */
 const memberToken = 'lsync_agent_console_fixture';
 
 before(async () => {
@@ -45,7 +44,7 @@ test('控制台配置面未登录一律 401', async () => {
     ['GET', '/api/agent-console/plugins'],
     ['GET', '/api/agent-console/presets'],
     ['GET', '/api/agent-console/advanced'],
-    ['GET', '/api/agent-console/settings/subagent'],
+    ['GET', '/api/agent-console/settings/web'],
     ['PUT', '/api/agent-console/models/default'],
     ['PATCH', '/api/agent-console/plugins/toggle'],
   ] as const) {
@@ -55,45 +54,93 @@ test('控制台配置面未登录一律 401', async () => {
   }
 });
 
-test('停止控制台（幂等）返回未运行状态', async () => {
-  const res = await app.inject({ method: 'POST', url: '/api/agent-console/stop', headers: authHeaders() });
-  assert.equal(res.statusCode, 200);
-  const body = res.json();
-  assert.equal(body.running, false);
-  assert.equal(body.upstreamReady, false);
-});
+test('原生控制台状态常驻就绪且可直接读写模型与联网搜索配置', async () => {
+  const st = await app.inject({ method: 'GET', url: '/api/agent-console/status', headers: authHeaders() });
+  assert.equal(st.statusCode, 200);
+  assert.equal(st.json().running, true);
+  assert.equal(st.json().upstreamReady, true);
+  assert.equal(st.json().engine, 'engram-native');
 
-test('Host 头非法时 status 返回可读错误而不是抛 500', { skip: process.platform === 'win32' ? 'Fastify inject 会拒绝非法 Host 头，Windows 下跳过' : false }, async () => {
-  const res = await app.inject({
-    method: 'GET',
-    url: '/api/agent-console/status',
-    headers: { ...authHeaders(), host: 'bad/host' },
+  // 写官方 Key（只写不读）
+  const savedOfficial = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/official',
+    headers: authHeaders(),
+    payload: { apiKey: 'sk-test-native-123' },
   });
-  assert.equal(res.statusCode, 200);
-  assert.equal(res.json().running, false);
-  assert.match(res.json().error, /无法识别访问地址/);
+  assert.equal(savedOfficial.statusCode, 200);
+  assert.equal(savedOfficial.json().official.apiKey.configured, true);
+  assert.equal(JSON.stringify(savedOfficial.json()).includes('sk-test-native-123'), false, '响应绝不回显明文 Key');
+
+  // 新增自定义提供商 + 切默认模型 + 删除
+  const added = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/providers/my-gateway',
+    headers: authHeaders(),
+    payload: {
+      displayName: '我的网关',
+      api: 'openai-completions',
+      baseURL: 'https://api.example.com/v1',
+      apiKey: 'sk-custom-456',
+      models: [{ id: 'gpt-4.1', name: 'GPT-4.1', input: ['text', 'image'] }],
+    },
+  });
+  assert.equal(added.statusCode, 200);
+  const custom = added.json().customProviders.find((p: any) => p.id === 'my-gateway');
+  assert.equal(custom?.apiKeyConfigured, true);
+
+  const def = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/default',
+    headers: authHeaders(),
+    payload: { provider: 'my-gateway', model: 'gpt-4.1' },
+  });
+  assert.equal(def.statusCode, 200);
+  assert.equal(def.json().default.provider, 'my-gateway');
+  assert.equal(def.json().default.model, 'gpt-4.1');
+
+  // 联网搜索配置读写
+  const webPatch = await app.inject({
+    method: 'PATCH',
+    url: '/api/agent-console/plugins/config/web',
+    headers: authHeaders(),
+    payload: { values: { provider: 'bocha', apiKey: 'bocha-secret-key', maxResults: 8 } },
+  });
+  assert.equal(webPatch.statusCode, 200);
+  const webCard = webPatch.json().cards.find((c: any) => c.key === 'web');
+  assert.equal(webCard.fields.find((f: any) => f.key === 'provider').value, 'bocha');
+  assert.equal(webCard.fields.find((f: any) => f.key === 'apiKey').configured, true);
+  assert.equal(JSON.stringify(webPatch.json()).includes('bocha-secret-key'), false, '搜索 Key 同样绝不回显明文');
+
+  // 删除自定义提供商，默认模型自动回落官方
+  const deleted = await app.inject({
+    method: 'DELETE',
+    url: '/api/agent-console/models/providers/my-gateway',
+    headers: authHeaders(),
+  });
+  assert.equal(deleted.statusCode, 200);
+  assert.equal(deleted.json().customProviders.some((p: any) => p.id === 'my-gateway'), false);
+  assert.equal(deleted.json().default.provider, 'deepseek-official');
 });
 
-test('同步成员令牌可进入控制台配置面（手机远程配置，v1.5.1）', async () => {
-  // 用幂等的 /stop 验证门禁顺序：过了鉴权才会返回 200，不会真的拉起 dsh。
+test('同步成员令牌可进入控制台配置面，但原始 settings 端点仍为 owner-only', async () => {
   const member = await app.inject({
-    method: 'POST',
-    url: '/api/agent-console/stop',
+    method: 'GET',
+    url: '/api/agent-console/models',
     headers: { authorization: `Bearer ${memberToken}` },
   });
-  assert.equal(member.statusCode, 200, '手机成员令牌被控制台配置面拒绝：手机端「内置 Agent 控制台」会全 401');
-  assert.equal(member.json().running, false);
+  assert.equal(member.statusCode, 200);
 
   const denied = await app.inject({
-    method: 'POST',
-    url: '/api/agent-console/stop',
+    method: 'GET',
+    url: '/api/agent-console/models',
     headers: { authorization: 'Bearer nope' },
   });
   assert.equal(denied.statusCode, 401);
 
   const rawSettingsDenied = await app.inject({
     method: 'GET',
-    url: '/api/agent-console/settings/subagent',
+    url: '/api/agent-console/settings/web',
     headers: { authorization: `Bearer ${memberToken}` },
   });
   assert.equal(rawSettingsDenied.statusCode, 401);
