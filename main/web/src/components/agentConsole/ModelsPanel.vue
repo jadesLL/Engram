@@ -3,7 +3,7 @@
     <header class="panel-head">
       <div>
         <h3>模型</h3>
-        <p>选择聊天 Agent 新会话默认使用的模型；配置 DeepSeek 官方与第三方模型提供商。保存后聊天 Agent 下一轮对话生效。
+        <p>选择聊天 Agent 新会话默认使用的模型，并统一管理 DeepSeek 官方与自定义模型提供商。保存后聊天 Agent 下一轮对话生效。
           模型配置与相关 API Key 随多端同步的「设置」分类下发到群组内其他设备（本机已配置的 Key 优先）。</p>
       </div>
       <span v-if="payload && !payload.writable" class="readonly-badge">只读</span>
@@ -41,13 +41,13 @@
           <div class="state-strip effective-strip" :class="hasDefaultModel ? 'tone-ok' : 'tone-warn'">
             <span class="state-dot" aria-hidden="true" />
             <span v-if="hasDefaultModel">当前默认：<strong>{{ currentDefaultLabel }}</strong></span>
-            <span v-else>还没有可用的默认模型：先配置 DeepSeek 官方或第三方提供商。</span>
+            <span v-else>还没有可用的默认模型：先在下方配置 DeepSeek（推荐）或自定义提供商。</span>
           </div>
           <ConsoleField label="提供商">
             <AppSelect
               id="console-default-provider"
               v-model="defaultProvider"
-              :options="data.default.providerOptions"
+              :options="defaultProviderOptions"
               aria-label="默认模型提供商"
               :disabled="!writable || savingDefault"
             />
@@ -72,124 +72,161 @@
         </div>
       </article>
 
-      <!-- DeepSeek 官方 -->
-      <article v-if="hasOfficial" class="console-card">
-        <div class="card-head">
-          <div>
-            <h4>{{ official.title }}</h4>
-            <p class="card-sub"><code>{{ official.providerId }}</code> · DeepSeek 官方模型</p>
-          </div>
-          <span class="key-badge" :class="official.apiKey.configured ? 'tone-ok' : 'tone-warn'">
-            {{ official.apiKey.configured ? '密钥已配置' : '未配置密钥' }}
-          </span>
-        </div>
-        <div class="card-body">
-          <p v-if="!official.apiKey.configured" class="state-strip tone-warn panel-strip">
-            <span class="state-dot" aria-hidden="true" />
-            <span>未检测到已保存的 API 密钥：填一个，或设置环境变量 {{ official.apiKey.ref || 'DEEPSEEK_API_KEY' }}。</span>
-          </p>
-          <ConsoleField label="API 密钥" :hint="official.apiKey.hint">
-            <SecretField
-              id="console-official-key"
-              v-model="officialApiKey"
-              :stored="official.apiKey.configured ? '已配置（服务端不回显）' : ''"
-              :disabled="!writable || !official.apiKey.writable || savingOfficial"
-              :placeholder="official.apiKey.configured ? '留空保持现有密钥' : '输入 DeepSeek API 密钥'"
-            />
-          </ConsoleField>
-
-          <button class="fold-toggle" type="button" :aria-expanded="officialAdvancedOpen" @click="officialAdvancedOpen = !officialAdvancedOpen">
-            <Icon :name="officialAdvancedOpen ? 'chevron-down' : 'chevron-right'" :size="14" />
-            <span>自定义设置</span>
-            <span class="faint small">API 地址、模型目录、最大输出 token</span>
-          </button>
-
-          <div v-show="officialAdvancedOpen" class="fold-body">
-            <ConsoleField label="API 地址">
-              <input
-                v-model="officialBaseURL"
-                type="url"
-                spellcheck="false"
-                :placeholder="official.baseURL.placeholder || 'https://api.deepseek.com'"
-                :disabled="!writable || savingOfficial"
-              />
-            </ConsoleField>
-
-            <div class="field-block">
-              <div class="block-head">
-                <span class="block-title">模型目录</span>
-                <span class="faint small">每行：模型 ID / 显示名称 / 上下文窗口 / 输入类型</span>
-              </div>
-              <div v-if="officialModels.length" class="model-rows">
-                <div v-for="row in officialModels" :key="row.key" class="model-row">
-                  <input v-model="row.id" placeholder="模型 ID" aria-label="模型 ID" spellcheck="false" :disabled="!writable || savingOfficial" />
-                  <input v-model="row.name" placeholder="显示名称" aria-label="显示名称" :disabled="!writable || savingOfficial" />
-                  <input
-                    v-model="row.contextWindow"
-                    type="number"
-                    min="0"
-                    step="1024"
-                    placeholder="上下文窗口"
-                    aria-label="上下文窗口"
-                    :disabled="!writable || savingOfficial"
-                  />
-                  <div class="modality-chips" role="group" :aria-label="row.id ? row.id + ' 的输入类型' : '输入类型'">
-                    <label
-                      v-for="option in MODEL_INPUT_OPTIONS"
-                      :key="option.value"
-                      class="modality-chip"
-                      :class="{ checked: row.modalities.includes(option.value), 'is-disabled': !writable || savingOfficial }"
-                    >
-                      <input
-                        type="checkbox"
-                        :checked="row.modalities.includes(option.value)"
-                        :disabled="!writable || savingOfficial"
-                        @change="toggleModality($event, row.modalities, option.value)"
-                      />
-                      <span>{{ option.label }}</span>
-                    </label>
-                  </div>
-                  <button class="btn icon" type="button" aria-label="删除模型" :disabled="!writable || savingOfficial" @click="removeOfficialModel(row.key)">
-                    <Icon name="trash" :size="14" />
-                  </button>
-                </div>
-              </div>
-              <p v-else class="empty-hint">模型目录为空：点「+ 添加模型」手动填写模型 ID（官方提供商不支持自动获取模型列表）。</p>
-              <p class="faint small modality-hint">勾选「图片」后内置 Agent 才能读取图片 / 截图；文本与图片至少保留一种。</p>
-              <div class="row-actions">
-                <button class="btn small" type="button" :disabled="!writable || savingOfficial" @click="addOfficialModel">+ 添加模型</button>
-                <span class="faint small">填好模型 ID 与显示名称后点「保存」生效</span>
-              </div>
-            </div>
-
-            <ConsoleField label="最大输出 token" hint="0 表示使用服务端默认值">
-              <input v-model.number="officialMaxTokens" type="number" min="0" step="1024" :disabled="!writable || savingOfficial" />
-            </ConsoleField>
-          </div>
-
-          <div class="card-actions">
-            <button class="btn primary small" type="button" :disabled="!writable || savingOfficial" @click="saveOfficial">
-              {{ savingOfficial ? '保存中…' : '保存' }}
-            </button>
-            <span class="action-hint">密钥留空表示保持现有配置</span>
-          </div>
-        </div>
-      </article>
-
-      <!-- 自定义提供商 -->
+      <!-- 模型提供商（融合 DeepSeek 官方首选推荐 + 自定义提供商） -->
       <article class="console-card">
         <div class="card-head">
           <div>
-            <h4>自定义模型提供商</h4>
-            <p>连接中转站、自部署服务或其他兼容 OpenAI / Anthropic 协议的接口。</p>
+            <h4>模型提供商</h4>
+            <p>优先推荐使用 DeepSeek 官方接口（联网搜索可自动复用密钥），也可添加兼容 OpenAI / Anthropic 协议的自定义提供商。</p>
           </div>
           <button class="btn primary small" type="button" :disabled="!writable || savingProvider" @click="openProviderModal()">
             + 添加模型提供商
           </button>
         </div>
         <div class="card-body">
+          <!-- 第一优先级：DeepSeek 官方（推荐） -->
+          <div v-if="hasOfficial" class="provider-recommended">
+            <div class="recommended-head">
+              <div class="provider-info">
+                <div class="provider-title">
+                  <strong>{{ official.title }}</strong>
+                  <span class="recommend-badge">
+                    <Icon name="ai" :size="11" />
+                    <span>优先推荐</span>
+                  </span>
+                  <code class="provider-id">{{ official.providerId }}</code>
+                </div>
+                <div class="provider-meta">
+                  <span>DeepSeek 官方接口</span>
+                  <span>{{ official.models.length }} 个模型</span>
+                  <span :class="official.apiKey.configured ? 'ok' : 'warn'">
+                    {{ official.apiKey.configured ? '密钥已配置' : '未配置密钥' }}
+                  </span>
+                </div>
+                <div class="provider-url">{{ official.baseURL.value || official.baseURL.placeholder || 'https://api.deepseek.com' }}</div>
+              </div>
+              <div class="provider-actions">
+                <a
+                  class="btn small ds-key-link"
+                  :href="DEEPSEEK_API_KEY_URL"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="前往 DeepSeek 开放平台创建或查看 API Key"
+                >
+                  <Icon name="external" :size="13" />
+                  <span>获取 API Key</span>
+                </a>
+                <button
+                  class="btn small"
+                  :class="{ primary: !official.apiKey.configured && !officialEditorOpen }"
+                  type="button"
+                  :aria-expanded="officialEditorOpen"
+                  @click="toggleOfficialEditor"
+                >
+                  {{ officialEditorOpen ? '收起配置' : (official.apiKey.configured ? '配置' : '立即配置') }}
+                </button>
+              </div>
+            </div>
+
+            <div v-show="officialEditorOpen" class="recommended-editor">
+              <p v-if="!official.apiKey.configured" class="state-strip tone-warn panel-strip">
+                <span class="state-dot" aria-hidden="true" />
+                <span>未检测到已保存的 API 密钥：可点上方「获取 API Key」创建后填入下方，或设置环境变量 {{ official.apiKey.ref || 'DEEPSEEK_API_KEY' }}。</span>
+              </p>
+              <ConsoleField label="API 密钥" :hint="official.apiKey.hint">
+                <SecretField
+                  id="console-official-key"
+                  v-model="officialApiKey"
+                  :stored="official.apiKey.configured ? '已配置（服务端不回显）' : ''"
+                  :disabled="!writable || !official.apiKey.writable || savingOfficial"
+                  :placeholder="official.apiKey.configured ? '留空保持现有密钥' : '输入 DeepSeek API 密钥（sk-…）'"
+                />
+              </ConsoleField>
+
+              <button class="fold-toggle" type="button" :aria-expanded="officialAdvancedOpen" @click="officialAdvancedOpen = !officialAdvancedOpen">
+                <Icon :name="officialAdvancedOpen ? 'chevron-down' : 'chevron-right'" :size="14" />
+                <span>高级设置</span>
+                <span class="faint small">API 地址、模型目录、最大输出 token</span>
+              </button>
+
+              <div v-show="officialAdvancedOpen" class="fold-body">
+                <ConsoleField label="API 地址">
+                  <input
+                    v-model="officialBaseURL"
+                    type="url"
+                    spellcheck="false"
+                    :placeholder="official.baseURL.placeholder || 'https://api.deepseek.com'"
+                    :disabled="!writable || savingOfficial"
+                  />
+                </ConsoleField>
+
+                <div class="field-block">
+                  <div class="block-head">
+                    <span class="block-title">模型目录</span>
+                    <span class="faint small">每行：模型 ID / 显示名称 / 上下文窗口 / 输入类型</span>
+                  </div>
+                  <div v-if="officialModels.length" class="model-rows">
+                    <div v-for="row in officialModels" :key="row.key" class="model-row">
+                      <input v-model="row.id" placeholder="模型 ID" aria-label="模型 ID" spellcheck="false" :disabled="!writable || savingOfficial" />
+                      <input v-model="row.name" placeholder="显示名称" aria-label="显示名称" :disabled="!writable || savingOfficial" />
+                      <input
+                        v-model="row.contextWindow"
+                        type="number"
+                        min="0"
+                        step="1024"
+                        placeholder="上下文窗口"
+                        aria-label="上下文窗口"
+                        :disabled="!writable || savingOfficial"
+                      />
+                      <div class="modality-chips" role="group" :aria-label="row.id ? row.id + ' 的输入类型' : '输入类型'">
+                        <label
+                          v-for="option in MODEL_INPUT_OPTIONS"
+                          :key="option.value"
+                          class="modality-chip"
+                          :class="{ checked: row.modalities.includes(option.value), 'is-disabled': !writable || savingOfficial }"
+                        >
+                          <input
+                            type="checkbox"
+                            :checked="row.modalities.includes(option.value)"
+                            :disabled="!writable || savingOfficial"
+                            @change="toggleModality($event, row.modalities, option.value)"
+                          />
+                          <span>{{ option.label }}</span>
+                        </label>
+                      </div>
+                      <button class="btn icon" type="button" aria-label="删除模型" :disabled="!writable || savingOfficial" @click="removeOfficialModel(row.key)">
+                        <Icon name="trash" :size="14" />
+                      </button>
+                    </div>
+                  </div>
+                  <p v-else class="empty-hint">模型目录为空：点「+ 添加模型」手动填写模型 ID（官方提供商不支持自动获取模型列表）。</p>
+                  <p class="faint small modality-hint">勾选「图片」后内置 Agent 才能读取图片 / 截图；文本与图片至少保留一种。</p>
+                  <div class="row-actions">
+                    <button class="btn small" type="button" :disabled="!writable || savingOfficial" @click="addOfficialModel">+ 添加模型</button>
+                    <span class="faint small">填好模型 ID 与显示名称后点「保存」生效</span>
+                  </div>
+                </div>
+
+                <ConsoleField label="最大输出 token" hint="0 表示使用服务端默认值">
+                  <input v-model.number="officialMaxTokens" type="number" min="0" step="1024" :disabled="!writable || savingOfficial" />
+                </ConsoleField>
+              </div>
+
+              <div class="card-actions">
+                <button class="btn primary small" type="button" :disabled="!writable || savingOfficial" @click="saveOfficial">
+                  {{ savingOfficial ? '保存中…' : '保存' }}
+                </button>
+                <span class="action-hint">密钥留空表示保持现有配置</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 其他自定义提供商 -->
+          <div v-if="hasOfficial && data.customProviders.length" class="provider-group-label">
+            其他自定义提供商（{{ data.customProviders.length }}）
+          </div>
           <p v-if="!data.customProviders.length" class="empty-hint">
-            还没有自定义提供商。可以添加任意兼容 OpenAI Chat Completions / Responses 或 Anthropic Messages 协议的接口。
+            还没有其他自定义提供商。如需接入 OpenAI、Anthropic、中转站或自部署兼容接口，可点右上角「+ 添加模型提供商」。
           </p>
           <div v-for="provider in data.customProviders" :key="provider.id" class="provider-row">
             <div class="provider-info">
@@ -352,10 +389,17 @@ import {
   type SelectOption,
   type UpsertProviderBody,
 } from '../../lib/agentConsoleApi';
-import { normalizeInputModalities, normalizeModels, revisionConflict, splitModelOptions } from '../../lib/agentConsoleUi';
+import {
+  DEEPSEEK_API_KEY_URL,
+  normalizeInputModalities,
+  normalizeModels,
+  prioritizeOfficialProviderOptions,
+  revisionConflict,
+  splitModelOptions,
+} from '../../lib/agentConsoleUi';
 
 /**
- * 模型面板：默认模型 / DeepSeek 官方 / 自定义提供商。
+ * 模型面板：默认模型 + 统一的模型提供商列表（DeepSeek 官方置顶优先推荐 + 自定义提供商）。
  * 数据由父级（AgentConsoleView）统一加载，写接口返回完整 payload 后经 saved 事件回传父级；
  * 409（revision 冲突）交给父级刷新，面板只提示。
  */
@@ -409,6 +453,18 @@ const hasDefaultModel = computed(() => Boolean(data.value.default.provider && da
 const defaultProvider = ref('');
 const defaultModel = ref('');
 const savingDefault = ref(false);
+
+/** 默认模型的提供商下拉：DeepSeek 官方置顶并标注「推荐」 */
+const defaultProviderOptions = computed<SelectOption[]>(() => {
+  const officialId = official.value.providerId;
+  const ordered = prioritizeOfficialProviderOptions(data.value.default.providerOptions, officialId);
+  if (!officialId) return ordered;
+  return ordered.map((option) => (
+    option.value === officialId && !option.label.includes('推荐')
+      ? { ...option, label: `${option.label}（推荐）` }
+      : option
+  ));
+});
 
 const defaultModelOptions = computed(() => splitModelOptions(data.value.default.modelOptions, defaultProvider.value));
 const defaultDirty = computed(
@@ -492,9 +548,16 @@ const officialApiKey = ref('');
 const officialBaseURL = ref('');
 const officialMaxTokens = ref<number | string>(4096);
 const officialModels = ref<OfficialRow[]>([]);
+const officialEditorOpen = ref(false);
+let officialEditorTouched = false;
 const officialAdvancedOpen = ref(false);
 const savingOfficial = ref(false);
 const discovering = ref(false);
+
+function toggleOfficialEditor(): void {
+  officialEditorTouched = true;
+  officialEditorOpen.value = !officialEditorOpen.value;
+}
 
 /*
  * payload 变化 = 服务端权威配置变了（首次加载 / 保存成功 / 409 后刷新）：重置表单与模型目录。
@@ -508,6 +571,10 @@ watch(
     defaultModel.value = payload.default.model;
     const off = payload.official;
     if (off) {
+      if (!officialEditorTouched) {
+        // 未配置 DeepSeek 密钥时默认展开，方便用户第一时间填入；已配置则收起与自定义提供商保持同密度
+        officialEditorOpen.value = !off.apiKey.configured;
+      }
       officialBaseURL.value = off.baseURL.value;
       officialMaxTokens.value = off.maxTokens;
       officialModels.value = off.models.map((model, index) => ({
@@ -888,12 +955,6 @@ function handleMutationError(error: unknown): void {
   font-size: var(--fs-small);
   line-height: 1.55;
 }
-.card-sub {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
 .card-body {
   padding: 0 20px 16px;
 }
@@ -905,26 +966,59 @@ function handleMutationError(error: unknown): void {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-.key-badge {
-  flex: none;
-  padding: 2px 9px;
+.provider-recommended {
+  margin: 8px 0 6px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--card-bg));
+}
+.recommended-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.recommend-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
   border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
   font-size: var(--fs-caption);
   font-weight: 600;
+  line-height: 1.4;
   white-space: nowrap;
 }
-.key-badge.tone-ok {
-  background: var(--success-soft);
-  color: var(--success);
+.ds-key-link {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border-strong));
+  background: var(--card-bg);
+  color: var(--accent);
+  text-decoration: none;
 }
-.key-badge.tone-warn {
-  background: var(--warn-soft);
-  color: var(--warning);
+.ds-key-link:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.recommended-editor {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
+}
+.provider-group-label {
+  margin: 14px 0 2px;
+  color: var(--text-faint);
+  font-size: var(--fs-caption);
+  font-weight: 600;
 }
 .fold-toggle {
   display: flex;
   align-items: center;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 4px 7px;
   margin: 10px 0 4px;
   padding: 5px 2px;
   border: 0;
@@ -933,7 +1027,11 @@ function handleMutationError(error: unknown): void {
   color: var(--text-secondary);
   font: inherit;
   font-size: var(--font-sm);
+  text-align: left;
   cursor: pointer;
+}
+.fold-toggle > span:first-of-type {
+  white-space: nowrap;
 }
 .fold-toggle:hover {
   color: var(--text);
@@ -1153,11 +1251,13 @@ function handleMutationError(error: unknown): void {
   .model-row.two-col input:nth-child(2) {
     grid-column: 1 / -1;
   }
-  .provider-row {
+  .provider-row,
+  .recommended-head {
     flex-direction: column;
   }
   .provider-actions {
     width: 100%;
+    flex-wrap: wrap;
   }
 }
 

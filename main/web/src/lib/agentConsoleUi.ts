@@ -31,6 +31,9 @@ export { consoleStateLabel, formatStartedAt };
 /** 服务端没给协议列表时的兜底（BFF 契约 §1.2） */
 export const DEFAULT_API_PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-messages'];
 
+/** DeepSeek 官方开放平台获取 API Key 的直达地址 */
+export const DEEPSEEK_API_KEY_URL = 'https://platform.deepseek.com/api_keys';
+
 export type StatusTone = 'ok' | 'warn' | 'muted';
 
 /* ── 基础清洗 ─────────────────────────────────────────── */
@@ -210,6 +213,18 @@ function normalizeDeclaredProvider(value: unknown): DeclaredProviderPayload | nu
   };
 }
 
+/** 将官方推荐提供商（DeepSeek）稳定置顶为第一优先级，其余提供商保持原有顺序 */
+export function prioritizeOfficialProviderOptions(
+  list: SelectOption[],
+  officialProviderId: string,
+): SelectOption[] {
+  const officialId = trimmed(officialProviderId);
+  if (!officialId || list.length <= 1) return list;
+  const index = list.findIndex((option) => option.value === officialId);
+  if (index <= 0) return list;
+  return [list[index], ...list.slice(0, index), ...list.slice(index + 1)];
+}
+
 export function normalizeModels(raw: unknown): ModelsPayload {
   const source = record(raw);
   const defaultSource = record(source.default);
@@ -218,7 +233,11 @@ export function normalizeModels(raw: unknown): ModelsPayload {
   const reasoningEffort = defaultSource.reasoningEffort == null
     ? null
     : trimmed(defaultSource.reasoningEffort) || null;
-  const providerOptions = withCurrentOption(options(defaultSource.providerOptions), provider);
+  const official = normalizeOfficial(source.official);
+  const providerOptions = prioritizeOfficialProviderOptions(
+    withCurrentOption(options(defaultSource.providerOptions), provider),
+    official?.providerId ?? '',
+  );
   const rawModelOptions = options(defaultSource.modelOptions);
   const modelOptions = model && !rawModelOptions.some((option) => option.value === model)
     ? [...rawModelOptions, { value: model, label: model, ...(provider ? { provider } : {}) }]
@@ -246,7 +265,7 @@ export function normalizeModels(raw: unknown): ModelsPayload {
       providerOptions,
       modelOptions,
     },
-    official: normalizeOfficial(source.official),
+    official,
     customProviders,
     declaredProviders,
     apiProtocols: protocols.length ? protocols : [...DEFAULT_API_PROTOCOLS],
