@@ -26,7 +26,6 @@
   flex-direction: column;
   /* 2026-11 版式：补上原先引用但全库未定义的令牌（焦点环 / 强调文字） */
   --focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
-  --accent-text: var(--accent);
 }
 
 /* 左栏顶部搜索入口：长得像输入框，点开是命令面板（2026-11 版式：搜索常驻左栏，不再占页头） */
@@ -247,7 +246,7 @@
  */
 .settings-nav-subitem.active {
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
 }
@@ -481,7 +480,7 @@
 }
 .group-badge.tone-accent {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .group-badge.tone-ok {
   background: var(--success-soft);
@@ -769,7 +768,7 @@
 .segmented button.active {
   background: transparent;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 .segmented button:focus-visible {
@@ -1298,7 +1297,7 @@
 .settings-native .setting-value.tone-ok { color: var(--success); }
 .settings-native .setting-value.tone-warn { color: var(--warn); }
 .settings-native .setting-value.tone-danger { color: var(--danger); }
-.settings-native .setting-value.tone-accent { color: var(--accent); }
+.settings-native .setting-value.tone-accent { color: var(--accent-text); }
 
 /* ---------- 行状态：发丝环（2026-11-23，C 版） ----------
  * 用户反馈：点开关后整行铺 42% 陶土底、贴到卡片两边，像一块抹不掉的影子。
@@ -1469,7 +1468,7 @@
 }
 
 /* ---------- 左栏：当前大类的图标点亮；二级项用 1px 细环标出「正在读这一组」 ---------- */
-.settings-nav-item.active svg { color: var(--accent); }
+.settings-nav-item.active svg { color: var(--accent-text); }
 
 /* ---------- 手机档：行内控件落到下一行后，按钮保持可点面积 ---------- */
 @media (max-width: 768px) {
@@ -1482,5 +1481,6 @@
 @media (prefers-reduced-motion: reduce) {
   .settings-native .setting-row::before { transition: none; }
 }
-/* 全局玻璃：设置左栏面板（追加在末尾，确保优先级） */
-.settings-nav { background-color: var(--glass-fill) !important; background-image: var(--glass-sheen) !important; backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); border: 1px solid var(--glass-edge) !important; border-radius: 22px; box-shadow: var(--shadow-card); padding: 10px 12px 16px !important; }
+.settings-nav {
+  padding: 10px 12px 16px;
+}

@@ -131,7 +131,7 @@ function open() {
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
   border-radius: var(--radius);
   background: var(--card-bg);
-  color: var(--accent);
+  color: var(--accent-text);
   box-shadow: var(--shadow);
   font-size: var(--font-sm);
   cursor: pointer;
@@ -172,7 +172,7 @@ function open() {
 .agent-pill .go {
   padding-left: 8px;
   border-left: 1px solid var(--border);
-  color: var(--accent);
+  color: var(--accent-text);
   white-space: nowrap;
 }
 

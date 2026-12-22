@@ -150,7 +150,7 @@ const columnActions: ActionItem[] = [
   padding: 0 3px 0 1px;
   font-size: 10.5px;
   line-height: 1;
-  color: var(--text-tertiary, var(--text-secondary));
+  color: var(--text-secondary);
 }
 .tb-sep {
   width: 1px;
@@ -196,7 +196,7 @@ const columnActions: ActionItem[] = [
   cursor: pointer;
 }
 .tb-more:hover { background: var(--bg-hover); color: var(--text); }
-.tb-more:active { color: var(--accent); }
+.tb-more:active { color: var(--accent-text); }
 .tb-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @keyframes table-bar-in {
   from { opacity: 0; transform: translateY(2px); }

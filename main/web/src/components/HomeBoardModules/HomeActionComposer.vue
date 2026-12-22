@@ -96,16 +96,16 @@ function onKey(event: KeyboardEvent) {
 .home-action button { font:inherit;cursor:pointer;min-width:0;padding:0;border:0; }
 .home-action button:disabled { cursor:default;opacity:.45; }
 .home-action button:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
-.action-symbol { display:flex;align-items:center;justify-content:center;color:var(--accent);background:var(--accent-soft);border-radius:10px;width:32px;height:32px;flex:none; }
+.action-symbol { display:flex;align-items:center;justify-content:center;color: var(--accent-text);background:var(--accent-soft);border-radius:10px;width:32px;height:32px;flex:none; }
 .action-launch { flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;background:transparent;color:var(--text-secondary);font-size:11.5px!important;position:relative; }
 .action-launch .action-symbol { width:30px;height:30px;border-radius:9px; }
 .draft-dot { width:5px;height:5px;background:var(--accent);border-radius:50%;position:absolute;right:2px;top:2px; }
 .column { gap:9px; }
 .action-column-head { display:flex;flex-direction:column;align-items:center;gap:5px;padding:3px 0!important;flex:none;font-size:11.5px!important;color:var(--text-secondary);background:transparent; }
-.action-column-head svg { color:var(--accent); }
+.action-column-head svg { color: var(--accent-text); }
 .column-actions { display:flex;flex-direction:column;gap:6px; }
 .quick-action { display:flex;align-items:center;justify-content:center;gap:4px;min-height:32px;flex:none;border-radius:8px;color:var(--text-secondary);background:var(--bg-secondary);font-size:11.5px!important;white-space:nowrap; }
-.quick-action.main-action { color:var(--accent);background:var(--accent-soft); }
+.quick-action.main-action { color: var(--accent-text);background:var(--accent-soft); }
 .recent-action { display:flex;flex-direction:column;align-items:center;gap:5px;flex:1;justify-content:center;border-radius:0;border-top:1px solid var(--border)!important;color:var(--text-secondary);background:transparent;font-size:11.5px!important;overflow:hidden;min-height:44px; }
 .recent-action small { width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px;color:var(--text-faint); }
 .column-draft { position:absolute;top:0;right:0;width:5px;height:5px;overflow:hidden;font-size:0;background:var(--accent);border-radius:50%; }
@@ -117,7 +117,7 @@ function onKey(event: KeyboardEvent) {
 .action-writing textarea:focus { border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent-soft); }
 .bar .action-writing textarea { height:32px;white-space:pre;overflow:auto;scrollbar-width:none;padding-left:2px; }
 /* 一格高的记想法条：左侧落一个灵感图标，右侧给快捷键提示与带文字的提交按钮，整条读起来像一个输入框 */
-.bar-lead { display:flex;align-items:center;justify-content:center;width:15px;height:32px;flex:none;color:var(--accent); }
+.bar-lead { display:flex;align-items:center;justify-content:center;width:15px;height:32px;flex:none;color: var(--accent-text); }
 /*
  * 横条左栏一条文字轴线（2026-11-19）：图标收进 15px 小栏，正文从 30px 起排，
  * 跟同排摘要卡的标签对齐。此前是 24px 图标栏 + 6px 间距 + 8px 内边距（50px），
@@ -147,7 +147,7 @@ function onKey(event: KeyboardEvent) {
   opacity: 1 !important;
 }
 .bar-helper,.bar-error,.action-expand { display:flex;align-items:center;justify-content:center;width:28px;height:32px;flex:none;color:var(--text-faint);background:transparent; }
-.bar-helper:hover,.action-expand:hover { color:var(--accent); }
+.bar-helper:hover,.action-expand:hover { color: var(--accent-text); }
 .bar-error { width:18px;color:var(--danger); }
 .action-head { display:flex;gap:8px;align-items:center;flex:none;margin-bottom:8px;min-width:0; }
 .action-head strong { font-size:12px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600; }

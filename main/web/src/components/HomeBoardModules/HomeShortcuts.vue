@@ -85,7 +85,7 @@ function go(path: string) {
   justify-content: center;
   border-radius: 7px;
   background: var(--card-bg);
-  color: var(--accent);
+  color: var(--accent-text);
   transition: background 150ms ease, color 150ms ease;
 }
 .wc-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }

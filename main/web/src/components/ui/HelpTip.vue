@@ -194,7 +194,7 @@ onBeforeUnmount(() => {
 .help-tip-btn:hover,
 .help-tip-btn.is-open {
   background: var(--bg-hover);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .help-tip-btn:focus-visible {
   outline: 2px solid var(--accent);

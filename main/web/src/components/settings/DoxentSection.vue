@@ -1173,7 +1173,7 @@ onBeforeUnmount(() => {
   line-height: 1.6;
 }
 .doxent-progress {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .doxent-lock-strip {
   align-items: flex-start;
@@ -1221,7 +1221,7 @@ onBeforeUnmount(() => {
   background: var(--success);
 }
 .doxent-steps li.is-active {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 .doxent-steps li.is-active .doxent-step-dot {

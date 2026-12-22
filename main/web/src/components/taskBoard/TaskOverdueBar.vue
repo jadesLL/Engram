@@ -86,7 +86,7 @@ defineEmits<{ (e: 'complete', card: TaskCard): void }>();
   white-space: nowrap;
   cursor: pointer;
 }
-.complete-task:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.complete-task:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
 .complete-task:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .complete-task:disabled { opacity: 0.65; cursor: wait; }
 @media (hover: none) and (pointer: coarse) {

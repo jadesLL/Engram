@@ -2433,12 +2433,12 @@ onUnmounted(() => {
 }
 .more-ratios button:hover {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .more-ratios button.active {
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 .more-item {
@@ -2490,7 +2490,7 @@ onUnmounted(() => {
 .topbar-width:hover,
 .topbar-width[aria-expanded="true"] {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .width-menu {
   position: absolute;
@@ -2519,7 +2519,7 @@ onUnmounted(() => {
 .width-menu button:hover { background: var(--bg-hover); color: var(--text); }
 .width-menu button.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 /* 保存态：状态指示而非按钮；dirty 时点它即保存（Ctrl+S 不变） */
@@ -2535,7 +2535,7 @@ onUnmounted(() => {
 }
 button.save-state { font: inherit; font-size: var(--fs-small); cursor: default; }
 button.save-state.dirty { cursor: pointer; color: var(--text-secondary); }
-button.save-state.dirty:hover { color: var(--accent); }
+button.save-state.dirty:hover { color: var(--accent-text); }
 .save-state .dot {
   width: 6px;
   height: 6px;
@@ -2586,7 +2586,7 @@ button.save-state.dirty:hover { color: var(--accent); }
 .topbar-back:hover {
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 /* 窄屏只留开关本体，文字收进 tooltip */
 @media (max-width: 640px) {
@@ -2861,7 +2861,7 @@ button.save-state.dirty:hover { color: var(--accent); }
 .editor-area :deep(.vditor-sv p) { margin: 0.75em 0; }
 .editor-area :deep(.vditor-ir a),
 .editor-area :deep(.vditor-wysiwyg a),
-.editor-area :deep(.vditor-sv a) { color: var(--accent); }
+.editor-area :deep(.vditor-sv a) { color: var(--accent-text); }
 .editor-area :deep(.vditor-ir a:hover),
 .editor-area :deep(.vditor-wysiwyg a:hover),
 .editor-area :deep(.vditor-sv a:hover) { text-decoration: underline; text-underline-offset: 2px; }
@@ -3086,7 +3086,7 @@ button.save-state.dirty:hover { color: var(--accent); }
   align-items: center;
   gap: 7px;
   width: 100%;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-small);
   text-align: left;
 }
@@ -3134,9 +3134,9 @@ button.save-state.dirty:hover { color: var(--accent); }
   color: var(--text-secondary);
   font-size: 11.5px;
 }
-.sb-btn:hover { background: var(--bg-hover); color: var(--accent); }
+.sb-btn:hover { background: var(--bg-hover); color: var(--accent-text); }
 /* 本页关联：展开时按钮点亮，与弹出的面板连成一组 */
-.sb-rel[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
+.sb-rel[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
 .sb-rel-count {
   min-width: 17px;
   padding: 0 5px;
@@ -3148,8 +3148,8 @@ button.save-state.dirty:hover { color: var(--accent); }
   text-align: center;
 }
 .sb-rel[aria-expanded="true"] .sb-rel-count {
-  background: rgba(15, 108, 189, 0.16);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-text);
 }
 
 

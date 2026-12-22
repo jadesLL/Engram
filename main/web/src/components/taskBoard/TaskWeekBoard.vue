@@ -72,7 +72,7 @@ function shortDate(date: string) {
 }
 .day-col.weekend { background: var(--bg-tertiary); }
 .day-col.today {
-  border-color: rgba(43, 92, 230, 0.4);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
   background: var(--card-bg);
   box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-card);
 }
@@ -84,7 +84,7 @@ function shortDate(date: string) {
   border-bottom: 1px solid var(--border);
 }
 .day-weekday { font-size: var(--fs-small); font-weight: 600; color: var(--text-secondary); }
-.day-col.today .day-weekday { color: var(--accent); }
+.day-col.today .day-weekday { color: var(--accent-text); }
 .day-date { font-size: var(--fs-caption); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .day-today {
   font-style: normal;
@@ -93,7 +93,7 @@ function shortDate(date: string) {
   padding: 0 4px;
   border-radius: 6px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   line-height: 16px;
 }
 .day-count {

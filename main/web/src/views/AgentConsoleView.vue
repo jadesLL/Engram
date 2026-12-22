@@ -558,7 +558,7 @@ onBeforeUnmount(() => {
 }
 .nav-item.active {
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
 }
@@ -650,7 +650,7 @@ onBeforeUnmount(() => {
   .nav-item.active {
     border-color: color-mix(in srgb, var(--accent) 34%, transparent);
     background: transparent;
-    color: var(--accent);
+    color: var(--accent-text);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
   }
   .nav-item.active::before {

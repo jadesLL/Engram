@@ -166,7 +166,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.image-viewer { height: 100%; min-height: 0; display: flex; flex-direction: column; background: var(--bg-soft); }
+.image-viewer { height: 100%; min-height: 0; display: flex; flex-direction: column; background: var(--bg-secondary); }
 .image-toolbar {
   min-height: 44px;
   display: flex;
@@ -178,7 +178,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 .icon-btn { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 6px; }
-.icon-btn:hover { background: var(--bg-hover); color: var(--accent); }
+.icon-btn:hover { background: var(--bg-hover); color: var(--accent-text); }
 .zoom-label { min-width: 44px; text-align: center; color: var(--text-secondary); font-size: var(--fs-caption); }
 .toolbar-spacer { flex: 1; }
 .image-viewport {
@@ -201,5 +201,5 @@ onBeforeUnmount(() => {
   will-change: transform;
   pointer-events: none;
 }
-.image-viewer:fullscreen { background: var(--bg-soft); }
+.image-viewer:fullscreen { background: var(--bg-secondary); }
 </style>

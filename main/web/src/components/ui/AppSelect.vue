@@ -447,7 +447,7 @@ defineExpose({ open: openMenu, close: () => closeMenu() });
   border-color: transparent;
   border-radius: 12px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-small);
   font-weight: 600;
 }
@@ -456,7 +456,7 @@ defineExpose({ open: openMenu, close: () => closeMenu() });
   background: var(--accent-soft);
   border-color: var(--accent);
 }
-.app-select.v-chip .app-select-caret { color: var(--accent); }
+.app-select.v-chip .app-select-caret { color: var(--accent-text); }
 
 /* mini：列表行内紧凑控件（回收站「挂载到…」） */
 .app-select.v-mini .app-select-trigger {
@@ -506,7 +506,7 @@ defineExpose({ open: openMenu, close: () => closeMenu() });
   color: var(--text);
 }
 .app-select-option.is-selected {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 .app-select-option.is-disabled {
@@ -519,7 +519,7 @@ defineExpose({ open: openMenu, close: () => closeMenu() });
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.app-select-tick { flex: none; color: var(--accent); }
+.app-select-tick { flex: none; color: var(--accent-text); }
 .app-select-empty {
   padding: 8px 9px;
   color: var(--text-faint);

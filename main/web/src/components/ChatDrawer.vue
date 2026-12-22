@@ -2319,7 +2319,7 @@ onUnmounted(() => {
   padding: 1px 5px;
   border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
   border-radius: 999px;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-caption);
   font-weight: 700;
   letter-spacing: .04em;
@@ -2350,7 +2350,7 @@ onUnmounted(() => {
 
 .session-toggle.on {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* 有会话在跑时按钮上挂一个数字：面板关着也知道后台在干活 */
@@ -2635,7 +2635,7 @@ onUnmounted(() => {
   padding: 1px 8px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-caption);
 }
 
@@ -2692,7 +2692,7 @@ onUnmounted(() => {
 }
 
 .md-body :deep(li::marker) {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* 任务项：Markdown 的 - [x] 转成方框 + 正文，勾选态用 accent 勾 */
@@ -2746,7 +2746,7 @@ onUnmounted(() => {
 
 .md-body :deep(a.md-link),
 .md-body :deep(a.md-wikilink) {
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: none;
   cursor: pointer;
   word-break: break-all;
@@ -2849,14 +2849,14 @@ onUnmounted(() => {
 }
 
 .md-body :deep(sup.cite) {
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-caption);
 }
 
 .cursor {
   display: inline-block;
   animation: blink 1s steps(2, start) infinite;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 @keyframes blink {
@@ -2886,7 +2886,7 @@ onUnmounted(() => {
 .think-mark {
   display: inline-flex;
   flex-shrink: 0;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* 进行中：记号呼吸、标题微光扫过；结束后都恢复静态 */
@@ -3016,7 +3016,7 @@ onUnmounted(() => {
 }
 
 .tool.running .tool-mark {
-  color: var(--accent);
+  color: var(--accent-text);
   animation: think-breathe 1.6s ease-in-out infinite;
 }
 
@@ -3054,7 +3054,7 @@ onUnmounted(() => {
 }
 
 .tool.running .tool-state {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .tool.failed .tool-state {
@@ -3174,7 +3174,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border);
   border-radius: 11px 11px 0 0;
   background: color-mix(in srgb, var(--accent) 7%, var(--bg-secondary));
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-small);
 }
 
@@ -3186,7 +3186,7 @@ onUnmounted(() => {
   padding: 0 5px;
   border-radius: 8px;
   background: var(--bg);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-caption);
 }
 
@@ -3297,7 +3297,7 @@ onUnmounted(() => {
 
 .run-live-time {
   flex-shrink: 0;
-  color: var(--accent);
+  color: var(--accent-text);
   font-family: var(--font-mono, monospace);
   font-size: var(--fs-caption);
   font-weight: 600;
@@ -3309,7 +3309,7 @@ onUnmounted(() => {
   padding: 1px 7px;
   border-radius: var(--radius-control);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-caption);
 }
 
@@ -3319,7 +3319,7 @@ onUnmounted(() => {
   padding: 1px 7px;
   border-radius: var(--radius-control);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
+  color: var(--accent-text);
   font-family: var(--font-mono, monospace);
   font-size: var(--fs-caption);
 }
@@ -3342,7 +3342,7 @@ onUnmounted(() => {
   padding: 2px 9px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-caption);
   font-weight: 550;
   white-space: nowrap;
@@ -3492,7 +3492,7 @@ onUnmounted(() => {
 /* 状态着色：整颗胶囊随状态染色（标签跟着走，动态与用时保持压暗） */
 .subagent.running .subagent-pill {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   animation: subagent-breathe 2.4s ease-in-out 3;
 }
 
@@ -3641,7 +3641,7 @@ onUnmounted(() => {
 }
 
 .subagent-steps li.running .step-state {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .subagent-steps li.failed .step-state {
@@ -3716,7 +3716,7 @@ onUnmounted(() => {
 
 .subagent-nested.running {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   animation: subagent-breathe 2.4s ease-in-out 3;
 }
 
@@ -3769,7 +3769,7 @@ onUnmounted(() => {
   padding: 1px 8px;
   border-radius: var(--radius-control);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   cursor: default;
 }
 
@@ -3810,7 +3810,7 @@ onUnmounted(() => {
   height: 22px;
   border-radius: 7px;
   background: var(--card-bg);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .setup-copy {
@@ -3848,7 +3848,7 @@ onUnmounted(() => {
 }
 
 .setup-dismiss:hover {
-  background: var(--hover, rgba(127, 127, 127, 0.14));
+  background: var(--bg-hover);
   color: var(--text);
 }
 
@@ -3892,7 +3892,7 @@ onUnmounted(() => {
   padding: 0;
   border: none;
   background: none;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: inherit;
   cursor: pointer;
 }
@@ -4010,7 +4010,7 @@ onUnmounted(() => {
 }
 
 .attach-remove:hover {
-  background: var(--hover, rgba(127, 127, 127, 0.14));
+  background: var(--bg-hover);
   color: var(--text);
 }
 
@@ -4106,7 +4106,7 @@ onUnmounted(() => {
 }
 
 .selection-head .text-action:hover {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .selection-item {

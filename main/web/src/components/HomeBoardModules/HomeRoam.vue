@@ -135,7 +135,7 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 10px;
   font-weight: 650;
   white-space: nowrap;

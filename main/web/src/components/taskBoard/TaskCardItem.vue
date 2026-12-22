@@ -144,7 +144,7 @@ function compactWhen(text: string): string {
   cursor: pointer;
   transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
 }
-.complete-task:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.complete-task:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
 .complete-task:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .complete-task:disabled { opacity: 0.65; cursor: wait; }
 .source {
@@ -164,7 +164,7 @@ function compactWhen(text: string): string {
   white-space: nowrap;
 }
 .source-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.source:hover { color: var(--accent); text-decoration: underline; }
+.source:hover { color: var(--accent-text); text-decoration: underline; }
 .source.plain { cursor: default; }
 .source.plain:hover { color: var(--text-faint); text-decoration: none; }
 @media (hover: none) and (pointer: coarse) {

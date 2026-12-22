@@ -331,7 +331,7 @@ function fileIconClass(ext: string): string {
 .ingested-flag.failed { color: var(--danger); }
 .ingested-flag.unsupported { color: var(--text-faint); }
 .ingested-flag.warning { color: var(--warning); }
-.ingested-flag.extracted { color: var(--accent); }
+.ingested-flag.extracted { color: var(--accent-text); }
 .ingested-flag.distilled { color: var(--success); }
 
 /* 灵感提炼状态：running 带小转圈（AppSpinner 自转），failed 用告警色。
@@ -342,7 +342,7 @@ function fileIconClass(ext: string): string {
   gap: 4px;
   font-size: 10px;
 }
-.distill-flag.running { color: var(--accent); }
+.distill-flag.running { color: var(--accent-text); }
 .distill-flag.failed { color: var(--danger); }
 
 .ingest-progress {

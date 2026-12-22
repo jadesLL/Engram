@@ -211,7 +211,7 @@ async function copyText(value: string): Promise<void> {
 .secret-text {
   cursor: pointer;
   word-break: break-all;
-  background: var(--bg-soft, rgba(127, 127, 127, 0.08));
+  background: var(--bg-tertiary);
   border-radius: 6px;
   padding: 2px 6px;
   font-size: var(--fs-small);

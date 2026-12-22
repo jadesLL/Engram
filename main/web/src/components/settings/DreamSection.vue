@@ -670,7 +670,7 @@ onUnmounted(() => {
   font-size: var(--fs-small);
   line-height: 1.6;
 }
-.dream-item-link { color: var(--accent); text-decoration: none; min-width: 0; overflow-wrap: anywhere; }
+.dream-item-link { color: var(--accent-text); text-decoration: none; min-width: 0; overflow-wrap: anywhere; }
 .dream-item-link:hover { text-decoration: underline; }
 .dream-item-text { color: var(--text-secondary); word-break: break-all; }
 .dream-item-note {
@@ -756,7 +756,7 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--text) 4%, transparent);
   color: var(--text-secondary);
 }
-.dream-md :deep(a) { color: var(--accent); }
+.dream-md :deep(a) { color: var(--accent-text); }
 /* 小结里的表格也只留行间细线，不再套一圈外框 */
 .dream-md :deep(.md-table) {
   width: 100%;

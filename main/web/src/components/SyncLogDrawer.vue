@@ -844,18 +844,18 @@ async function askClear(): Promise<void> {
 .chip.on {
   background: var(--accent-soft);
   border-color: transparent;
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 /* 结果三档各自上色：有改动=强调色、没改动=中性、失败=危险色（颜色永远配文字） */
-.chip.on.out-changed { color: var(--accent); background: var(--accent-soft); }
+.chip.on.out-changed { color: var(--accent-text); background: var(--accent-soft); }
 .chip.on.out-none { color: var(--text-secondary); background: var(--bg-tertiary); }
 .chip.on.out-failed { color: var(--danger); background: var(--danger-soft); }
 /* 内容类型：与列表里的标签同一套色，点到哪一类一眼看得出来 */
-.chip.on.type-raw { color: var(--t-raw, #a86800); background: var(--t-raw-soft, rgba(168, 104, 0, 0.12)); }
-.chip.on.type-concept { color: var(--t-concept, #6b4fa8); background: var(--t-concept-soft, rgba(107, 79, 168, 0.12)); }
-.chip.on.type-entity { color: var(--t-entity, #0f6cbd); background: var(--t-entity-soft, rgba(15, 108, 189, 0.12)); }
-.chip.on.type-agent { color: var(--t-agent, var(--success)); background: var(--t-agent-soft, color-mix(in srgb, var(--success) 12%, transparent)); }
+.chip.on.type-raw { color: var(--warn); background: var(--warn-soft); }
+.chip.on.type-concept { color: var(--badge-entity); background: var(--badge-entity-soft); }
+.chip.on.type-entity { color: var(--link-lan); background: var(--link-lan-soft); }
+.chip.on.type-agent { color: var(--success); background: var(--success-soft); }
 .chip.on.type-other { color: var(--text-secondary); background: var(--bg-tertiary); }
 .chip .cnt { opacity: 0.75; font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 .chip.dim { opacity: 0.45; cursor: not-allowed; }
@@ -945,7 +945,7 @@ async function askClear(): Promise<void> {
 .log-hint { margin: 8px 0; color: var(--text-faint); font-size: var(--font-sm); line-height: var(--lh-body); }
 .log-hint.error { color: var(--danger); }
 /* 同步进行中的实时提示：不是错误也不是空状态，用品牌色点一下存在感 */
-.log-hint.live { color: var(--accent, var(--brand, var(--text-faint))); }
+.log-hint.live { color: var(--accent-text); }
 
 .log-list {
   list-style: none;
@@ -1010,7 +1010,7 @@ async function askClear(): Promise<void> {
   background: var(--bg-tertiary);
   color: var(--text-secondary);
 }
-.log-row .badge.changed { background: var(--accent-soft); color: var(--accent); }
+.log-row .badge.changed { background: var(--accent-soft); color: var(--accent-text); }
 .log-row .badge.none { background: var(--bg-tertiary); color: var(--text-faint); }
 .log-row .badge.failed { background: var(--danger-soft); color: var(--danger); }
 
@@ -1034,7 +1034,7 @@ async function askClear(): Promise<void> {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .log-row .detail {
   flex: 1 1 auto;
@@ -1063,14 +1063,14 @@ async function askClear(): Promise<void> {
   font-variant-numeric: tabular-nums;
 }
 .log-row .tag .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
-.log-row .tag[data-type="原始资料"] { color: var(--t-raw, #a86800); background: var(--t-raw-soft, rgba(168, 104, 0, 0.12)); }
-.log-row .tag[data-type="原始资料"] .dot { background: var(--t-raw, #a86800); }
-.log-row .tag[data-type="概念"] { color: var(--t-concept, #6b4fa8); background: var(--t-concept-soft, rgba(107, 79, 168, 0.12)); }
-.log-row .tag[data-type="概念"] .dot { background: var(--t-concept, #6b4fa8); }
-.log-row .tag[data-type="实体"] { color: var(--t-entity, #0f6cbd); background: var(--t-entity-soft, rgba(15, 108, 189, 0.12)); }
-.log-row .tag[data-type="实体"] .dot { background: var(--t-entity, #0f6cbd); }
-.log-row .tag[data-type="内置 Agent"] { color: var(--t-agent, var(--success)); background: var(--t-agent-soft, color-mix(in srgb, var(--success) 12%, transparent)); }
-.log-row .tag[data-type="内置 Agent"] .dot { background: var(--t-agent, var(--success)); }
+.log-row .tag[data-type="原始资料"] { color: var(--warn); background: var(--warn-soft); }
+.log-row .tag[data-type="原始资料"] .dot { background: var(--warn); }
+.log-row .tag[data-type="概念"] { color: var(--badge-entity); background: var(--badge-entity-soft); }
+.log-row .tag[data-type="概念"] .dot { background: var(--badge-entity); }
+.log-row .tag[data-type="实体"] { color: var(--link-lan); background: var(--link-lan-soft); }
+.log-row .tag[data-type="实体"] .dot { background: var(--link-lan); }
+.log-row .tag[data-type="内置 Agent"] { color: var(--success); background: var(--success-soft); }
+.log-row .tag[data-type="内置 Agent"] .dot { background: var(--success); }
 .log-row .tag[data-type="其他"] { color: var(--text-secondary); background: var(--bg-tertiary); }
 .log-row .tag[data-type="其他"] .dot { background: var(--text-faint); }
 
@@ -1079,7 +1079,7 @@ async function askClear(): Promise<void> {
   padding: 0 8px;
   border-radius: 20px;
   font-size: var(--fs-caption);
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-soft);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -1122,10 +1122,10 @@ async function askClear(): Promise<void> {
   color: var(--text-secondary);
 }
 .group-head .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-faint); }
-.group-head .dot[data-type="原始资料"] { background: var(--t-raw, #a86800); }
-.group-head .dot[data-type="概念"] { background: var(--t-concept, #6b4fa8); }
-.group-head .dot[data-type="实体"] { background: var(--t-entity, #0f6cbd); }
-.group-head .dot[data-type="内置 Agent"] { background: var(--t-agent, var(--success)); }
+.group-head .dot[data-type="原始资料"] { background: var(--warn); }
+.group-head .dot[data-type="概念"] { background: var(--badge-entity); }
+.group-head .dot[data-type="实体"] { background: var(--link-lan); }
+.group-head .dot[data-type="内置 Agent"] { background: var(--success); }
 .group-head .n { margin-left: auto; font-weight: 400; color: var(--text-faint); font-size: var(--fs-caption); }
 
 .file { padding: 5px 9px 7px; border-top: 1px solid var(--border); }
@@ -1162,10 +1162,10 @@ async function askClear(): Promise<void> {
 .diff .dl .text { min-width: 0; white-space: pre-wrap; word-break: break-word; }
 /* 上下文行：灰底/灰字，让「改在哪一行」有参照；新增绿、删除红（和 git diff 读法一致） */
 .diff .dl.ctx .text { color: var(--text-secondary); }
-.diff .dl.add { background: var(--diff-add-bg, color-mix(in srgb, var(--success) 7%, transparent)); }
+.diff .dl.add { background: color-mix(in srgb, var(--success) 7%, transparent); }
 .diff .dl.add .sign { color: var(--success); font-weight: 600; }
 .diff .dl.add .text { color: var(--success); }
-.diff .dl.del { background: var(--diff-del-bg, color-mix(in srgb, var(--danger) 6%, transparent)); }
+.diff .dl.del { background: color-mix(in srgb, var(--danger) 6%, transparent); }
 .diff .dl.del .sign { color: var(--danger); font-weight: 600; }
 .diff .dl.del .text { color: var(--danger); }
 .diff .dl.note .text { color: var(--text-faint); font-style: italic; }

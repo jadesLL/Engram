@@ -1725,7 +1725,7 @@ onBeforeUnmount(() => {
 .back-page:hover {
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 /* 本页目录一级开关：图标+「目录」。开启态不再用灰底（全站唯一一处），
    改成和「导出」展开态同一套 accent-soft —— 两者都是「开 / 关」语义 */
@@ -1736,12 +1736,12 @@ onBeforeUnmount(() => {
 .outline-tool[aria-pressed="true"]:not(:disabled) {
   border-color: color-mix(in srgb, var(--accent) 32%, transparent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .outline-tool[aria-pressed="true"]:not(:disabled):hover {
   border-color: color-mix(in srgb, var(--accent) 46%, transparent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .outline-tool-label {
   font-size: var(--font-sm);
@@ -1789,10 +1789,10 @@ onBeforeUnmount(() => {
 .export-tool :deep(.export-control[aria-expanded="true"]) {
   border-color: color-mix(in srgb, var(--accent) 46%, transparent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .export-tool :deep(.export-control[aria-expanded="true"] > svg) {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .export-tool :deep(.export-control[aria-expanded="true"] > svg:last-child) {
   transform: rotate(180deg);
@@ -1930,7 +1930,7 @@ onBeforeUnmount(() => {
 }
 .font-menu-item.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 /* 正文宽度触发器 + 百分比菜单：按「可用区百分比」选档（默认 70%） */
@@ -1992,7 +1992,7 @@ onBeforeUnmount(() => {
 }
 .width-menu button.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 /* 「显示」菜单：触发钮 + 浮层（行距分段 + 两个勾选项） */
@@ -2041,7 +2041,7 @@ onBeforeUnmount(() => {
 .display-menu-seg button:hover { color: var(--text); }
 .display-menu-seg button.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 .display-menu-sep {
@@ -2139,7 +2139,7 @@ onBeforeUnmount(() => {
   font-size: var(--fs-small);
 }
 .reading-type {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 650;
 }
 .reading-meta-sep {
@@ -2222,7 +2222,7 @@ onBeforeUnmount(() => {
 }
 .reading-content :deep(.reading-fold:hover) {
   background: var(--control-bg-hover);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .reading-content :deep(.reading-fold svg) {
   transition: transform 140ms ease;
@@ -2254,7 +2254,7 @@ onBeforeUnmount(() => {
 .numbered-headings .reading-content :deep(.reading-heading.reading-numbered::before) {
   content: attr(data-reading-number);
   margin-right: 0.5em;
-  color: var(--accent);
+  color: var(--accent-text);
   font-variant-numeric: tabular-nums;
 }
 .reading-content :deep(p) { margin: 0 0 1.05em; }
@@ -2262,7 +2262,7 @@ onBeforeUnmount(() => {
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: none;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
@@ -2270,7 +2270,7 @@ onBeforeUnmount(() => {
 /* 报告引用角标：可点回「来源与结论对照」，所以指针与键盘焦点都留可见反馈。
    0.72em 在手机上只有约 10px 热区，padding 撑开、负 margin 抵消布局外扩 */
 .reading-content :deep(sup.cite) {
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 0.72em;
   font-weight: 600;
   padding: 3px 4px;
@@ -2379,7 +2379,7 @@ onBeforeUnmount(() => {
   padding-left: 0.18em;
 }
 .reading-content :deep(li::marker) {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 650;
 }
 .reading-content :deep(pre) {
@@ -2394,7 +2394,7 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-control);
   padding: 0.15em 0.38em;
   background: var(--bg-tertiary);
-  color: var(--accent);
+  color: var(--accent-text);
   font-family: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
   font-size: 0.86em;
 }
@@ -2481,7 +2481,7 @@ onBeforeUnmount(() => {
   font-size: var(--fs-caption);
   line-height: 1;
   cursor: pointer;
-  box-shadow: var(--shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.06));
+  box-shadow: var(--shadow-raised);
   transition: color var(--motion-fast) var(--ease-standard),
     border-color var(--motion-fast) var(--ease-standard),
     background var(--motion-fast) var(--ease-standard);
@@ -2606,7 +2606,7 @@ onBeforeUnmount(() => {
 .reading-outline a.current {
   border-left-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 /* ---------- 底部悬浮胶囊：字数 / 阅读时长 + 本页关联入口 ----------
    sticky 贴可视区底部（见模板注释）；与编辑视图 .statusbar 同一套毛玻璃语言，
@@ -2649,8 +2649,8 @@ onBeforeUnmount(() => {
   font-size: 11.5px;
   cursor: pointer;
 }
-.reading-rel:hover { background: var(--bg-hover); color: var(--accent); }
-.reading-rel[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
+.reading-rel:hover { background: var(--bg-hover); color: var(--accent-text); }
+.reading-rel[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
 .reading-rel-count {
   min-width: 17px;
   padding: 0 5px;
@@ -2662,8 +2662,8 @@ onBeforeUnmount(() => {
   text-align: center;
 }
 .reading-rel[aria-expanded="true"] .reading-rel-count {
-  background: rgba(15, 108, 189, 0.16);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-text);
 }
 /* ---------- ≤1024px：目录改成贴屏幕底部的浮层面板（照 RelatedMenu 那套面板语言） ----------
    旧的「摊在正文流最顶部」形态有两个毛病：正文中部点顶栏「目录」时目录渲染在屏幕外上方，
@@ -3057,12 +3057,12 @@ onBeforeUnmount(() => {
 :global(.table-modal-backdrop) {
   position: fixed;
   inset: 0;
-  z-index: var(--z-modal, 1200);
+  z-index: var(--z-overlay);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: color-mix(in srgb, var(--bg-inverse, var(--text)) 34%, transparent);
+  background: var(--mask);
   backdrop-filter: blur(4px);
 }
 :global(.table-modal) {
@@ -3072,8 +3072,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg, 14px);
-  box-shadow: var(--shadow-lg, 0 20px 48px rgba(0, 0, 0, 0.2));
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-dialog);
   overflow: hidden;
   outline: none;
 }
@@ -3158,7 +3158,7 @@ onBeforeUnmount(() => {
   font-weight: 650;
 }
 :global(.table-modal-body a) {
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: none;
 }
 :global(.table-modal-body a:hover) {

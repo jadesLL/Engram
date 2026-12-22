@@ -1937,7 +1937,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
   min-height: 48px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--card-bg);
 }
-.gv-brand { display: flex; align-items: center; gap: 9px; margin-right: 8px; color: var(--accent); }
+.gv-brand { display: flex; align-items: center; gap: 9px; margin-right: 8px; color: var(--accent-text); }
 .gv-brand b { color: var(--text); font-size: 14px; font-weight: 600; }
 .gv-seg { display: flex; gap: 2px; }
 .gv-seg button {
@@ -1945,14 +1945,14 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   color: var(--text-secondary); padding: 6px 10px; border-radius: 4px; white-space: nowrap;
   transition: background .16s, color .16s;
 }
-.gv-seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.gv-seg button.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .gv-seg button:hover { background: var(--bg-hover); }
 .gv-depth { display: flex; gap: 2px; padding-left: 6px; border-left: 1px solid var(--border); }
 .gv-depth button {
   appearance: none; border: 0; background: transparent; font-size: var(--fs-small);
   color: var(--text-secondary); padding: 5px 8px; border-radius: 4px; white-space: nowrap;
 }
-.gv-depth button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.gv-depth button.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .gv-depth button:hover { background: var(--bg-hover); }
 .gv-search {
   display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 7px 0 9px;
@@ -1965,14 +1965,14 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   flex: none; border: 0; background: transparent; color: var(--text-secondary);
   border-radius: 4px; font-size: var(--fs-caption); padding: 2px 6px; line-height: 1.4;
 }
-.gv-search-mode.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.gv-search-mode.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .gv-search-mode:hover, .gv-search-clear:hover { background: var(--bg-hover); color: var(--text); }
 .gv-search-clear { font-size: var(--font-md); padding: 0 5px; }
 .gv-chips { display: flex; gap: 6px; align-items: center; overflow-x: auto; order: 5; width: 100%; }
 .gv-chips:empty { display: none; }
 .gv-chip {
   display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; padding: 4px 10px;
-  border-radius: 99px; font-size: var(--fs-small); background: var(--accent-soft); color: var(--accent);
+  border-radius: 99px; font-size: var(--fs-small); background: var(--accent-soft); color: var(--accent-text);
 }
 .gv-chip button { border: 0; background: transparent; color: inherit; padding: 0 2px; font-size: 16px; }
 .gv-actions { display: flex; gap: 6px; margin-left: auto; }
@@ -1984,7 +1984,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .gv-icon { width: 30px; flex: none; font-size: 19px; }
 .gv-tool { gap: 6px; padding: 0 11px; font-size: var(--font-md); white-space: nowrap; }
 .gv-icon:hover, .gv-tool:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border); }
-.gv-icon.on, .gv-tool.on { color: var(--accent); background: var(--accent-soft); }
+.gv-icon.on, .gv-tool.on { color: var(--accent-text); background: var(--accent-soft); }
 .gv-main { flex: 1; display: flex; min-height: 0; position: relative; }
 .gv-facets, .gv-detail {
   position: absolute; top: 12px; right: 16px; z-index: 9; width: 280px;
@@ -2005,7 +2005,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .gv-advanced .gv-fgroup:first-of-type { padding-top: 8px; }
 .gv-panel-head b { font-weight: 600; }
 .gv-panel-head button { border: 0; background: transparent; color: var(--text-secondary); font-size: var(--fs-small); padding: 4px; }
-.gv-panel-head button:hover { color: var(--accent); }
+.gv-panel-head button:hover { color: var(--accent-text); }
 .gv-fgroup { padding: 0 0 10px; }
 .gv-fgroup + .gv-fgroup { padding-top: 2px; }
 .gv-fgroup h4 {
@@ -2013,18 +2013,18 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   display: flex; justify-content: space-between; align-items: center;
 }
 .gv-fgroup h4 button { border: 0; background: transparent; color: var(--text-faint); font-size: var(--fs-small); padding: 2px; }
-.gv-fgroup h4 button:hover { color: var(--accent); }
+.gv-fgroup h4 button:hover { color: var(--accent-text); }
 .gv-frow {
   appearance: none; border: 0; background: transparent; width: 100%; text-align: left;
   display: flex; align-items: center; gap: 9px; min-height: 30px; padding: 5px 6px; border-radius: 4px;
   font-size: var(--font-md); color: var(--text-secondary); transition: background .14s, color .14s;
 }
 .gv-frow:hover { background: var(--bg-hover); color: var(--text); }
-.gv-frow.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.gv-frow.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .gv-frow .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .gv-frow .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gv-frow .ct { min-width: 24px; text-align: right; font-size: var(--fs-small); color: var(--text-secondary); padding: 1px 4px; font-variant-numeric: tabular-nums; }
-.gv-frow.on .ct { color: var(--accent); }
+.gv-frow.on .ct { color: var(--accent-text); }
 .gv-frow.switch { cursor: pointer; }
 .gv-sw { position: relative; width: 32px; height: 18px; flex: none; }
 .gv-sw input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; }
@@ -2050,14 +2050,14 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 }
 .gv-stats b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .gv-stats-more {
-  pointer-events: auto; border: 1px solid var(--border); background: var(--card-bg); color: var(--accent);
+  pointer-events: auto; border: 1px solid var(--border); background: var(--card-bg); color: var(--accent-text);
   border-radius: 99px; padding: 2px 9px; font-size: var(--fs-caption); font-weight: 600;
 }
 .gv-stats-more:hover { background: var(--accent-soft); border-color: var(--accent); }
 .gv-dir { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 6px 2px; font-size: var(--font-md); color: var(--text-secondary); }
 .gv-dir-seg { display: flex; gap: 2px; background: var(--bg-secondary); padding: 2px; border-radius: 5px; border: 1px solid var(--border); }
 .gv-dir-seg button { border: 0; background: transparent; color: var(--text-secondary); font-size: var(--fs-caption); padding: 3px 8px; border-radius: 4px; }
-.gv-dir-seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.gv-dir-seg button.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .gv-status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
 .gv-status-dot.busy { background: var(--accent); }
 .gv-layout-state { border-left: 1px solid var(--border-strong); padding-left: 10px; font-size: var(--fs-small); }
@@ -2097,7 +2097,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .gv-tagbox { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .gv-tag { border: 0; font-size: var(--fs-small); padding: 5px 9px; border-radius: 6px; background: var(--bg-tertiary); color: var(--text-secondary); transition: background .16s, color .16s; }
 .gv-tag b { margin-left: 4px; font-size: var(--fs-caption); font-weight: 500; }
-.gv-tag:hover { background: var(--accent-soft); color: var(--accent); }
+.gv-tag:hover { background: var(--accent-soft); color: var(--accent-text); }
 .gv-btnrow { display: flex; gap: 8px; margin: 18px 0 2px; }
 .gv-btn { font-size: var(--font-md); flex: 1; min-height: 36px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--card-bg); color: var(--text); transition: background .16s; }
 .gv-btnrow .gv-btn:first-child, .gv-state .gv-btn { background: var(--action-solid); color: var(--on-action-solid); border-color: transparent; }

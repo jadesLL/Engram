@@ -56,7 +56,7 @@ watch(() => props.pageId, () => { editing.value = false; });
 .document-date { display: block; margin: 0 0 10px; font-size: var(--font-md); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .document-name { margin: 0; font-size: 30px; line-height: var(--lh-tight); font-weight: 650; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .title-edit { display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 5px 8px; border-radius: 6px; color: var(--text-secondary); font-size: var(--fs-small); white-space: nowrap; }
-.title-edit:hover { color: var(--accent); background: var(--bg-hover); }
+.title-edit:hover { color: var(--accent-text); background: var(--bg-hover); }
 .title-form { margin-top: 16px; padding: 16px; background: var(--card-bg); border: 1px solid var(--border); border-radius: 9px; }
 .title-fields { display: flex; gap: 12px; }
 .title-fields label { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: var(--fs-small); min-width: 0; }

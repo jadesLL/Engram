@@ -69,7 +69,7 @@ function iconOf(key: string): string {
   background: var(--bg-tertiary, var(--bg));
   color: var(--text-secondary);
 }
-.section-row:hover .section-ic { background: var(--accent-soft); color: var(--accent); }
+.section-row:hover .section-ic { background: var(--accent-soft); color: var(--accent-text); }
 .section-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .section-label { font-size: var(--font-sm); font-weight: 600; color: var(--text); }
 </style>

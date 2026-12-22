@@ -570,9 +570,9 @@ function handleMutationError(error: unknown): void {
   flex: none;
   width: 30px;
   height: 30px;
-  border-radius: 8px;
+  border-radius: var(--r-control);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .plugin-copy {
   display: flex;

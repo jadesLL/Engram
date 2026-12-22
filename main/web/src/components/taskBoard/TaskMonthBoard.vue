@@ -133,7 +133,7 @@ function ariaOf(date: string) {
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
-.cell.today .cell-date { color: var(--accent); }
+.cell.today .cell-date { color: var(--accent-text); }
 .cell-date em {
   font-style: normal;
   font-size: 9.5px;
@@ -141,7 +141,7 @@ function ariaOf(date: string) {
   padding: 0 4px;
   border-radius: 6px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .cell-weekday { display: none; font-size: 10px; font-weight: 500; color: var(--text-faint); }
 .cell-task {
@@ -184,7 +184,7 @@ function ariaOf(date: string) {
 }
 .load-label { font-size: var(--fs-small); color: var(--text-secondary); white-space: nowrap; }
 .load-label em { font-style: normal; margin-left: 6px; font-size: var(--fs-caption); color: var(--text-secondary); }
-.load-row.current .load-label { color: var(--accent); font-weight: 600; }
+.load-row.current .load-label { color: var(--accent-text); font-weight: 600; }
 .load-track { height: 6px; border-radius: 3px; background: var(--bg-tertiary); overflow: hidden; }
 .load-track i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
 .load-val { text-align: right; font-size: 11.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }

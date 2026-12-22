@@ -89,7 +89,7 @@ const topLabel = computed(() => top.value?.label || '');
   text-align: left;
 }
 .ring-row + .ring-row { border-top: 1px solid var(--card-line-soft); }
-.ring-row:hover .ring-name { color: var(--accent); }
+.ring-row:hover .ring-name { color: var(--accent-text); }
 .ring-row:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
 .ring-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; }
 .ring-name { color: var(--text-secondary); }

@@ -3272,7 +3272,7 @@ onUnmounted(() => {
 
 .kb-row-mark.success { color: var(--success); }
 .kb-row-mark.running,
-.kb-row-mark.extracted { color: var(--accent); }
+.kb-row-mark.extracted { color: var(--accent-text); }
 .kb-row-mark.failed { color: var(--danger); }
 .kb-row-mark.warning { color: var(--warning); }
 .kb-row-mark.muted { color: var(--text-faint); }

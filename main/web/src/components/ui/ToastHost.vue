@@ -122,7 +122,7 @@ function onCardClick(item: ToastItem) {
 }
 .app-toast.success .toast-icon { color: var(--success); }
 .app-toast.error .toast-icon { color: var(--danger); }
-.app-toast.info .toast-icon { color: var(--accent); }
+.app-toast.info .toast-icon { color: var(--accent-text); }
 
 .toast-body {
   min-width: 0;
@@ -147,7 +147,7 @@ function onCardClick(item: ToastItem) {
  * 缩放提示：一行「缩放 125% + 重置」，不铺底、不加色条，和普通通知同款卡片。
  * 数值用等宽数字，连续滚轮时百分比不会左右抖动。
  */
-.zoom-toast .toast-icon { color: var(--accent); }
+.zoom-toast .toast-icon { color: var(--accent-text); }
 .zoom-body {
   display: flex;
   align-items: center;
@@ -172,7 +172,7 @@ function onCardClick(item: ToastItem) {
   border-radius: 7px;
   font-size: var(--font-sm);
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--card-bg);
   transition: background 0.12s ease, border-color 0.12s ease;
 }
@@ -196,8 +196,8 @@ function onCardClick(item: ToastItem) {
   transition: background 0.12s ease, color 0.12s ease;
 }
 .toast-action:hover { background: var(--bg-hover); color: var(--text); }
-.toast-action.primary { color: var(--accent); font-weight: 600; }
-.toast-action.primary:hover { background: var(--accent-soft, var(--bg-hover)); color: var(--accent); }
+.toast-action.primary { color: var(--accent-text); font-weight: 600; }
+.toast-action.primary:hover { background: var(--accent-soft, var(--bg-hover)); color: var(--accent-text); }
 
 .toast-close {
   flex: none;

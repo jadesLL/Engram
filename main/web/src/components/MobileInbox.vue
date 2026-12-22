@@ -2520,7 +2520,7 @@ onBeforeUnmount(() => {
 }
 
 .mi-banner.info svg {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* ===== 分组入口 ===== */
@@ -2575,7 +2575,7 @@ onBeforeUnmount(() => {
 }
 
 .mi-groups-text b {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 650;
 }
 
@@ -2586,7 +2586,7 @@ onBeforeUnmount(() => {
   gap: 2px;
   font-size: var(--font-sm);
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* ===== 卡片堆 ===== */
@@ -2879,7 +2879,7 @@ onBeforeUnmount(() => {
 
 .mi-status.converting {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .mi-status.converting i {
@@ -2921,7 +2921,7 @@ onBeforeUnmount(() => {
   padding: 0 6px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-caption);
   font-weight: 650;
   white-space: nowrap;
@@ -2962,7 +2962,7 @@ onBeforeUnmount(() => {
 .mi-card-note svg {
   flex: none;
   margin-top: 2px;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .mi-card-note span {
@@ -3091,7 +3091,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   padding: 0 8px;
   border-radius: 12px;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-h3);
   font-weight: 600;
 }
@@ -3377,7 +3377,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   border-radius: var(--radius-control);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .mi-group-name {
@@ -3407,7 +3407,7 @@ onBeforeUnmount(() => {
   padding: 0 8px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-caption);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -3503,7 +3503,7 @@ onBeforeUnmount(() => {
 .mi-mini.primary {
   border-color: color-mix(in srgb, var(--accent) 30%, transparent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .mi-mini.success {
@@ -3734,7 +3734,7 @@ onBeforeUnmount(() => {
 }
 
 .mi-detail-row b a {
-  color: var(--accent);
+  color: var(--accent-text);
   word-break: break-all;
 }
 
@@ -3815,7 +3815,7 @@ onBeforeUnmount(() => {
 .mi-filter.on {
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /*
@@ -3951,7 +3951,7 @@ onBeforeUnmount(() => {
 }
 
 .mi-row-main small.mi-row-dest {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .mi-row-go {
@@ -4066,7 +4066,7 @@ onBeforeUnmount(() => {
 }
 
 .mi-review-md :deep(a) {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .mi-review-actions {
@@ -4208,11 +4208,11 @@ onBeforeUnmount(() => {
 
 .mi-receipt-queue svg {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .mi-receipt-queue b {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 650;
 }
 
@@ -4329,7 +4329,7 @@ html.dark .mi-mini.success {
   flex: none;
   border-radius: 11px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   display: inline-flex;
   align-items: center;
   justify-content: center;

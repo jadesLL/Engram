@@ -264,7 +264,7 @@ onMounted(() => {
 .filter-chips button.on {
   background: var(--accent-soft);
   border-color: transparent;
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -291,10 +291,10 @@ onMounted(() => {
 .hit-badge {
   flex: none;
   padding: 1px 7px;
-  border-radius: 9px;
+  border-radius: var(--r-control);
   background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10.5px;
+  color: var(--accent-text);
+  font-size: var(--fs-caption);
   font-weight: 600;
 }
 .hit-badge.file { background: var(--success-soft); color: var(--success); }

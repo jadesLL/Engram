@@ -1029,7 +1029,7 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 .home-mode button:hover { color: var(--text); }
-.home-mode button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.home-mode button.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .home-mode button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .board-date {
   font-size: 11.5px;
@@ -1069,8 +1069,8 @@ onUnmounted(() => {
   font-size: var(--font-sm);
   transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
 }
-.layout-btn:hover { border-color: var(--accent); color: var(--accent); }
-.layout-btn.on { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
+.layout-btn:hover { border-color: var(--accent); color: var(--accent-text); }
+.layout-btn.on { border-color: transparent; background: var(--accent-soft); color: var(--accent-text); }
 .layout-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* 编辑态工具条 */
@@ -1110,7 +1110,7 @@ onUnmounted(() => {
   transition: background 150ms ease, color 150ms ease;
 }
 .cols-btn:hover { color: var(--text-secondary); background: var(--sidebar-hover); }
-.cols-btn.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.cols-btn.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .cols-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .manage-btn {
   display: flex;
@@ -1124,7 +1124,7 @@ onUnmounted(() => {
   font-size: var(--font-sm);
   transition: border-color 150ms ease, color 150ms ease;
 }
-.manage-btn:hover { border-color: var(--accent); color: var(--accent); }
+.manage-btn:hover { border-color: var(--accent); color: var(--accent-text); }
 .manage-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .manage-btn.primary { border-color: transparent; background: var(--action-solid); color: var(--on-action-solid); }
 .manage-btn.primary:hover { background: var(--action-solid-hover); color: var(--on-action-solid); }
@@ -1165,7 +1165,7 @@ onUnmounted(() => {
   justify-content: center;
   border-radius: 9px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .add-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .add-text strong { font-size: var(--font-sm); font-weight: 600; color: var(--text); }

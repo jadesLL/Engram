@@ -323,7 +323,7 @@ function onDragStart(event: DragEvent) {
 }
 
 .session-state.running {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .session-state.unread {
@@ -377,7 +377,7 @@ function onDragStart(event: DragEvent) {
 }
 
 .session-action.pin.on {
-  color: var(--accent);
+  color: var(--accent-text);
   opacity: 1;
 }
 
