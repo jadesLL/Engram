@@ -261,7 +261,7 @@ defineExpose({ open, close, toggle });
 }
 .rel-row:hover {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .rel-arw {
   flex: none;
@@ -269,7 +269,7 @@ defineExpose({ open, close, toggle });
   color: var(--text-faint);
   font-size: var(--fs-small);
 }
-.rel-row:hover .rel-arw { color: var(--accent); }
+.rel-row:hover .rel-arw { color: var(--accent-text); }
 .rel-name {
   flex: 1;
   min-width: 0;
@@ -292,7 +292,7 @@ defineExpose({ open, close, toggle });
   padding: 2px 9px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 11.5px;
 }
 .rel-foot {
@@ -310,7 +310,7 @@ defineExpose({ open, close, toggle });
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--accent-text);
   font: inherit;
   font-size: var(--fs-caption);
   cursor: pointer;

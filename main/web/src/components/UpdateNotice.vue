@@ -621,7 +621,7 @@ onUnmounted(() => {
 .update-notice-titlebar .update-notice-trigger:hover { filter: brightness(1.08); }
 .update-notice-titlebar .update-notice-panel { top: calc(100% + 12px); right: 0; left: auto; -webkit-app-region: no-drag; }
 .update-notice-head { display: flex; gap: 11px; align-items: flex-start; padding: 18px 18px 12px; }
-.update-notice-symbol { flex: none; width: 34px; height: 34px; display: grid; place-items: center; color: var(--accent); background: var(--accent-soft); border-radius: 9px; }
+.update-notice-symbol { flex: none; width: 34px; height: 34px; display: grid; place-items: center; color: var(--accent-text); background: var(--accent-soft); border-radius: 9px; }
 .update-notice-heading { flex: 1; min-width: 0; display: grid; gap: 3px; }
 .update-notice-heading strong { font-size: 14px; line-height: 1.4; }
 .update-notice-heading span { color: var(--text-secondary); font-size: 11.5px; overflow-wrap: anywhere; }
@@ -656,7 +656,7 @@ onUnmounted(() => {
 .update-notice-foot-left { display: flex; align-items: center; gap: 6px; }
 .update-notice-later { color: var(--text-secondary); background: var(--card-bg); border: 1px solid var(--border-strong); }
 .update-notice-later:hover:not(:disabled) { color: var(--text); background: var(--bg-hover); }
-.update-notice-link { color: var(--accent); background: none; border: 1px solid transparent; }
+.update-notice-link { color: var(--accent-text); background: none; border: 1px solid transparent; }
 .update-notice-link:hover { background: var(--accent-soft); }
 .update-notice-go { color: var(--on-action-solid); background: var(--action-solid); border: 1px solid var(--action-solid); white-space: nowrap; }
 .update-notice-go:hover:not(:disabled) { background: var(--action-solid-hover); border-color: var(--action-solid-hover); }

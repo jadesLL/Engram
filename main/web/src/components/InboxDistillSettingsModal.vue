@@ -10,21 +10,14 @@
             网页、PDF/Office 文档整理与视频/音频成文默认跟随内置 Agent 控制台的默认模型；
             如平时对话用轻量模型，可在这里单独指定更强的长文本模型，直接复用控制台已配好的 API Key。
           </p>
-          <select
+          <AppSelect
             id="inbox-distill-model"
             v-model="selectedModelKey"
             class="ds-select"
+            :options="selectOptions"
             :disabled="saving"
-          >
-            <option value="">{{ defaultModelOptionLabel }}</option>
-            <option
-              v-for="opt in modelOptions"
-              :key="optionKey(opt.provider, opt.model)"
-              :value="optionKey(opt.provider, opt.model)"
-            >
-              {{ opt.providerLabel }} · {{ opt.label }}
-            </option>
-          </select>
+            aria-label="文档与视频成文模型"
+          />
         </div>
 
         <div class="ds-field">
@@ -36,10 +29,12 @@
             <label class="ds-radio-card" :class="{ active: bilibiliStrategy === 'subtitle-first' }">
               <input
                 v-model="bilibiliStrategy"
+                class="ds-radio-input"
                 type="radio"
                 value="subtitle-first"
                 :disabled="saving"
               />
+              <span class="ds-radio-dot" aria-hidden="true" />
               <div>
                 <strong>字幕优先（默认）</strong>
                 <small>有 CC 字幕时直接校对口播字幕成文，不下载视频，速度更快、更省流量。</small>
@@ -48,10 +43,12 @@
             <label class="ds-radio-card" :class="{ active: bilibiliStrategy === 'video-first' }">
               <input
                 v-model="bilibiliStrategy"
+                class="ds-radio-input"
                 type="radio"
                 value="video-first"
                 :disabled="saving"
               />
+              <span class="ds-radio-dot" aria-hidden="true" />
               <div>
                 <strong>画面优先（含关键帧配图）</strong>
                 <small>始终下载视频由多模态模型观看画面与口播，长视频自动分段理解并抽取关键帧配图。</small>
@@ -76,6 +73,7 @@ import { computed, ref, watch } from 'vue';
 import { api } from '../api';
 import { notify } from '../lib/notify';
 import AppModal from './ui/AppModal.vue';
+import AppSelect from './ui/AppSelect.vue';
 
 interface ModelRoute {
   provider: string;
@@ -131,6 +129,14 @@ const defaultModelOptionLabel = computed(() => {
   }
   return '跟随内置 Agent 默认模型';
 });
+
+const selectOptions = computed(() => [
+  { value: '', label: defaultModelOptionLabel.value },
+  ...modelOptions.value.map((opt) => ({
+    value: optionKey(opt.provider, opt.model),
+    label: `${opt.providerLabel} · ${opt.label}`,
+  })),
+]);
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -227,19 +233,6 @@ watch(
 
 .ds-select {
   width: 100%;
-  min-height: 38px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-secondary);
-  color: var(--text);
-  font-size: var(--fs-body);
-}
-
-.ds-select:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .ds-radio-group {
@@ -253,21 +246,54 @@ watch(
   align-items: flex-start;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--r-panel);
   border: 1px solid var(--border);
   background: var(--bg-secondary);
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard);
+}
+
+.ds-radio-card:focus-within {
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  border-color: var(--accent-text);
 }
 
 .ds-radio-card.active {
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent-text) 52%, var(--border));
   background: var(--accent-soft);
 }
 
-.ds-radio-card input {
-  margin-top: 3px;
-  accent-color: var(--accent);
+.ds-radio-input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ds-radio-dot {
+  flex: none;
+  position: relative;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background: var(--card-bg);
+  transition: border-color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard);
+}
+
+.ds-radio-card.active .ds-radio-dot {
+  border-color: var(--accent-text);
+}
+
+.ds-radio-card.active .ds-radio-dot::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--accent-text);
 }
 
 .ds-radio-card strong {

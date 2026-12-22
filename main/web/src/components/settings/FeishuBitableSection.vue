@@ -981,7 +981,7 @@ onBeforeUnmount(() => {
 
 .feishu-help summary {
   cursor: pointer;
-  color: var(--text-primary);
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -1041,7 +1041,7 @@ onBeforeUnmount(() => {
 
 .feishu-search-action {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .feishu-sources {

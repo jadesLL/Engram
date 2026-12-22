@@ -658,7 +658,7 @@ onUnmounted(() => {
   color: var(--text-faint);
 }
 .prereq-steps li.done .prereq-mark { color: var(--success); }
-.prereq-steps li.doing .prereq-mark { color: var(--accent); }
+.prereq-steps li.doing .prereq-mark { color: var(--accent-text); }
 .prereq-steps li.blocked .prereq-mark { color: var(--warning); }
 .prereq-body {
   display: flex;
@@ -678,7 +678,7 @@ onUnmounted(() => {
   border: 0;
   background: transparent;
   padding: 2px 0;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-small);
   text-decoration: none;
 }

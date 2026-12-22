@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
  * 「font-size 字面值」与「#hex 字面值」，不得超过基线。要写新字面值时：
  *  1. 优先用令牌——99% 的情况都该这样；
  *  2. 确有必要的（第三方覆写、装饰性特例）把本文件基线表对应条目 +1，
- *     并在末尾 ALLOWED_NOTES 里登记原因，评审时可见。
+ *     并在提交说明或对应样式注释里登记原因，评审时可见。
  *
  * 统计口径：
  *  - 只统计 .vue 的 <style> 块（含 scoped）；<script> 里的 JS 用色（画布色板等）不在其列；
@@ -24,7 +24,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const srcRoot = path.resolve(here, '..');
 
 /** [文件, font-size 字面值上限, hex 字面值上限]（相对 src/ 的路径）
- * 基线 = 2026-11 还债轮完成后的存量（69 文件 · font-size 368 · hex 117）。
+ * 基线 = 2026-12 令牌收口后的存量（68 文件 · font-size 356 · hex 102，持续只降不升）。
  * MobileInbox 的 54 个 hex 是封面艺术系统 cov-* 类型渐变（非主题语义，见该文件注释）。 */
 const BASELINE: ReadonlyArray<readonly [string, number, number]> = [
   ['components/agentConsole/AdvancedPanel.vue', 2, 0],
@@ -39,9 +39,9 @@ const BASELINE: ReadonlyArray<readonly [string, number, number]> = [
   ['components/DocumentTitle.vue', 4, 0],
   ['components/EditorAiDialog.vue', 4, 1],
   ['components/EditorTableBar.vue', 3, 1],
-  ['components/FilePreview.vue', 3, 0],
+  ['components/FilePreview.vue', 1, 0],
   ['components/FileRow.vue', 4, 1],
-  ['components/HomeAdaptiveSummary.vue', 39, 6],
+  ['components/HomeAdaptiveSummary.vue', 39, 3],
   ['components/HomeBoard.vue', 7, 0],
   ['components/HomeBoardModules/HomeActionComposer.vue', 18, 0],
   ['components/HomeBoardModules/HomeBoardSnapshot.vue', 5, 0],
@@ -52,7 +52,7 @@ const BASELINE: ReadonlyArray<readonly [string, number, number]> = [
   ['components/HomeBoardModules/HomeRoam.vue', 6, 0],
   ['components/HomeBoardModules/HomeShortcuts.vue', 1, 1],
   ['components/HomeBoardModules/HomeStats.vue', 5, 0],
-  ['components/HomeBoardModules/HomeSystem.vue', 4, 0],
+  ['components/HomeBoardModules/HomeSystem.vue', 1, 0],
   ['components/HomeBoardModules/HomeTags.vue', 3, 0],
   ['components/HomeBoardModules/HomeTasks.vue', 2, 0],
   ['components/HomeBoardModules/HomeWeekly.vue', 5, 0],
@@ -62,7 +62,7 @@ const BASELINE: ReadonlyArray<readonly [string, number, number]> = [
   ['components/MobileInbox.vue', 1, 54],
   ['components/PageOutline.vue', 9, 0],
   ['components/PageRow.vue', 2, 1],
-  ['components/PdfViewer.vue', 2, 2],
+  ['components/PdfViewer.vue', 0, 2],
   ['components/ReadingPreview.vue', 8, 1],
   ['components/RelatedMenu.vue', 1, 0],
   ['components/settings/AgentCliSection.vue', 3, 0],
@@ -75,7 +75,7 @@ const BASELINE: ReadonlyArray<readonly [string, number, number]> = [
   ['components/Sidebar.vue', 8, 0],
   ['components/SyncButton.vue', 1, 0],
   ['components/SyncChannelPopover.vue', 6, 0],
-  ['components/SyncLogDrawer.vue', 0, 12],
+  ['components/SyncLogDrawer.vue', 0, 0],
   ['components/taskBoard/TaskBoardPanels.vue', 3, 0],
   ['components/taskBoard/TaskCardItem.vue', 2, 0],
   ['components/taskBoard/TaskMonthBoard.vue', 7, 0],
@@ -93,7 +93,7 @@ const BASELINE: ReadonlyArray<readonly [string, number, number]> = [
   ['views/GraphView.vue', 8, 1],
   ['views/Home.vue', 9, 0],
   ['views/InboxView.vue', 6, 9],
-  ['views/SearchView.vue', 2, 0],
+  ['views/SearchView.vue', 1, 0],
   ['views/TasksView.vue', 3, 0],
 ];
 
@@ -144,4 +144,84 @@ test('组件 <style> 的字号/颜色字面值不超过还债基线', () => {
     '处理：改用令牌（--fs-* / --cc-* / 语义令牌）；确需保留的把 styleTokenGuard 基线 +1 并登记 ALLOWED_NOTES。',
   ].join('\n');
   assert.deepEqual(offenders, [], message);
+});
+
+/** JS 运行时通过 style / setProperty 注入或第三方库提供的 CSS 自定义属性白名单 */
+const RUNTIME_CSS_VARS = new Set([
+  '--agent-preview-w',
+  '--agent-shell-extra',
+  '--board-cols',
+  '--chat-w',
+  '--drawer-w',
+  '--editor-font-size',
+  '--editor-mobile-pad',
+  '--grid-row-h',
+  '--grid-rows',
+  '--mi-shell-extra',
+  '--pop-index',
+  '--reading-table-min',
+  '--reading-title-size',
+  '--rt-bleed',
+  '--rt-col-min',
+  '--sidebar-width',
+  '--size-cols',
+  '--summary-row-height',
+  '--toolbar-icon-color',
+  '--ui-zoom-inverse',
+]);
+
+function walkStyleFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === '.mimosa') continue;
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkStyleFiles(p));
+    else if (entry.name.endsWith('.vue') || entry.name.endsWith('.css')) out.push(p);
+  }
+  return out;
+}
+
+test('全库样式不引用未定义的 CSS 变量（排除显式运行时白名单）', () => {
+  const files = walkStyleFiles(srcRoot);
+  const defined = new Set<string>(RUNTIME_CSS_VARS);
+  const stripped = new Map<string, string>();
+
+  for (const abs of files) {
+    const raw = fs.readFileSync(abs, 'utf8');
+    const text = abs.endsWith('.css') ? raw : styleBlocks(raw);
+    const clean = text.replace(/\/\*[\s\S]*?\*\//g, '');
+    stripped.set(abs, clean);
+    for (const m of clean.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g)) {
+      defined.add(m[1]);
+    }
+  }
+
+  const offenders: string[] = [];
+  for (const abs of files) {
+    const rel = path.relative(srcRoot, abs).split(path.sep).join('/');
+    const clean = stripped.get(abs) || '';
+    for (const m of clean.matchAll(/var\((--[a-zA-Z0-9-]+)/g)) {
+      if (!defined.has(m[1])) {
+        offenders.push(`${rel}: 引用未定义变量 ${m[1]}`);
+      }
+    }
+  }
+
+  assert.deepEqual(
+    [...new Set(offenders)],
+    [],
+    ['发现未定义的 CSS 变量（请改用语义令牌，或确认由 JS 注入后登记 RUNTIME_CSS_VARS）：', ...new Set(offenders)].join('\n'),
+  );
+});
+
+test('全库 .vue 组件不再新增原生 <select>（统一使用 AppSelect）', () => {
+  const offenders: string[] = [];
+  for (const abs of walkVueFiles(srcRoot)) {
+    const rel = path.relative(srcRoot, abs).split(path.sep).join('/');
+    const src = fs.readFileSync(abs, 'utf8');
+    const templates = (src.match(/<template[^>]*>[\s\S]*?<\/template>/g) || []).join('\n');
+    const clean = templates.replace(/<!--[\s\S]*?-->/g, '');
+    if (/<select\b/.test(clean)) offenders.push(rel);
+  }
+  assert.deepEqual(offenders, [], `请将以下文件中的原生 <select> 迁至 AppSelect：\n${offenders.join('\n')}`);
 });

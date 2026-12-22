@@ -213,7 +213,7 @@ onBeforeUnmount(() => {
   color: var(--text-faint);
 }
 .back-trail-item:hover :deep(svg) {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .back-trail-title {
   flex: 1;

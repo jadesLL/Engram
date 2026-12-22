@@ -935,7 +935,7 @@ function badgeOf(session: ChatSession): SessionSourceBadge | null {
 .session-manage.on {
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .session-search input {
@@ -1040,7 +1040,7 @@ function badgeOf(session: ChatSession): SessionSourceBadge | null {
 }
 
 .session-groups-item.primary {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .session-groups-item:hover {
@@ -1079,7 +1079,7 @@ function badgeOf(session: ChatSession): SessionSourceBadge | null {
 
 .session-groups-count {
   flex: none;
-  font-family: var(--cc-mono);
+  font-family: var(--font-mono);
   font-size: var(--fs-caption);
   color: var(--text-faint);
 }
@@ -1139,7 +1139,7 @@ function badgeOf(session: ChatSession): SessionSourceBadge | null {
 
 .session-section-head.drop-target {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .session-section-head.dragging {
@@ -1153,7 +1153,7 @@ function badgeOf(session: ChatSession): SessionSourceBadge | null {
 
 .session-section-icon {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .session-section-name {
@@ -1166,7 +1166,7 @@ function badgeOf(session: ChatSession): SessionSourceBadge | null {
 
 .session-section-count {
   flex: none;
-  font-family: var(--cc-mono);
+  font-family: var(--font-mono);
   font-size: var(--fs-caption);
   color: var(--text-faint);
 }
@@ -1262,7 +1262,7 @@ function badgeOf(session: ChatSession): SessionSourceBadge | null {
   padding: 3px 4px;
   border: none;
   background: none;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-caption);
   cursor: pointer;
 }

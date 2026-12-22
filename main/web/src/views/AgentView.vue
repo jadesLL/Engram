@@ -286,7 +286,7 @@ onUnmounted(() => {
 .ab-iconbtn.on {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .ab-count {
@@ -332,7 +332,7 @@ onUnmounted(() => {
   justify-content: center;
   border-radius: 9px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .ab-title {
@@ -361,7 +361,7 @@ onUnmounted(() => {
 
 .ab-src.kind-hub {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .ab-src.kind-off {

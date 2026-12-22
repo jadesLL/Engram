@@ -1025,7 +1025,7 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer); });
 .cust { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
   gap:clamp(6px, .85cqw, 9px); width:100%; padding:clamp(5px, .6cqw, 8px) clamp(6px, .7cqw, 10px); border-radius:10px; text-align:left; }
 .cust.on { background:var(--accent-soft); box-shadow:inset 0 0 0 1px var(--accent-soft); }
-.cust.on .cust-name { color:var(--accent); }
+.cust.on .cust-name { color: var(--accent-text); }
 .cust-text { min-width:0; }
 .cust-name { display:block; font-size:13.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .cust-meta { display:block; font-size:11.5px; color:var(--text-secondary); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -1034,7 +1034,7 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer); });
   background:var(--bg-tertiary); color:var(--text-secondary); font-size:10.5px; line-height:16px; white-space:nowrap; }
 .cust-status-dot { width:5px; height:5px; flex:none; border-radius:50%; background:currentColor; }
 .cust-status.ok { background:var(--success-soft); color:var(--success); }
-.cust-status.run { background:var(--accent-soft); color:var(--accent); }
+.cust-status.run { background:var(--accent-soft); color: var(--accent-text); }
 .cust-status.danger { background:var(--danger-soft); color:var(--danger); }
 
 /* 中：客户档案 */
@@ -1050,7 +1050,7 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer); });
 .chip { display:inline-flex; align-items:center; gap:5px; height:22px; padding:0 9px; border-radius:6px;
   font-size:11.5px; background:var(--bg-tertiary); color:var(--text-secondary); }
 .chip.ok { background:var(--success-soft); color:var(--success); font-weight:600; }
-.chip.run { background:var(--accent-soft); color:var(--accent); font-weight:600; }
+.chip.run { background:var(--accent-soft); color: var(--accent-text); font-weight:600; }
 .chip.danger { background:var(--danger-soft); color:var(--danger); font-weight:600; }
 .chip.warn { background:var(--warn-soft); color:var(--warning); font-weight:600; }
 .chip-dot { width:6px; height:6px; border-radius:50%; background:currentColor; }
@@ -1081,7 +1081,7 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer); });
 .tab.on { color:var(--text); font-weight:600; }
 .tab.on::after { content:''; position:absolute; left:8px; right:8px; bottom:-1px; height:2px; border-radius:2px; background:var(--accent); }
 .tab-n { font-size:10.5px; color:var(--text-secondary); margin-right:4px; font-variant-numeric:tabular-nums; }
-.tab.on .tab-n { color:var(--accent); }
+.tab.on .tab-n { color: var(--accent-text); }
 /* 章节下拉：只在窄容器里顶替标签条（见文末容器查询） */
 .tabs-select { display:none; padding:clamp(8px, .95cqw, 10px) clamp(15px, 2.3cqw, 24px); border-bottom:1px solid var(--border); }
 .tabs-select :deep(.app-select) { width:100%; }
@@ -1100,7 +1100,7 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer); });
 .report-markdown :deep(.md-quote) { margin:0 0 12px; padding:8px 12px; border:0; border-radius:8px; background:color-mix(in srgb, var(--text) 4%, transparent); color:var(--text-secondary); }
 /* 引用角标：可点（回到「来源与结论对照」那一条），所以给指针与键盘焦点都留可见反馈。
    10px 字号在触屏上只有约 10px 的热区，靠 padding 撑开、负 margin 抵消布局外扩 */
-.report-markdown :deep(.cite) { color:var(--accent); font-size:10px; font-weight:600; padding:3px 4px; margin:-3px -3px; border-radius:3px; cursor:pointer; }
+.report-markdown :deep(.cite) { color: var(--accent-text); font-size:10px; font-weight:600; padding:3px 4px; margin:-3px -3px; border-radius:3px; cursor:pointer; }
 .report-markdown :deep(.cite:hover) { background:var(--accent-soft); }
 .report-markdown :deep(.cite:focus-visible) { outline:2px solid var(--accent); outline-offset:1px; }
 /* 落到来源章那条来源时的短暂高亮（条目本身就是 `[n] 标题…` 那一行）；动画结束回落原样 */

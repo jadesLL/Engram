@@ -217,7 +217,7 @@ const verdict = computed<{ text: string; tone: 'ok' | 'warn' | 'danger' }>(() =>
 }
 .system-dot.ok { background: var(--success); }
 .system-dot.busy,
-.system-dot.warn { background: var(--cc-clay); }
+.system-dot.warn { background: var(--accent); }
 .system-dot.danger { background: var(--danger); }
 
 .system-verdict-sub {
@@ -274,7 +274,7 @@ const verdict = computed<{ text: string; tone: 'ok' | 'warn' | 'danger' }>(() =>
   overflow: hidden;
   transition: background 150ms ease;
 }
-.system-row:hover { background: var(--cc-hover); }
+.system-row:hover { background: var(--bg-hover); }
 .system-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .system-k {
   flex: none;
@@ -302,7 +302,7 @@ const verdict = computed<{ text: string; tone: 'ok' | 'warn' | 'danger' }>(() =>
 .system-row.danger .system-v,
 .system-row.danger .system-note { color: var(--danger); }
 .system-row.warn .system-v,
-.system-row.warn .system-note { color: var(--cc-clay-deep); }
+.system-row.warn .system-note { color: var(--accent-text); }
 
 /* 库计数收成底部三格：比一行小字更能撑住卡片下半部，也不占运行状态的注意力 */
 .system-stats {

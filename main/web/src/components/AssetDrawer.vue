@@ -352,7 +352,7 @@ function displayName(name: string): string {
 .chip.on {
   background: var(--accent-soft);
   border-color: transparent;
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 

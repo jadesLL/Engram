@@ -23,13 +23,11 @@
  * Android WebView 里 env() 恒为 0，真实值由原生经 --inset-* 注入（src/lib/systemInsets.ts）。
  */
 :root {
-  /* Windows 11 Fluent 浅色主题（默认）：Mica 基底 + 分层卡片 */
+  /* 默认基础语义令牌（浅色）：当前视觉主题由 claude-code.css 接管（暖纸底 + 陶土点缀 + 1px 细框），
+   * 完整权威规范见仓库根 DESIGN.md。保留本层默认值以便主题未加载或向后兼容。 */
   /* color-scheme 必须显式声明：否则系统深色时原生控件（select 弹层/滚动条）会跟系统而非应用主题 */
   color-scheme: light;
-  /* UI 2.0 令牌收敛：中性色由冷灰改暖灰，强调色统一为 Engram Blue（2026-10 方案 A 精修：纸色更暖、蓝色更自信） */
   --bg: #f5f3ee;
-  /* 液态玻璃底：三团柔光 + 浅蓝纸底（2026-11 全局玻璃化） */
-  /* 2026-11 第六轮：底色改纯色，不再用柔光渐变（渐变会在卡片后面显出一道道色带） */
   --app-bg: #f5f3ee;
   --glass-fill: rgba(255,255,255,.2);
   --glass-sheen: linear-gradient(140deg, rgba(255,255,255,.72) 0%, rgba(255,255,255,.26) 32%, rgba(255,255,255,.1) 62%, rgba(255,255,255,.22) 100%);
@@ -70,6 +68,8 @@
   --accent-hover: #2450cf;
   --accent-pressed: #1e46bd;
   --accent-soft: rgba(43, 92, 230, 0.09);
+  /* 文字/图标专用的高对比强调色（浅色陶土主题下由 claude-code.css 覆写为 --cc-clay-deep，≥4.5:1） */
+  --accent-text: var(--accent);
   --on-accent: #ffffff;
   /* 主操作（确认 / 保存 / 提交）实心底色：单独成组，主题层可整体换成墨色而不动 --accent 的点缀语义。
    * 未加载主题时回落到品牌主色。 */
@@ -97,8 +97,8 @@
   --link-v6: #0f7b0f;
   --link-v4: #a86800;
   --link-off: #c42b1c;
-  /* 通道底色：与现有 soft 令牌同值就复用，不重复定义一份新色 */
-  --link-lan-soft: var(--accent-soft);
+  /* 通道底色：--link-lan 独立于品牌强调色，避免陶土主题下出现「蓝字橙底」 */
+  --link-lan-soft: rgba(43, 92, 230, 0.09);
   --link-v6-soft: var(--success-soft);
   --link-v4-soft: var(--warn-soft);
   --link-off-soft: var(--danger-soft);
@@ -133,11 +133,21 @@
     0 -1px 0 rgba(255,255,255,.25) inset,
     0 0 0 1px rgba(255,255,255,.22) inset,
     0 16px 36px rgba(28,32,60,.16);
+  /* 语义圆角四档（详见 DESIGN.md）；保留 --radius / --radius-control / --card-radius 兼容既有组件与测试 */
+  --r-chip: 4px;
+  --r-row: 6px;
+  --r-control: 8px;
+  --r-panel: 10px;
   --radius: 14px;
   --radius-control: 9px;
+  /* 统一等宽字体令牌（代码、数字、眉标共用）；claude-code.css 的 --cc-mono 复用此定义 */
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", "JetBrains Mono", "Cascadia Mono",
+    Menlo, Consolas, "PingFang SC", "Microsoft YaHei", "Segoe UI Symbol", monospace;
+  /* 输入条（composer）底色：未加载主题时回落为卡片底色 */
+  --composer-bg: var(--card-bg);
   /*
    * 卡片系统 v2（2026-11-18）：暖纸底 + 暖白卡 + 发丝线；数字用衬线体做“编辑感”。
-   * 只服务卡片面，不要把它们当成全站圆角/边框令牌使用。
+   * 当前主题由 claude-code.css 覆写卡片为 1px 细框无投影；保留下列基线值兼容 cardUi 测试与未覆盖场景。
    */
   --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", "Songti SC", serif;
   --card-radius: 16px;
@@ -209,6 +219,7 @@
   /* 字号层级：界面两档（存量，广泛使用）+ 六档阶梯（2026-11 排版收口）。
    * 新样式字号只允许从阶梯取值；组件里写死的 px 在还债时向阶梯收敛。
    * 行高三档：阅读正文 1.7 / UI 小字 1.5 / 紧凑标题 1.35。 */
+  /* --font-sm / --font-md 为存量兼容别名，新代码一律优先使用 --fs-* 阶梯 */
   --font-sm: 12.5px;
   --font-md: 13px;
   --fs-caption: 11px;
@@ -307,6 +318,7 @@ html.dark {
   --accent-hover: #6b93ff;
   --accent-pressed: #3f6ae8;
   --accent-soft: rgba(77, 124, 255, 0.16);
+  --accent-text: var(--accent);
   --on-accent: #ffffff;
   --action-solid: var(--accent);
   --action-solid-hover: var(--accent-hover);
@@ -318,13 +330,6 @@ html.dark {
   /* 2026-10 方案 A 精修：暗色卡片投影与徽章配色；浮层分层 hover 加深档 */
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32), 0 12px 28px rgba(0, 0, 0, 0.3);
   --shadow-card-hover: 0 2px 4px rgba(0, 0, 0, 0.36), 0 16px 36px rgba(0, 0, 0, 0.34);
-  /* 深色玻璃卡片阴影（2026-11）：沿用同一条玻璃光束，只换成深底上的半透明投影 */
-  --shadow-card: var(--glass-shadow);
-  --shadow-card-hover:
-    0 1px 0 rgba(255,255,255,.1) inset,
-    0 -1px 0 rgba(255,255,255,.03) inset,
-    0 0 0 1px rgba(255,255,255,.06) inset,
-    0 16px 36px rgba(0,0,0,.5);
   --badge-idea: #e5b545;
   --badge-idea-soft: rgba(229, 181, 69, 0.15);
   --badge-concept: #7c9cf5;
@@ -371,6 +376,7 @@ html.dark {
   --success-soft: rgba(108, 203, 95, 0.16);
   /* 连接通道四色（深色主题：提亮一档保证深底上的对比度；语义与浅色一致，见 :root 注释） */
   --link-lan: #5aa9e6;
+  --link-lan-soft: rgba(90, 169, 230, 0.16);
   --link-v6: #6ccb5f;
   --link-v4: #e5b545;
   --link-off: #ff99a4;
@@ -622,7 +628,7 @@ html.desktop-frame .toast-stack {
   top: calc(var(--win-titlebar-h) + 18px);
 }
 
-a { color: var(--accent); text-decoration: none; }
+a { color: var(--accent-text); text-decoration: none; }
 a:hover { text-decoration: underline; }
 
 /*
@@ -834,8 +840,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
   display: inline-block;
   padding: 2px 9px;
   border-radius: 999px;
-  background: rgba(255,255,255,.55);
-  border: 1px solid rgba(255,255,255,.6);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
   color: var(--text-secondary);
   font-size: 12px;
 }
@@ -913,7 +919,7 @@ html .vditor-reset table tbody tr:nth-child(2n) {
 .vditor-wysiwyg h5, .vditor-wysiwyg h6,
 .vditor-sv h5, .vditor-sv h6 { font-size: 0.95em; color: var(--text-secondary); }
 .vditor-ir p, .vditor-wysiwyg p, .vditor-sv p { margin: 0.75em 0; }
-.vditor-ir a, .vditor-wysiwyg a, .vditor-sv a { color: var(--accent); }
+.vditor-ir a, .vditor-wysiwyg a, .vditor-sv a { color: var(--accent-text); }
 .vditor-ir a:hover, .vditor-wysiwyg a:hover, .vditor-sv a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .vditor-ir blockquote, .vditor-wysiwyg blockquote, .vditor-sv blockquote {
   margin: 0.9em 0;
@@ -1275,14 +1281,14 @@ html.kb-open .content {
   box-shadow: var(--shadow-card);
 }
 #app .inbox-view .intake,
-#app .search-view .search-box { border-radius: 14px; }
+#app .search-view .search-box { border-radius: var(--r-panel); }
 #app .graph-view .gv-top { border-width: 0 0 1px; box-shadow: none; }
-#app .graph-view .gv-facets { border-radius: 14px; }
+#app .graph-view .gv-facets { border-radius: var(--r-panel); }
 #app .inbox-view .intake.hot {
   border-color: var(--accent);
   box-shadow: var(--shadow-card), 0 0 0 3px var(--accent-soft);
 }
-#app .inbox-view .row { border-radius: 9px; }
+#app .inbox-view .row { border-radius: var(--r-control); }
 #app .inbox-view .row:hover { background-color: var(--bg-hover); box-shadow: none; }
 #app .search-view .filter-chips button {
   background: var(--card-bg);
@@ -1291,9 +1297,10 @@ html.kb-open .content {
   -webkit-backdrop-filter: none;
 }
 #app .search-view .filter-chips button.on {
-  background: var(--accent);
-  border-color: transparent;
-  color: var(--on-accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent-text) 42%, transparent);
+  color: var(--accent-text);
+  font-weight: 600;
 }
 #app .graph-view .gv-stage { background-color: transparent; }
 
@@ -1332,14 +1339,14 @@ html.kb-open .content {
 /* ⑤ 壳层收口：设置左栏、侧栏回到纸面；首页模块卡由 HomeModuleShell 自己画卡面（v2） */
 #app .settings-nav,
 #app .sidebar {
-  background-color: var(--card-bg) !important;
-  background-image: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+  background-color: var(--card-bg);
+  background-image: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border-color: var(--border);
   box-shadow: var(--shadow-card);
 }
-#app .settings-nav { border-radius: 14px; }
+#app .settings-nav { border-radius: var(--r-panel); }
 
 /* ⑥ 收纳区说明文字行高：1.2 挤成两行贴在一起，抬到 1.5 */
 #app .inbox-view .intake small { line-height: 1.5; }

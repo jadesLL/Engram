@@ -365,21 +365,26 @@
             <template v-else>
               <div class="voice-field">
                 <span>识别引擎</span>
-                <select v-model="voiceEngine" @change="onVoiceEngineChanged">
-                  <option value="auto">自动（{{ defaultEngineLabel }}）</option>
-                  <option v-for="engine in voiceStatus?.engines || []" :key="engine.id" :value="engine.id">
-                    {{ engine.label }}
-                  </option>
-                </select>
+                <AppSelect
+                  v-model="voiceEngine"
+                  class="voice-select"
+                  variant="mini"
+                  :options="voiceEngineOptions"
+                  aria-label="语音识别引擎"
+                  @change="onVoiceEngineChanged"
+                />
               </div>
               <div class="voice-field">
                 <span>麦克风</span>
-                <select v-model="voiceDevice" :disabled="voiceStage !== 'idle'" @change="onVoiceDeviceChanged">
-                  <option value="auto">自动（跟随系统）</option>
-                  <option v-for="device in voiceDevices" :key="device.deviceId" :value="device.deviceId">
-                    {{ device.label }}
-                  </option>
-                </select>
+                <AppSelect
+                  v-model="voiceDevice"
+                  class="voice-select"
+                  variant="mini"
+                  :options="voiceDeviceOptions"
+                  :disabled="voiceStage !== 'idle'"
+                  aria-label="麦克风设备"
+                  @change="onVoiceDeviceChanged"
+                />
               </div>
               <p v-if="voiceDeviceNote" class="voice-menu-note">{{ voiceDeviceNote }}</p>
               <p v-if="!voiceSupport.supported" class="voice-menu-note">{{ voiceSupport.reason }}</p>
@@ -624,6 +629,7 @@ import EditorImageResizer from './EditorImageResizer.vue';
 import EditorTableBar from './EditorTableBar.vue';
 import EditorAiDialog from './EditorAiDialog.vue';
 import AppSpinner from './ui/AppSpinner.vue';
+import AppSelect from './ui/AppSelect.vue';
 import Icon from './Icon.vue';
 import { VDITOR_CDN } from '../lib/vditorPreview';
 import {
@@ -3742,6 +3748,20 @@ const defaultEngineLabel = computed(() => {
   if (status.defaultEngine === 'local') return status.localLabel || '本机离线识别';
   return status.engines.find((engine) => engine.id === status.defaultEngine)?.label || '未配置';
 });
+const voiceEngineOptions = computed(() => [
+  { value: 'auto', label: `自动（${defaultEngineLabel.value}）` },
+  ...(voiceStatus.value?.engines || []).map((engine) => ({
+    value: engine.id,
+    label: engine.label,
+  })),
+]);
+const voiceDeviceOptions = computed(() => [
+  { value: 'auto', label: '自动（跟随系统）' },
+  ...voiceDevices.value.map((device) => ({
+    value: device.deviceId,
+    label: device.label,
+  })),
+]);
 const voiceClock = computed(() => {
   const total = Math.max(0, Math.floor(voiceSeconds.value));
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
@@ -3941,7 +3961,7 @@ async function openVoiceMenu(): Promise<void> {
   await nextTick();
   // 状态加载后菜单高度会变（下载卡片/错误提示），重新贴一次 FAB
   positionVoiceMenu();
-  voiceMenuEl.value?.querySelector<HTMLElement>('select')?.focus({ preventScroll: true });
+  voiceMenuEl.value?.querySelector<HTMLElement>('button.app-select-trigger, button')?.focus({ preventScroll: true });
 }
 
 function closeVoiceMenu(): void {
@@ -5852,7 +5872,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
 }
 :deep(.vditor-toolbar button:hover) { background: var(--bg-hover); color: var(--text); }
 :deep(.vditor-toolbar button.vditor-menu--current) {
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-soft);
 }
 :deep(.vditor-toolbar .vditor-toolbar__divider) {
@@ -5866,12 +5886,12 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
 /* 双链 / 沉浸阅读 / AI 作为强调入口 */
 :deep(.vditor-toolbar button[data-type="wikilink"]),
 :deep(.vditor-toolbar button[data-type="engram-ai"]),
-:deep(.vditor-toolbar button[data-type="reading"]) { color: var(--accent); }
+:deep(.vditor-toolbar button[data-type="reading"]) { color: var(--accent-text); }
 :deep(.vditor-toolbar button[data-type="wikilink"]:hover),
 :deep(.vditor-toolbar button[data-type="engram-ai"]:hover),
 :deep(.vditor-toolbar button[data-type="reading"]:hover) {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 /* 隐藏 edit-mode 下拉里的 wysiwyg 选项（即时渲染已覆盖所见即所得场景，只保留源码+即时渲染两态） */
 :deep(.vditor-toolbar button[data-mode="wysiwyg"]) { display: none !important; }
@@ -5948,7 +5968,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
 }
 /* 双链：虚线下划线柔和样式（替代刺眼的实色块） */
 :deep(a[href^="#wiki/"]) {
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: underline dashed;
   text-underline-offset: 3px;
   border-radius: 3px;
@@ -5960,7 +5980,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
 }
 /* IR 编辑态：双链节点由 observeWikiLinks 打 eg-wikilink class（Vditor 不输出 href） */
 :deep(.vditor-ir__node.eg-wikilink .vditor-ir__link) {
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: underline dashed;
   text-underline-offset: 3px;
   border-radius: 3px;
@@ -6022,7 +6042,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   justify-content: center;
   border-radius: 8px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .ai-menu-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .ai-menu-text b { font-size: 13.5px; font-weight: 600; }
@@ -6071,7 +6091,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
 }
 .ai-inline-line:focus-within { border-bottom-color: var(--accent); }
 .ai-inline-caret {
-  flex: none; color: var(--accent);
+  flex: none; color: var(--accent-text);
   font-size: 1.3em; font-weight: 600; line-height: 1;
   transform: translateY(1px);
 }
@@ -6127,7 +6147,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   background: none; color: var(--text-secondary);
   font: inherit; font-size: var(--fs-caption);
 }
-.ai-inline-preset:hover { border-color: var(--accent); color: var(--accent); }
+.ai-inline-preset:hover { border-color: var(--accent); color: var(--accent-text); }
 .ai-inline-kbd { margin-left: auto; white-space: nowrap; }
 /* 输入过的会话：右上角出现「删除 / 关闭」，对话记录在输入行上方滚动 */
 .ai-inline-actions {
@@ -6153,7 +6173,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   display: inline-flex; justify-content: center;
   color: var(--text-faint);
 }
-.ai-inline-turn.is-user .ai-inline-turn-mark { color: var(--accent); font-weight: 600; }
+.ai-inline-turn.is-user .ai-inline-turn-mark { color: var(--accent-text); font-weight: 600; }
 .ai-inline-turn-text {
   margin: 0; min-width: 0;
   white-space: pre-wrap; overflow-wrap: anywhere;
@@ -6205,7 +6225,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
 .link-item.sel,
 .link-item.sel:hover {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .link-popup-foot {
   display: flex;
@@ -6228,10 +6248,10 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
    入口只挂在 mobileToolbar 尾部（engram-insert），桌面工具栏没有这一项；
    面板 Teleport 到 body：遮罩 + 抓柄 + 22px 顶圆角 + 44px 行高，与阅读目录面板同一套语言。 */
 .insert-file-input { display: none; }
-:deep(.vditor-toolbar button[data-type="engram-insert"]) { color: var(--accent); }
+:deep(.vditor-toolbar button[data-type="engram-insert"]) { color: var(--accent-text); }
 :deep(.vditor-toolbar button[data-type="engram-insert"]:hover) {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 /* 从手机档放大到桌面档时 Vditor 工具栏不重建：用媒体查询兜底藏掉这个只属于手机档的入口 */
 @media (min-width: 769px) {
@@ -6516,18 +6536,10 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   color: var(--text-secondary);
 }
 .voice-field > span { flex: none; }
-.voice-field select {
+.voice-field .voice-select {
   flex: 1;
   min-width: 0;
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-primary);
-  color: var(--text);
-  font-size: var(--fs-small);
 }
-.voice-field select:disabled { opacity: 0.55; }
 .voice-menu-note { margin: 5px 0 0; font-size: var(--fs-caption); line-height: 1.45; color: var(--text-faint); }
 .voice-menu-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
 .voice-menu-keys { margin: 10px 0 0; font-size: var(--fs-caption); line-height: 1.6; color: var(--text-faint); }
@@ -6535,7 +6547,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   padding: 0 3px;
   border: 1px solid var(--border);
   border-radius: 4px;
-  background: var(--bg-primary);
+  background: var(--card-bg);
   font-family: inherit;
   font-size: var(--fs-caption);
 }
@@ -6553,7 +6565,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--bg-primary);
+  background: var(--card-bg);
   color: var(--text);
   font-size: var(--fs-small);
   cursor: pointer;
@@ -6600,7 +6612,7 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   justify-content: center;
   border-radius: 50%;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .voice-hud-mic.live { background: var(--danger-soft); color: var(--danger); animation: voice-pulse 1.4s ease-out infinite; }
 .voice-hud-time { font-variant-numeric: tabular-nums; font-weight: 650; color: var(--text); }

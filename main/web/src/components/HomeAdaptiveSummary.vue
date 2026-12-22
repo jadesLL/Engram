@@ -141,7 +141,7 @@ onUnmounted(()=>observer?.disconnect());
 
 /* ===== 状态圆点（「数字大、状态小」：状态只用圆点 + 正文色小字）===== */
 .sdot {flex:none;width:7px;height:7px;border-radius:50%;background:var(--text-faint)}
-.sdot.ok {background:var(--ok,#2e9e5b)}
+.sdot.ok {background:var(--success)}
 .sdot.busy {background:var(--accent)}
 .sdot.warn {background:var(--warning,#d97706)}
 .sdot.muted {background:var(--text-faint)}
@@ -153,7 +153,7 @@ onUnmounted(()=>observer?.disconnect());
 /* 单行省略：两行说明（约 63px）会突破 cardContentPlan 数值区 46px 的预算，把下方列表行截半 */
 .sync-description {max-width:100%;font-size:11.5px;line-height:1.5;color:var(--text-muted, var(--text-secondary));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sync-arrow {position:absolute;right:0;top:50%;transform:translateY(-50%);color:var(--text-faint);transition:color 150ms ease}
-.sync-summary:hover .sync-arrow {color:var(--accent)}
+.sync-summary:hover .sync-arrow {color: var(--accent-text)}
 /* 与 cardContentPlan 的 gap（8px）严格对齐：超出几像素，最后一行就会被 overflow 裁掉一截 */
 .sync-rows {margin-top:8px}
 .narrow .sync-state {font-size:12px;gap:5px}
@@ -179,12 +179,12 @@ onUnmounted(()=>observer?.disconnect());
 /* ===== 角标（数值后的小胶囊）===== */
 .badge {font-style:normal;flex:none;font-size:10.5px;font-weight:600;padding:1px 7px;border-radius:999px;line-height:1.5}
 .badge.danger {background:var(--danger-soft,rgba(214,69,69,.1));color:var(--danger)}
-.badge.ok {background:rgba(46,158,91,.12);color:var(--ok,#2e9e5b)}
+.badge.ok {background:rgba(46,158,91,.12);color:var(--success)}
 
 /* ===== 磁贴（1×1，约 75px）：一格只放一件事 ===== */
 .tile {flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:4px;text-align:center;color:var(--text)}
-.tile-icon {width:26px;height:26px;flex:none;border-radius:8px;background:var(--accent-soft);color:var(--accent);display:flex;align-items:center;justify-content:center}
-.tile-icon.tone-ok {background:rgba(46,158,91,.12);color:var(--ok,#2e9e5b)}
+.tile-icon {width:26px;height:26px;flex:none;border-radius:8px;background:var(--accent-soft);color: var(--accent-text);display:flex;align-items:center;justify-content:center}
+.tile-icon.tone-ok {background:rgba(46,158,91,.12);color:var(--success)}
 .tile-icon.tone-warn {background:rgba(217,119,6,.12);color:var(--warning,#d97706)}
 .tile-icon.tone-muted {background:var(--bg-tertiary);color:var(--text-faint)}
 .tile-value {font-size:19px;font-weight:650;letter-spacing:-.02em;line-height:1.1;font-variant-numeric:tabular-nums;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -207,12 +207,12 @@ onUnmounted(()=>observer?.disconnect());
 .tier-bar {flex-direction:row;align-items:stretch}
 .bar-main {flex:0 1 auto;display:flex;flex-direction:column;justify-content:center;gap:2px;padding:0 16px 0 2px;min-width:0;text-align:left;color:var(--text)}
 .bar-main .k {display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-muted, var(--text-faint));white-space:nowrap}
-.bar-main .k :deep(svg) {color:var(--accent)}
+.bar-main .k :deep(svg) {color: var(--accent-text)}
 .bar-main .v {font-size:22px;font-weight:650;letter-spacing:-.02em;white-space:nowrap;display:flex;align-items:baseline;gap:7px;font-variant-numeric:tabular-nums;min-width:0;overflow:hidden}
 .bar-main .v-text {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bar-main .v .badge {flex:none}
 .bar-main .v.stat {font-size:15px;font-weight:600;display:flex;align-items:center;gap:6px;letter-spacing:0}
-.bar-main .v.act {font-size:15px;font-weight:600;color:var(--accent);letter-spacing:0}
+.bar-main .v.act {font-size:15px;font-weight:600;color: var(--accent-text);letter-spacing:0}
 .bar-div {flex:none;width:1px;background:var(--border);margin:12px 12px 12px 0}
 .bar-body {flex:1;min-width:0;display:flex;align-items:center;padding:0 2px 0 0;text-align:left;color:var(--text)}
 .bar-body .one {flex:1;min-width:0}
@@ -223,14 +223,14 @@ onUnmounted(()=>observer?.disconnect());
 .summary-metric {display:flex;align-items:baseline;gap:8px;padding:0;min-width:0;flex:none;text-align:left;color:var(--text)}
 .summary-value {font-size:30px;line-height:1.2;font-weight:650;letter-spacing:-.035em;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .summary-stat {font-size:19px;font-weight:600;letter-spacing:-.01em;display:inline-flex;align-items:center;gap:7px;white-space:nowrap;overflow:hidden}
-.summary-act {font-size:19px;font-weight:600;color:var(--accent);white-space:nowrap}
+.summary-act {font-size:19px;font-weight:600;color: var(--accent-text);white-space:nowrap}
 .summary-label {font-size:11.5px;line-height:1.35;color:var(--text-muted, var(--text-faint));min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* 列表按内容排布，只显示预算内的完整行；底部入口独立固定。 */
 .summary-rows {display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;margin-top:8px;overflow:hidden}
 .summary-row {position:relative;display:flex;align-items:center;gap:10px;flex:none;min-height:var(--summary-row-height,34px);height:var(--summary-row-height,34px);min-width:0;text-align:left;border-radius:0;border-top:1px solid var(--border);font-size:13px;line-height:1.4;color:var(--text)}
 .summary-row:first-child {border-top:0}
-.summary-row:hover {color:var(--accent)}
+.summary-row:hover {color: var(--accent-text)}
 .row-copy {flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .row-text {display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .summary-row small {font-size:11.5px;line-height:1.3;color:var(--text-muted, var(--text-faint));white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -262,7 +262,7 @@ onUnmounted(()=>observer?.disconnect());
 .row-tasks {align-items:flex-start;padding-top:4px}
 .row-tasks .row-badge {align-self:flex-start;margin-top:2px}
 .row-side {flex:none;min-width:0;max-width:44%;font-size:11.5px;line-height:1.3;color:var(--text-muted, var(--text-faint));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;text-align:right}
-.row-type {width:22px;height:22px;flex:none;display:flex;align-items:center;justify-content:center;border-radius:6px;background:var(--accent-soft);color:var(--accent);font-size:10.5px;font-weight:600}
+.row-type {width:22px;height:22px;flex:none;display:flex;align-items:center;justify-content:center;border-radius:6px;background:var(--accent-soft);color: var(--accent-text);font-size:10.5px;font-weight:600}
 .row-type.idea {width:7px;height:7px;border-radius:50%;background:var(--accent);font-size:0}
 .row-type.tone-concept {background:var(--badge-concept-soft);color:var(--badge-concept)}
 .row-type.tone-entity {background:var(--badge-entity-soft);color:var(--badge-entity)}
@@ -276,7 +276,7 @@ onUnmounted(()=>observer?.disconnect());
 .detailed-rows:not(.narrow) .summary-label {font-size:12px}
 .summary-foot {display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;flex:none;margin-top:auto;padding-top:10px;height:28px;color:var(--text-muted, var(--text-faint));font-size:11.5px;text-align:left}
 .summary-foot>span:first-child {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.foot-action {color:var(--accent);display:flex;gap:4px;align-items:center;flex:none}
+.foot-action {color: var(--accent-text);display:flex;gap:4px;align-items:center;flex:none}
 .narrow .summary-row {padding:0;font-size:12px;align-items:center}
 .narrow .row-text {white-space:nowrap;display:block}
 .narrow .bars .row-copy {flex:1;width:auto}

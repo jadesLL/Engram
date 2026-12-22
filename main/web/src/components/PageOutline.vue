@@ -159,7 +159,7 @@ const emit = defineEmits<{
 }
 .po-row.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 620;
 }
 .po-row.active::before { background: var(--accent); }
@@ -227,7 +227,7 @@ const emit = defineEmits<{
   font-size: 11.5px;
   cursor: pointer;
 }
-.po-top:hover { background: var(--accent-soft); color: var(--accent); }
+.po-top:hover { background: var(--accent-soft); color: var(--accent-text); }
 
 /* ---------- 手机底部面板：44px 行高，头部换成与 sheet 一致的标题 ---------- */
 .mode-sheet .po-head {

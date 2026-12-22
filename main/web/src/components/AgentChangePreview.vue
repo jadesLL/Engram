@@ -479,7 +479,7 @@ onUnmounted(() => {
 }
 
 .cp-kicker {
-  font-family: var(--cc-mono);
+  font-family: var(--font-mono);
   font-size: var(--fs-caption);
   font-weight: 650;
   letter-spacing: 0.16em;
@@ -499,7 +499,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-family: var(--cc-mono);
+  font-family: var(--font-mono);
   font-size: var(--fs-caption);
   color: var(--text-faint);
   white-space: nowrap;
@@ -512,7 +512,7 @@ onUnmounted(() => {
   background: var(--text-faint);
 }
 
-.cp-state.writing { color: var(--accent); }
+.cp-state.writing { color: var(--accent-text); }
 .cp-state.writing .cp-state-dot {
   background: var(--accent);
   animation: cp-pulse 1.2s ease-out infinite;
@@ -564,7 +564,7 @@ onUnmounted(() => {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-family: var(--cc-mono);
+  font-family: var(--font-mono);
   font-size: var(--fs-caption);
   color: var(--text-faint);
 }
@@ -606,7 +606,7 @@ onUnmounted(() => {
 }
 
 .cp-switch-count {
-  font-family: var(--cc-mono);
+  font-family: var(--font-mono);
   font-size: var(--fs-caption);
   color: var(--text-faint);
 }
@@ -639,7 +639,7 @@ onUnmounted(() => {
 
 .cp-foot-count {
   margin-left: auto;
-  font-family: var(--cc-mono);
+  font-family: var(--font-mono);
   white-space: nowrap;
 }
 
@@ -728,14 +728,14 @@ onUnmounted(() => {
 .cp-doc :deep(ol) { margin: 0.6em 0; padding-left: 1.35em; }
 .cp-doc :deep(li) { margin: 0.2em 0; }
 .cp-doc :deep(li > p) { margin: 0.2em 0; }
-.cp-doc :deep(a) { color: var(--accent); text-decoration: none; }
+.cp-doc :deep(a) { color: var(--accent-text); text-decoration: none; }
 .cp-doc :deep(a:hover) { text-decoration: underline; }
 .cp-doc :deep(strong) { font-weight: 600; }
 .cp-doc :deep(code) {
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--bg-secondary);
-  font-family: var(--cc-mono);
+  font-family: var(--font-mono);
   font-size: 0.92em;
 }
 .cp-doc :deep(pre) {

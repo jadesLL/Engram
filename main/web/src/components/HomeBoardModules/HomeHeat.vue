@@ -87,8 +87,8 @@ onUnmounted(()=>{observer?.disconnect();stopBack?.();});
 .heat-recent {display:flex;align-items:center;gap:7px;flex:none;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--card-line-soft);font-size:10px;color:var(--text-faint)}
 .heat-recent-label {font-weight:600;color:var(--text-secondary)}
 .heat-recent-day {display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 7px;border-radius:6px;background:var(--bg-secondary);color:var(--text-secondary);font-size:10px}
-.heat-recent-day:hover {background:var(--accent-soft);color:var(--accent)}
-.heat-recent-day b {color:var(--accent);font-weight:650;font-variant-numeric:tabular-nums}
+.heat-recent-day:hover {background:var(--accent-soft);color: var(--accent-text)}
+.heat-recent-day b {color: var(--accent-text);font-weight:650;font-variant-numeric:tabular-nums}
 .heat-foot {margin-top:auto;padding-top:9px;display:flex;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--text-muted, var(--text-faint));flex:none;border-top:1px solid var(--card-line-soft)}
 .heat-legend {display:flex;align-items:center;gap:3px}
 .heat-legend i {width:9px;height:9px;border-radius:2px;background:var(--bg-tertiary)}

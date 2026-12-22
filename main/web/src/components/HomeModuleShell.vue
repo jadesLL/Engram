@@ -267,7 +267,7 @@ onUnmounted(() => { stopDetailBack?.(); stopSettingsBack?.(); observer?.disconne
 .shell:focus-visible .shell-expand { opacity:1; }
 @media (hover:none), (pointer:coarse) { .shell-expand { opacity:1; } }
 .shell:hover .shell-expand {
-  color:var(--accent);
+  color: var(--accent-text);
   background:var(--accent-soft);
   border-color:transparent;
 }
@@ -316,7 +316,7 @@ onUnmounted(() => { stopDetailBack?.(); stopSettingsBack?.(); observer?.disconne
   height:24px;
   border-radius:8px;
   background:var(--card-bg);
-  color:var(--accent);
+  color: var(--accent-text);
   border:1px solid var(--border);
   font-weight:700;
   z-index:3;
@@ -488,14 +488,14 @@ onUnmounted(() => { stopDetailBack?.(); stopSettingsBack?.(); observer?.disconne
 }
 .module-content :deep(.notes-bulb) {
   background:var(--accent-soft);
-  color:var(--accent);
+  color: var(--accent-text);
 }
 .module-content :deep(.activity-dot) {
   background:var(--accent)!important;
 }
 .module-content :deep(.hb-badge) {
   background:var(--accent-soft);
-  color:var(--accent);
+  color: var(--accent-text);
 }
 .capture .module-content { display:flex;overflow:hidden; }
 .capture .module-content :deep(.home-action) { width:100%; }

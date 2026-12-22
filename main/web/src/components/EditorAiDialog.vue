@@ -352,7 +352,7 @@ function onKeydown(event: KeyboardEvent) {
   justify-content: center;
   border-radius: 11px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .ai-head-copy { flex: 1; min-width: 0; }
 .ai-head-copy h2 {
@@ -440,11 +440,11 @@ function onKeydown(event: KeyboardEvent) {
   color: var(--text-secondary);
   font-size: var(--font-sm);
 }
-.ai-chip:hover { border-color: var(--accent); color: var(--accent); }
+.ai-chip:hover { border-color: var(--accent); color: var(--accent-text); }
 .ai-chip.active {
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 .ai-input {

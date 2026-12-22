@@ -986,7 +986,7 @@ function handleMutationError(error: unknown): void {
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--fs-caption);
   font-weight: 600;
   line-height: 1.4;
@@ -995,13 +995,13 @@ function handleMutationError(error: unknown): void {
 .ds-key-link {
   border-color: color-mix(in srgb, var(--accent) 36%, var(--border-strong));
   background: var(--card-bg);
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: none;
 }
 .ds-key-link:hover {
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .recommended-editor {
   margin-top: 12px;
@@ -1110,7 +1110,7 @@ function handleMutationError(error: unknown): void {
 .modality-chip.checked {
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .modality-chip.is-disabled {
   opacity: 0.55;

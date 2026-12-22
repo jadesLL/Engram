@@ -839,7 +839,7 @@ defineExpose({ downloadFile, openExternal });
   font-size: var(--font-md);
 }
 .fp-tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
-.tab-count { font-size: 10px; color: var(--text-tertiary); }
+.tab-count { font-size: var(--fs-caption); color: var(--text-faint); }
 .fp-rich-viewer { flex: 1; min-height: 0; }
 .fp-body { flex: 1; overflow: auto; padding: 24px; min-height: 0; }
 .loading-state { display: grid; place-items: center; }
@@ -853,7 +853,7 @@ defineExpose({ downloadFile, openExternal });
 /* 报告类 Markdown 的引用角标：可点回「来源与结论对照」，指针与键盘焦点都留可见反馈。
    0.75em 在手机上只有约 10px 热区，padding 撑开、负 margin 抵消布局外扩 */
 .fp-body.docx :deep(sup.cite) {
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 0.75em;
   font-weight: 600;
   padding: 3px 4px;
@@ -937,7 +937,7 @@ defineExpose({ downloadFile, openExternal });
 .extraction-empty { max-width: var(--content-max); margin: 0 auto; padding: 50px 0; text-align: center; }
 .extraction-page { max-width: var(--content-max); margin: 0 auto; padding: 14px 0 18px; border-bottom: 1px solid var(--border); }
 .extraction-page header { min-height: 30px; display: flex; align-items: center; gap: 8px; }
-.extraction-page header > button:first-child { padding: 0; color: var(--accent); font-weight: 600; }
+.extraction-page header > button:first-child { padding: 0; color: var(--accent-text); font-weight: 600; }
 .extraction-page header > button:first-child:disabled { color: var(--text); }
 .extraction-page header .btn.icon { margin-left: auto; }
 .page-method, .page-state {
@@ -945,7 +945,7 @@ defineExpose({ downloadFile, openExternal });
   border-radius: 4px;
   background: var(--bg-secondary);
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: var(--fs-caption);
 }
 .page-state.completed { color: var(--success); background: var(--success-soft); }
 .page-state.failed, .page-state.blocked { color: var(--danger); background: var(--danger-soft); }

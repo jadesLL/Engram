@@ -56,7 +56,7 @@ function bar(count: number) {
   min-width: 0;
 }
 .tag-row:nth-child(-n+2) { border-top: 0; }
-.tag-row:hover .tag-name { color: var(--accent); }
+.tag-row:hover .tag-name { color: var(--accent-text); }
 .tag-row:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
 .tag-name { flex: 0 1 auto; min-width: 0; max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
 .tag-bar { flex: 1; min-width: 16px; height: 3px; border-radius: 2px; background: var(--card-line-soft); overflow: hidden; }

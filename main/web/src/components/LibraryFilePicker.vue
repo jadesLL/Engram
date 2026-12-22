@@ -238,7 +238,7 @@ function confirmPick() {
 .picker-sub {
   margin: 4px 0 0;
   font-size: var(--fs-small);
-  color: var(--faint);
+  color: var(--text-faint);
   line-height: 1.45;
 }
 
@@ -256,8 +256,8 @@ function confirmPick() {
   padding: 6px 9px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  color: var(--faint);
-  background: var(--bg-sunken, transparent);
+  color: var(--text-faint);
+  background: var(--bg-secondary);
 }
 
 .picker-search input {
@@ -277,7 +277,7 @@ function confirmPick() {
   margin: 4px 2px 10px;
   font-size: var(--font-sm);
   line-height: 1.55;
-  color: var(--faint);
+  color: var(--text-faint);
 }
 
 .picker-state.error {
@@ -300,7 +300,7 @@ function confirmPick() {
   margin: 10px 4px 2px;
   font-size: var(--fs-caption);
   font-weight: 600;
-  color: var(--faint);
+  color: var(--text-faint);
   letter-spacing: 0.04em;
 }
 
@@ -311,7 +311,7 @@ function confirmPick() {
 .picker-group span {
   padding: 0 6px;
   border-radius: 999px;
-  background: var(--hover, rgba(127, 127, 127, 0.1));
+  background: var(--bg-hover);
   font-weight: 500;
   letter-spacing: 0;
 }
@@ -330,7 +330,7 @@ function confirmPick() {
 }
 
 .picker-row:hover {
-  background: var(--hover, rgba(127, 127, 127, 0.08));
+  background: var(--bg-hover);
 }
 
 .picker-row.picked {
@@ -348,7 +348,7 @@ function confirmPick() {
   margin-top: 2px;
   border: 1px solid var(--border);
   border-radius: 4px;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .picker-row.picked .picker-check {
@@ -359,7 +359,7 @@ function confirmPick() {
   flex: none;
   display: inline-flex;
   margin-top: 1px;
-  color: var(--faint);
+  color: var(--text-faint);
 }
 
 .picker-main {
@@ -381,7 +381,7 @@ function confirmPick() {
   flex-wrap: wrap;
   gap: 4px 8px;
   font-size: var(--fs-caption);
-  color: var(--faint);
+  color: var(--text-faint);
 }
 
 .picker-path {

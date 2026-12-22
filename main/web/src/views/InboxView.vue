@@ -1271,7 +1271,7 @@ onBeforeUnmount(() => {
 
 .seg button.on {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
   box-shadow: inset 0 0 0 1px var(--accent-soft);
 }

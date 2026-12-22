@@ -424,7 +424,7 @@ onBeforeUnmount(() => {
 
 .cmd-cat.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -467,7 +467,7 @@ onBeforeUnmount(() => {
 
 .cmd-row.active .cmd-row-icon {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .cmd-row-main {

@@ -143,7 +143,7 @@ function formatSize(size: number): string {
 .picker-sub {
   margin: 4px 0 0;
   font-size: var(--fs-small);
-  color: var(--faint);
+  color: var(--text-faint);
   line-height: 1.45;
 }
 
@@ -161,8 +161,8 @@ function formatSize(size: number): string {
   padding: 6px 9px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  color: var(--faint);
-  background: var(--bg-sunken, transparent);
+  color: var(--text-faint);
+  background: var(--bg-secondary);
 }
 
 .picker-search input {
@@ -182,7 +182,7 @@ function formatSize(size: number): string {
   margin: 4px 2px 10px;
   font-size: var(--font-sm);
   line-height: 1.55;
-  color: var(--faint);
+  color: var(--text-faint);
 }
 
 .picker-state.error {
@@ -212,7 +212,7 @@ function formatSize(size: number): string {
 }
 
 .picker-row:hover {
-  background: var(--hover, rgba(127, 127, 127, 0.08));
+  background: var(--bg-hover);
 }
 
 .picker-row.picked {
@@ -256,7 +256,7 @@ function formatSize(size: number): string {
   flex-wrap: wrap;
   gap: 4px 8px;
   font-size: 11.5px;
-  color: var(--faint);
+  color: var(--text-faint);
 }
 
 .picker-path {
@@ -266,9 +266,9 @@ function formatSize(size: number): string {
   white-space: nowrap;
 }
 
-.picker-status.pending { color: var(--faint); }
+.picker-status.pending { color: var(--text-faint); }
 .picker-status.converting { color: var(--accent, #4d8aff); }
 .picker-status.converted { color: var(--success, #2e9e6b); }
-.picker-status.adopted { color: var(--faint); }
+.picker-status.adopted { color: var(--text-faint); }
 .picker-status.failed { color: var(--danger, #c0392b); }
 </style>
