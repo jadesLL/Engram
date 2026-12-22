@@ -883,8 +883,10 @@ html .vditor-reset blockquote {
   color: var(--text-secondary);
 }
 /* 表格去斑马纹（2026-11 编辑器排版）：斑马纹与「不铺底」语言打架，层次交给表头底 + 发丝线 */
-html .vditor-reset table tr {
+html .vditor-reset table tr,
+html .vditor-reset table tbody tr:nth-child(2n) {
   background: transparent;
+  border-top: 0;
 }
 
 /* Vditor 内容区排版精修（Typora/Obsidian 风可读宽行，深浅色自动跟随，三模式统一） */
@@ -947,7 +949,9 @@ html .vditor-reset table tr {
   border-collapse: collapse;
   margin: 0.9em 0;
   width: 100%;
+  word-break: normal;
   font-size: 0.92em;
+  line-height: 1.55;
 }
 .vditor-ir th, .vditor-ir td,
 .vditor-wysiwyg th, .vditor-wysiwyg td,
@@ -955,10 +959,14 @@ html .vditor-reset table tr {
   border: 1px solid var(--border);
   padding: 6px 10px;
   text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .vditor-ir th, .vditor-wysiwyg th, .vditor-sv th {
   background: var(--bg-tertiary);
   font-weight: 600;
+  min-width: 4em;
   font-size: 0.85em;
   letter-spacing: 0.05em;
 }

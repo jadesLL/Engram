@@ -2974,7 +2974,9 @@ button.save-state.dirty:hover { color: var(--accent); }
   border-collapse: collapse;
   margin: 0.9em 0;
   width: 100%;
+  word-break: normal;
   font-size: 0.92em;
+  line-height: 1.55;
 }
 .editor-area :deep(.vditor-ir th),
 .editor-area :deep(.vditor-ir td),
@@ -2985,10 +2987,17 @@ button.save-state.dirty:hover { color: var(--accent); }
   border: 1px solid var(--border);
   padding: 6px 10px;
   text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .editor-area :deep(.vditor-ir th),
 .editor-area :deep(.vditor-wysiwyg th),
-.editor-area :deep(.vditor-sv th) { background: var(--bg-tertiary); font-weight: 600; }
+.editor-area :deep(.vditor-sv th) {
+  background: var(--bg-tertiary);
+  font-weight: 600;
+  min-width: 4em;
+}
 .editor-area :deep(.vditor-ir ul),
 .editor-area :deep(.vditor-ir ol),
 .editor-area :deep(.vditor-wysiwyg ul),

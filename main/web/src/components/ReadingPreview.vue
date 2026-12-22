@@ -260,7 +260,7 @@
 
     <div class="reading-grid">
       <div ref="mainEl" class="reading-main">
-        <article class="reading-article" @contextmenu="handleContextMenu">
+        <article ref="articleEl" class="reading-article" @contextmenu="handleContextMenu">
           <header class="reading-document-head">
             <time v-if="documentTitle.date" class="reading-document-date" :datetime="documentTitle.date">{{ documentTitle.dateLabel }}</time>
             <h1>{{ documentTitle.name }}</h1>
@@ -342,6 +342,45 @@
       </Teleport>
     </div>
 
+    <!-- 宽表全屏查看弹层：长表/多列 Excel 转换表在弹窗里按原字号铺满视口、表头吸顶 -->
+    <Teleport to="body">
+      <div
+        v-if="tableModalOpen"
+        class="table-modal-backdrop"
+        @click.self="closeTableModal"
+      >
+        <div
+          ref="tableModalRef"
+          class="table-modal"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="tableModalTitle"
+          tabindex="-1"
+          @keydown="onSheetKeydown($event, tableModalRef)"
+        >
+          <header class="table-modal-head">
+            <div class="table-modal-title-wrap">
+              <h2 class="table-modal-title">{{ tableModalTitle }}</h2>
+              <span v-if="tableModalMeta" class="table-modal-meta">{{ tableModalMeta }}</span>
+            </div>
+            <button
+              type="button"
+              class="table-modal-close"
+              aria-label="关闭全屏表格"
+              @click="closeTableModal"
+            >
+              <Icon name="x" :size="16" />
+            </button>
+          </header>
+          <div
+            ref="tableModalBodyEl"
+            class="table-modal-body"
+            :style="{ fontSize: `${preferences.fontSize}px` }"
+          />
+        </div>
+      </div>
+    </Teleport>
+
     <!-- 底部悬浮胶囊：字数 / 阅读时长在左，本页关联在右。
          阅读视图自己没有底栏（字数原在顶栏），这里补一条与编辑视图 .statusbar 同一套语言的胶囊；
          用 sticky 而不是 absolute：.reading-preview 自己就是滚动容器，absolute 会跟着正文滚走，
@@ -413,6 +452,11 @@ import {
 } from '../lib/contentWidth';
 import { wikiLinksToMarkdown, wikiTargetFromHref } from '../lib/wikiLinks';
 import { stripTrailingEmptyTableRows } from '../lib/markdownTableCleanup';
+import {
+  classifyTableColumns,
+  computeDesktopTableBleed,
+  estimateDesktopTableWidth,
+} from '../lib/readingTable';
 import { applyImageWidths } from '../lib/imageWidth';
 import { documentTitleParts } from '../lib/documentTitle';
 import { headingFoldRanges } from '../lib/readingFold';
@@ -481,6 +525,7 @@ const documentTitle = computed(() => props.formatDocumentTitle
 const readerEl = ref<HTMLElement>();
 const toolbarEl = ref<HTMLElement>();
 const mainEl = ref<HTMLElement>();
+const articleEl = ref<HTMLElement>();
 const contentEl = ref<HTMLDivElement>();
 /** 角标提示要按当前页的来源章取标题：换页/改正文时跟着重算 */
 const citationTitles = computed(() => parseSourceTitles(props.markdown));
@@ -491,6 +536,12 @@ const outlineNavEl = ref<HTMLElement>();
 const outlineSheetRef = ref<HTMLElement>();
 /** ≤640px 阅读设置浮层容器（Teleport 到 body）：同上 */
 const settingsSheetRef = ref<HTMLElement>();
+/** 宽表全屏查看弹窗容器与承载区（clone 真实渲染后的 table，不走 v-html） */
+const tableModalOpen = ref(false);
+const tableModalTitle = ref('表格详情');
+const tableModalMeta = ref('');
+const tableModalRef = ref<HTMLElement>();
+const tableModalBodyEl = ref<HTMLElement>();
 /** 触发浮层的顶栏按钮：关闭面板时把焦点还回去（触屏点按不留焦点，必须有兜底） */
 const outlineToolRef = ref<HTMLButtonElement>();
 const moreToolRef = ref<HTMLButtonElement>();
@@ -834,6 +885,10 @@ function closeMore() {
 
 /** 收掉本组件自己的浮层面板；收了任意一层返回 true（Esc 与安卓返回键共用一套判断） */
 function closeTransientPanels(): boolean {
+  if (tableModalOpen.value) {
+    closeTableModal();
+    return true;
+  }
   if (mobileOutlineOpen.value) {
     closeOutlinePanel();
     return true;
@@ -843,6 +898,40 @@ function closeTransientPanels(): boolean {
     return true;
   }
   return false;
+}
+
+async function openTableModal(table: HTMLTableElement, trigger?: HTMLElement | null) {
+  const rowCount = table.querySelectorAll('tbody tr').length || Math.max(0, table.rows.length - 1);
+  const colCount = table.rows[0]?.cells.length || 0;
+  // 往上找最近的章节标题当弹窗标题，找不到就用页面标题兜底
+  let headingText = '';
+  const block = table.closest('.reading-table-block');
+  let cursor: Element | null = block?.previousElementSibling ?? null;
+  while (cursor) {
+    if (/^H[1-6]$/.test(cursor.tagName)) {
+      headingText = (cursor.textContent || '').trim();
+      break;
+    }
+    cursor = cursor.previousElementSibling;
+  }
+  tableModalTitle.value = headingText || documentTitle.value.name || '表格详情';
+  tableModalMeta.value = colCount > 0 ? `${rowCount} 行 · ${colCount} 列` : '';
+  tableModalOpen.value = true;
+  await nextTick();
+  const host = tableModalBodyEl.value;
+  if (host) {
+    const cloned = table.cloneNode(true) as HTMLTableElement;
+    cloned.style.zoom = '';
+    cloned.style.removeProperty('--reading-table-min');
+    host.replaceChildren(cloned);
+  }
+  void focusSheet(tableModalRef.value, trigger);
+}
+
+function closeTableModal() {
+  tableModalOpen.value = false;
+  tableModalBodyEl.value?.replaceChildren();
+  restoreSheetFocus();
 }
 
 function toggleOutline() {
@@ -877,10 +966,76 @@ function formatDate(value: string) {
 function wrapTables(root: HTMLElement) {
   for (const table of Array.from(root.querySelectorAll('table'))) {
     if (table.parentElement?.classList.contains('reading-table-scroll')) continue;
+    const allRows = Array.from(table.rows);
+    const headerRow = table.tHead?.rows[0] ?? allRows[0];
+    const headers = headerRow
+      ? Array.from(headerRow.cells).map((cell) => cell.textContent || '')
+      : [];
+    const bodyRows = (table.tBodies[0] ? Array.from(table.tBodies[0].rows) : allRows.slice(1)).map(
+      (row) => Array.from(row.cells).map((cell) => cell.textContent || ''),
+    );
+    const plans = classifyTableColumns(headers, bodyRows);
+    const desiredWidth = estimateDesktopTableWidth(plans);
+
+    for (const row of allRows) {
+      const cells = Array.from(row.cells);
+      cells.forEach((cell, colIndex) => {
+        const plan = plans[colIndex];
+        if (!plan) return;
+        cell.classList.add(`rt-col-${plan.kind}`);
+        if (cell.tagName === 'TH' && plan.headerNowrap) {
+          cell.classList.add('rt-th-nowrap');
+        }
+        if (plan.cellNowrap) {
+          cell.classList.add('rt-cell-nowrap');
+        } else if (plan.minWidthEm > 0) {
+          cell.style.setProperty('--rt-col-min', `${plan.minWidthEm}em`);
+        }
+      });
+    }
+
+    const block = document.createElement('div');
+    block.className = 'reading-table-block';
+    block.dataset.desiredWidth = String(desiredWidth);
+    block.dataset.colCount = String(plans.length);
+
+    const actions = document.createElement('div');
+    actions.className = 'reading-table-actions';
+    const fullBtn = document.createElement('button');
+    fullBtn.type = 'button';
+    fullBtn.className = 'reading-table-btn';
+    fullBtn.dataset.tableAction = 'fullscreen';
+    fullBtn.setAttribute('aria-label', '全屏查看表格');
+    fullBtn.textContent = '全屏查看';
+    actions.appendChild(fullBtn);
+
     const wrapper = document.createElement('div');
     wrapper.className = 'reading-table-scroll';
-    table.replaceWith(wrapper);
+    table.replaceWith(block);
     wrapper.appendChild(table);
+    block.append(actions, wrapper);
+  }
+}
+
+function updateTableOverflowHint(block: HTMLElement | null, wrapper: HTMLElement) {
+  if (!block) return;
+  const maxScroll = Math.max(0, wrapper.scrollWidth - wrapper.clientWidth);
+  const scrollable = maxScroll > 2;
+  block.classList.toggle('is-scrollable', scrollable);
+  block.classList.toggle('has-scroll-left', scrollable && wrapper.scrollLeft > 2);
+  block.classList.toggle('has-scroll-right', scrollable && wrapper.scrollLeft < maxScroll - 2);
+}
+
+function bindTableScrollHints(root: HTMLElement) {
+  for (const wrapper of Array.from(root.querySelectorAll<HTMLElement>('.reading-table-scroll'))) {
+    if (wrapper.dataset.scrollHintBound === '1') continue;
+    wrapper.dataset.scrollHintBound = '1';
+    const block = wrapper.closest<HTMLElement>('.reading-table-block');
+    wrapper.addEventListener(
+      'scroll',
+      () => updateTableOverflowHint(block, wrapper),
+      { passive: true },
+    );
   }
 }
 
@@ -891,11 +1046,15 @@ function wrapTables(root: HTMLElement) {
    用 zoom 而不是 transform: scale：zoom 参与布局，容器高度与 scrollWidth 会跟着变，
    不会出现「视觉缩了、布局还是原来那么高」的空档，也不会让 sticky 定位错位。 */
 function fitWideBlocks(root: HTMLElement) {
+  const desktop = !narrowReader.value;
+  const articleWidth = articleEl.value?.clientWidth || articleColumn.value || 0;
+  const maxWidth = availableWidth.value || articleWidth;
+  const fontScale = (preferences.value.fontSize * 0.92) / 15;
+
   for (const wrapper of Array.from(root.querySelectorAll<HTMLElement>('.reading-table-scroll'))) {
     const table = wrapper.querySelector<HTMLElement>('table');
     if (!table) continue;
-    const available = wrapper.clientWidth;
-    if (available <= 0) continue;
+    const block = wrapper.closest<HTMLElement>('.reading-table-block');
     /* 先给表格一个「每列放得下三四个字」的舒适宽度：列数决定它有多宽。
        三列表自然比正文列窄，照旧 100% 铺满、不缩放；八列表撑到 8×56px，再由下面按比例缩回来。
        只缩不裁——这比把八列硬挤进 368px（每格折成四行）和横向拖着看都更接近「整幅可见」。 */
@@ -914,16 +1073,39 @@ function fitWideBlocks(root: HTMLElement) {
       table.style.zoom = '';
       void table.offsetWidth;
     }
+    if (block) {
+      const desiredWidth = Number(block.dataset.desiredWidth || 0) * fontScale;
+      const bleed = desktop
+        ? computeDesktopTableBleed({
+            articleWidth,
+            availableWidth: maxWidth,
+            desiredWidth,
+            columnCount,
+            expanded: block.dataset.expanded === '1',
+          })
+        : 0;
+      if (bleed > 0) {
+        block.classList.add('is-wide');
+        block.style.setProperty('--rt-bleed', `${bleed}px`);
+      } else {
+        block.classList.remove('is-wide');
+        block.style.removeProperty('--rt-bleed');
+      }
+    }
+    const available = wrapper.clientWidth;
+    if (available <= 0) continue;
     /* 自然宽度取 scrollWidth：Vditor 把 table 写成 display:block + overflow:auto，
        表格盒子会停在列宽（100%），真正撑出去的是单元格内容——只看 rect 宽度会以为它「刚好放下」 */
     const natural = Math.max(table.scrollWidth, table.getBoundingClientRect().width);
     if (natural <= 0) continue;
-    const fitted = natural <= available + 1
+    /* 桌面宽屏已放开自动换行并自动利用两侧留白，不再按 0.6 把字缩成蚂蚁；超宽表保持清晰字号 + 横向滚动 */
+    const fitted = desktop || natural <= available + 1
       ? 1
       : Math.max(WIDE_BLOCK_MIN_ZOOM, available / natural);
     const next = fitted === 1 ? '' : String(fitted);
     // 值没变就原样放回（刚才为量测摘过一次），变了才写新值
     table.style.zoom = next === applied ? applied : next;
+    updateTableOverflowHint(block, wrapper);
   }
 }
 
@@ -1113,6 +1295,7 @@ async function renderMarkdown() {
     currentHeading.value = cached.outline[0]?.id || '';
     metrics.value = cached.metrics;
     bindFoldSections(host);
+    bindTableScrollHints(host);
     await nextTick();
     if (version !== renderVersion) return;
     readerEl.value?.scrollTo({ top: 0 });
@@ -1176,6 +1359,7 @@ async function renderMarkdown() {
     // 引用角标：Vditor 把 `[1]` 原样输出成文本，这里补成可点的上标（悬停看是哪条来源）
     decorateCitationsIn(host, parseSourceTitles(source));
     bindFoldSections(host);
+    bindTableScrollHints(host);
     await nextTick();
     readerEl.value?.scrollTo({ top: 0 });
     measureLayout();
@@ -1192,6 +1376,16 @@ async function renderMarkdown() {
 }
 
 function handleContentClick(event: MouseEvent) {
+  const tableActionBtn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-table-action]');
+  if (tableActionBtn) {
+    const action = tableActionBtn.dataset.tableAction;
+    const block = tableActionBtn.closest<HTMLElement>('.reading-table-block');
+    const table = block?.querySelector<HTMLTableElement>('table');
+    if (action === 'fullscreen' && table) {
+      void openTableModal(table, tableActionBtn);
+    }
+    return;
+  }
   // 引用角标与来源行：整页是同一份报告，两者互跳
   if (handleCitationEvent(contentEl.value, event)) return;
   const link = (event.target as HTMLElement).closest<HTMLAnchorElement>('a[href]');
@@ -1369,6 +1563,12 @@ function onMobileChange(event: MediaQueryListEvent) {
 watch(
   () => [props.markdown, props.title, props.dark],
   () => void renderMarkdown(),
+);
+
+/* 字号或正文列宽档位变更时，重新计算宽表的外扩宽度与横向溢出提示 */
+watch(
+  () => [preferences.value.widthRatio, preferences.value.fontSize],
+  () => void nextTick(handleLayoutChange),
 );
 
 /* 换页即恢复展开：按标题收放的状态只属于当前这次阅读会话 */
@@ -1975,6 +2175,9 @@ onBeforeUnmount(() => {
   color: var(--text);
   font-size: inherit;
   line-height: inherit;
+  /* Vditor 默认 .vditor-reset 带 overflow:auto，会裁掉桌面宽表向两侧留白对称外扩的负边距；
+     代码/表格/公式各自已有独立横滚容器，这里在桌面端放开溢出让宽表能利用左右空白 */
+  overflow: visible;
   /* 折叠箭头要落在标题左侧的空槽里，而 .vditor-reset 自带 overflow:auto 会把负边距
    * 溢出的内容裁掉：这里把内容盒向左扩 22px 并用等宽 padding 抵消，
    * 箭头落在 padding 区内（不被裁剪、可点击），标题文字仍与正文左对齐 */
@@ -2216,12 +2419,85 @@ onBeforeUnmount(() => {
 /* 表格描边只留「顶一条、底一条」：容器只画顶边，底边交给末行单元格的下边框
    （th/td 本来就有 1px 下边框，见下）。原先容器再画一条 border-bottom，加上 Vditor
    给 table 的 margin-bottom，就是用户报的「末行线下面隔一截又一条线」的底部双线。 */
-.reading-content :deep(.reading-table-scroll) {
+.reading-content :deep(.reading-table-block) {
+  position: relative;
   margin: 1.25em 0;
+}
+.reading-content :deep(.reading-table-block.is-wide) {
+  width: calc(100% + var(--rt-bleed, 0px) * 2);
+  margin-left: calc(var(--rt-bleed, 0px) * -1);
+}
+.reading-content :deep(.reading-table-block::before),
+.reading-content :deep(.reading-table-block::after) {
+  content: '';
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  width: 26px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-standard);
+  z-index: 1;
+}
+.reading-content :deep(.reading-table-block::before) {
+  left: 0;
+  background: linear-gradient(to right, var(--bg), transparent);
+}
+.reading-content :deep(.reading-table-block::after) {
+  right: 0;
+  background: linear-gradient(to left, var(--bg), transparent);
+}
+.reading-content :deep(.reading-table-block.has-scroll-left::before),
+.reading-content :deep(.reading-table-block.has-scroll-right::after) {
+  opacity: 1;
+}
+.reading-content :deep(.reading-table-actions) {
+  position: absolute;
+  top: -12px;
+  right: 6px;
+  z-index: 2;
+  display: inline-flex;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+.reading-content :deep(.reading-table-block:hover .reading-table-actions),
+.reading-content :deep(.reading-table-block:focus-within .reading-table-actions),
+.reading-content :deep(.reading-table-block.is-scrollable .reading-table-actions) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.reading-content :deep(.reading-table-btn) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.06));
+  transition: color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard);
+}
+.reading-content :deep(.reading-table-btn:hover) {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--bg-secondary);
+}
+.reading-content :deep(.reading-table-scroll) {
+  margin: 0;
   overflow-x: auto;
   border-top: 1px solid var(--border);
 }
 .reading-content :deep(table) {
+  display: table;
   width: 100%;
   /* Vditor 的 .vditor-reset table 自带 margin-bottom（16px）：会把末行线与容器底边
      隔出一条空白带，也让「末行 td 作底边」落不到表格底部，这里归零 */
@@ -2230,19 +2506,36 @@ onBeforeUnmount(() => {
      fitWideBlocks() 按比例缩放整表（见脚本注释），不再让表格溢出后被裁掉 */
   min-width: min(620px, 100%);
   border-collapse: collapse;
+  word-break: normal;
   font-size: 0.92em;
+  line-height: 1.55;
 }
 .reading-content :deep(th),
 .reading-content :deep(td) {
-  padding: 10px 12px;
+  padding: 9px 12px;
   border: 0;
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .reading-content :deep(th) {
   background: var(--bg-secondary);
   font-weight: 650;
+}
+.reading-content :deep(tbody tr:hover td) {
+  background: color-mix(in srgb, var(--bg-secondary) 55%, transparent);
+}
+@media (min-width: 769px) {
+  .reading-content :deep(th.rt-th-nowrap),
+  .reading-content :deep(.rt-cell-nowrap) {
+    white-space: nowrap;
+  }
+  .reading-content :deep(.rt-col-medium),
+  .reading-content :deep(.rt-col-wide) {
+    min-width: var(--rt-col-min, auto);
+  }
 }
 /* 表格底边由末行单元格的下边框收口（th/td 已有 1px border-bottom，这里显式点名末行，
    避免以后表格 reset 顺手抹掉它时整条底边消失） */
@@ -2584,8 +2877,9 @@ onBeforeUnmount(() => {
 @media (max-width: 768px) {
   .reading-grid { padding: 24px 20px 54px; }
   /* 窄屏没有左槽：箭头改内联，标题文字右移而不是溢出到屏幕外 */
-  .reading-content { margin-left: 0; padding-left: 0; }
+  .reading-content { margin-left: 0; padding-left: 0; overflow-x: clip; }
   .reading-content :deep(.reading-fold) { margin-left: 0; }
+  .reading-content :deep(.reading-table-block.is-wide) { width: 100%; margin-left: 0; }
   /* 手机上表格列多：10×12px 的内边距在 368px 正文列里要吃掉近一半宽度。
      收紧到 7×8px，让每列多留两个字的位置（桌面档不受影响） */
   .reading-content :deep(th),
@@ -2756,5 +3050,136 @@ onBeforeUnmount(() => {
   }
   /* 触屏同样看不到「显示选项」的 tooltip */
   .display-tool-label { display: inline; }
+  :global(.table-modal-close) { min-width: 44px; min-height: 44px; }
+}
+
+/* ---------- 宽表全屏查看弹窗（Teleport 到 body，仅作用于自身类名） ---------- */
+:global(.table-modal-backdrop) {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal, 1200);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--bg-inverse, var(--text)) 34%, transparent);
+  backdrop-filter: blur(4px);
+}
+:global(.table-modal) {
+  width: min(96vw, 1520px);
+  max-height: min(90vh, 960px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 14px);
+  box-shadow: var(--shadow-lg, 0 20px 48px rgba(0, 0, 0, 0.2));
+  overflow: hidden;
+  outline: none;
+}
+:global(.table-modal-head) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+}
+:global(.table-modal-title-wrap) {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+:global(.table-modal-title) {
+  margin: 0;
+  font-size: var(--fs-h3);
+  font-weight: 650;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:global(.table-modal-meta) {
+  flex-shrink: 0;
+  font-size: var(--fs-caption);
+  color: var(--text-faint);
+}
+:global(.table-modal-close) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+:global(.table-modal-close:hover) {
+  background: var(--sidebar-hover);
+  color: var(--text);
+}
+:global(.table-modal-body) {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 20px 24px;
+  color: var(--text);
+  line-height: 1.6;
+}
+:global(.table-modal-body table) {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  word-break: normal;
+  font-size: 0.94em;
+  line-height: 1.55;
+}
+:global(.table-modal-body th),
+:global(.table-modal-body td) {
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:global(.table-modal-body th) {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-secondary);
+  font-weight: 650;
+}
+:global(.table-modal-body a) {
+  color: var(--accent);
+  text-decoration: none;
+}
+:global(.table-modal-body a:hover) {
+  text-decoration: underline;
+}
+:global(.table-modal-body code) {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 0.12em 0.35em;
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+}
+:global(.table-modal-body th.rt-th-nowrap),
+:global(.table-modal-body .rt-cell-nowrap) {
+  white-space: nowrap;
+}
+:global(.table-modal-body .rt-col-medium),
+:global(.table-modal-body .rt-col-wide) {
+  min-width: var(--rt-col-min, auto);
+}
+:global(.table-modal-body tbody tr:hover td) {
+  background: color-mix(in srgb, var(--bg-secondary) 55%, transparent);
 }
 </style>
