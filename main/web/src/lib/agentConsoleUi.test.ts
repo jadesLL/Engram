@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
+  DEEPSEEK_API_KEY_URL,
   DEFAULT_API_PROTOCOLS,
   consoleStateLabel,
   formatStartedAt,
@@ -14,6 +18,7 @@ import {
   normalizePlugins,
   pluginConfigPayload,
   pluginFormDefaults,
+  prioritizeOfficialProviderOptions,
   revisionConflict,
   splitModelOptions,
 } from './agentConsoleUi.ts';
@@ -373,4 +378,57 @@ test('groupInventory / inventoryStatusLabel：scope 分组与状态词兜底', (
   assert.deepEqual(inventoryStatusLabel('active', true), { text: '已启用', tone: 'ok' });
   assert.deepEqual(inventoryStatusLabel('', true), { text: '已启用', tone: 'ok' });
   assert.deepEqual(inventoryStatusLabel('', false), { text: '已停用', tone: 'muted' });
+});
+
+/* ── 模型提供商融合与 DeepSeek 第一优先级 ─────────────── */
+
+test('prioritizeOfficialProviderOptions：DeepSeek 官方始终排在第一位，其余顺序不变', () => {
+  const options = [
+    { value: 'openai', label: 'OpenAI' },
+    { value: 'deepseek-official', label: 'DeepSeek' },
+    { value: 'dashscope', label: '阿里云百炼' },
+  ];
+  assert.deepEqual(
+    prioritizeOfficialProviderOptions(options, 'deepseek-official'),
+    [
+      { value: 'deepseek-official', label: 'DeepSeek' },
+      { value: 'openai', label: 'OpenAI' },
+      { value: 'dashscope', label: '阿里云百炼' },
+    ],
+  );
+  // 已在首位或不存在时不打乱原顺序
+  assert.deepEqual(prioritizeOfficialProviderOptions(options, 'not-exist'), options);
+
+  const normalized = normalizeModels({
+    default: {
+      provider: 'openai',
+      model: 'gpt-4o',
+      providerOptions: options,
+      modelOptions: [],
+    },
+    official: { providerId: 'deepseek-official', title: 'DeepSeek' },
+  });
+  assert.equal(normalized.default.providerOptions[0]?.value, 'deepseek-official');
+  assert.equal(DEEPSEEK_API_KEY_URL, 'https://platform.deepseek.com/api_keys');
+});
+
+test('ModelsPanel：DeepSeek 与自定义提供商融合为同一卡片，优先推荐 DeepSeek 并带获取 API 跳转按钮', () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const panel = fs.readFileSync(path.resolve(here, '..', 'components', 'agentConsole', 'ModelsPanel.vue'), 'utf8');
+  const cards = panel.match(/<article[^>]*class="console-card"[^>]*>/g) || [];
+  // 只有「默认模型」与融合后的「模型提供商」两张卡片，不再把 DeepSeek 官方与自定义提供商拆成两张
+  assert.equal(cards.length, 2, 'ModelsPanel 应只有「默认模型」与统一「模型提供商」两张卡片');
+  assert.match(panel, /<h4>模型提供商<\/h4>/, '缺少融合后的「模型提供商」卡片标题');
+  assert.match(panel, /优先推荐/, '缺少 DeepSeek 第一优先级推荐标识');
+  assert.match(panel, /DEEPSEEK_API_KEY_URL/, '缺少 DeepSeek 获取 API Key 跳转链接常量');
+  assert.match(panel, /获取 API Key/, '缺少「获取 API Key」跳转按钮文案');
+  assert.match(
+    panel,
+    /<a[\s\S]{0,240}:href="DEEPSEEK_API_KEY_URL"[\s\S]{0,240}target="_blank"[\s\S]{0,120}rel="noopener noreferrer"/,
+    '获取 API Key 按钮应以安全外链（target="_blank" + rel="noopener noreferrer"）跳转',
+  );
+  // DeepSeek 优先推荐块位于自定义提供商列表之前
+  const recIndex = panel.indexOf('class="provider-recommended"');
+  const customIndex = panel.indexOf('v-for="provider in data.customProviders"');
+  assert.ok(recIndex > 0 && customIndex > recIndex, 'DeepSeek 推荐项必须排在自定义提供商列表之前');
 });
