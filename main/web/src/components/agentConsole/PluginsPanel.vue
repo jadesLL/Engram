@@ -504,7 +504,6 @@ function handleMutationError(error: unknown): void {
   border-radius: 0;
   background: transparent;
   margin-bottom: 0;
-  overflow: hidden;
 }
 .plugin-card:first-of-type {
   border-top: 0;
@@ -512,21 +511,57 @@ function handleMutationError(error: unknown): void {
 .plugin-card.is-open {
   background: transparent;
 }
+/* 覆盖 main.css 的全局 button{border-radius:999px}，避免行级按钮悬停变成巨型胶囊；
+   交互反馈对齐全站行级发丝状态环（悬停 1px / 按下陶土洗色 / 焦点 2px），不铺灰底、不压行间细线。 */
 .plugin-card-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 11px;
-  width: 100%;
-  padding: 11px 2px;
+  width: calc(100% + 20px);
+  margin-inline: -10px;
+  padding: 11px 12px;
   border: 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--text);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
-.plugin-card-head:hover {
-  background: var(--bg-hover);
+.plugin-card-head > * {
+  position: relative;
+  z-index: 1;
+}
+.plugin-card-head::before {
+  content: "";
+  position: absolute;
+  inset: 3px 0;
+  z-index: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px transparent;
+  pointer-events: none;
+  transition: box-shadow var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard);
+}
+@media (hover: hover) {
+  .plugin-card-head:hover:not(:active)::before {
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
+  .plugin-card-head:hover .plugin-caret {
+    color: var(--text-secondary);
+  }
+}
+.plugin-card-head:active::before {
+  background: var(--row-ring-wash);
+  box-shadow: inset 0 0 0 1px var(--row-ring-press);
+}
+.plugin-card-head:focus-visible {
+  outline: none;
+}
+.plugin-card-head:focus-visible::before {
+  box-shadow: inset 0 0 0 2px var(--row-ring-focus, var(--accent));
 }
 .plugin-icon {
   display: flex;
@@ -559,7 +594,7 @@ function handleMutationError(error: unknown): void {
 .plugin-caret {
   flex: none;
   color: var(--text-faint);
-  transition: transform 150ms ease;
+  transition: transform 150ms ease, color var(--motion-fast) var(--ease-standard);
 }
 .plugin-card.is-open .plugin-caret {
   transform: rotate(180deg);
@@ -730,6 +765,12 @@ function handleMutationError(error: unknown): void {
   .panel-error {
     flex-direction: column;
     align-items: flex-start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plugin-card-head::before {
+    transition: none;
   }
 }
 </style>

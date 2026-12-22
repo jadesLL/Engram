@@ -432,3 +432,35 @@ test('ModelsPanel：DeepSeek 与自定义提供商融合为同一卡片，优先
   const customIndex = panel.indexOf('v-for="provider in data.customProviders"');
   assert.ok(recIndex > 0 && customIndex > recIndex, 'DeepSeek 推荐项必须排在自定义提供商列表之前');
 });
+
+test('PluginsPanel：搜索与引擎配置行按钮覆盖全局胶囊圆角，统一使用发丝状态环', () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const raw = fs.readFileSync(path.resolve(here, '..', 'components', 'agentConsole', 'PluginsPanel.vue'), 'utf8');
+  const css = raw.replace(/\/\*[\s\S]*?\*\//g, '');
+  const head = css.match(/\.plugin-card-head\s*\{[^}]*\}/);
+  assert.ok(head, '找不到 .plugin-card-head 样式');
+  assert.match(head[0], /border-radius:\s*8px;/, '.plugin-card-head 未覆盖全局 button 999px 圆角，悬停会变成巨型胶囊');
+  assert.doesNotMatch(
+    css,
+    /\.plugin-card-head:hover\s*\{[^}]*background:\s*var\(--bg-hover\)/,
+    '.plugin-card-head:hover 不应铺整行灰底，应沿用全站发丝状态环',
+  );
+  assert.match(
+    css,
+    /\.plugin-card-head::before\s*\{[^}]*border-radius:\s*8px;/,
+    '.plugin-card-head::before 缺少 8px 圆角发丝环容器',
+  );
+  assert.match(
+    css,
+    /\.plugin-card-head:hover:not\(:active\)::before\s*\{[^}]*var\(--border-strong\)/,
+    '缺少桌面端悬停发丝环规则',
+  );
+  assert.match(
+    css,
+    /\.plugin-card-head:focus-visible::before\s*\{[^}]*var\(--row-ring-focus/,
+    '缺少键盘焦点发丝环规则',
+  );
+  const card = css.match(/\.plugin-card\s*\{[^}]*\}/);
+  assert.ok(card, '找不到 .plugin-card 样式');
+  assert.doesNotMatch(card[0], /overflow:\s*hidden;/, '.plugin-card 不能设 overflow: hidden，否则会裁切负边距的发丝状态环');
+});
