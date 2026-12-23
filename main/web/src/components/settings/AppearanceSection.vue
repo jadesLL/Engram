@@ -3,7 +3,7 @@
     <div class="setting-row">
       <div class="setting-copy">
         <strong>主题</strong>
-        <span>浅色、深色或跟随系统，软件图标同步切换。</span>
+        <span>浅色、深色或跟随系统；品牌图标固定蓝白底。</span>
       </div>
       <div class="segmented" role="radiogroup" aria-label="主题">
         <button

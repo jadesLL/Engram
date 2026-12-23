@@ -398,12 +398,12 @@
 .engram-export-doc .hljs-keyword,
 .engram-export-doc .hljs-selector-tag,
 .engram-export-doc .hljs-literal,
-.engram-export-doc .hljs-type { color: #ad4a27; }
+.engram-export-doc .hljs-type { color: #2e3db2; }
 .engram-export-doc .hljs-string,
 .engram-export-doc .hljs-regexp,
 .engram-export-doc .hljs-addition,
 .engram-export-doc .hljs-attr,
-.engram-export-doc .hljs-attribute { color: #33694d; }
+.engram-export-doc .hljs-attribute { color: #0f766e; }
 .engram-export-doc .hljs-number,
 .engram-export-doc .hljs-symbol,
 .engram-export-doc .hljs-bullet,

@@ -1144,21 +1144,21 @@ function cssVar(el: HTMLElement | undefined, name: string, fallback: string) {
 }
 /** 图谱画布系列色（2026-11 图表配色）：从全站令牌读（--chart-*，见 claude-code.css），主题切换即刷新 */
 let palette = {
-  bg: '#f7f5ef', edge: 'rgba(122,106,78,.18)', edgeHot: '#d97757',
-  label: '#736e60', labelHot: '#1f1e1b', node: '#7a7466', nodeHot: '#4c473b',
-  focus: '#d97757',
+  bg: '#f6f7f9', edge: 'rgba(74,83,101,.18)', edgeHot: '#3b4cca',
+  label: '#636d80', labelHot: '#121620', node: '#636d80', nodeHot: '#121620',
+  focus: '#3b4cca',
 };
 function refreshPalette() {
   const el = rootRef.value;
   palette = {
-    bg: cssVar(el, '--bg', app.dark ? '#141413' : '#f7f5ef'),
-    edge: cssVar(el, '--chart-edge', app.dark ? 'rgba(236,229,214,.14)' : 'rgba(122,106,78,.18)'),
-    edgeHot: cssVar(el, '--chart-edge-hot', app.dark ? '#e08a6a' : '#d97757'),
-    label: cssVar(el, '--chart-label', app.dark ? '#837d71' : '#736e60'),
-    labelHot: cssVar(el, '--chart-label-hot', app.dark ? '#e9e5da' : '#1f1e1b'),
-    node: cssVar(el, '--chart-node', app.dark ? '#b3ada0' : '#7a7466'),
-    nodeHot: cssVar(el, '--chart-node-hot', app.dark ? '#e9e5da' : '#4c473b'),
-    focus: cssVar(el, '--chart-focus', app.dark ? '#e08a6a' : '#d97757'),
+    bg: cssVar(el, '--bg', app.dark ? '#0e1116' : '#f6f7f9'),
+    edge: cssVar(el, '--chart-edge', app.dark ? 'rgba(166,176,195,.14)' : 'rgba(74,83,101,.18)'),
+    edgeHot: cssVar(el, '--chart-edge-hot', app.dark ? '#6b7eff' : '#3b4cca'),
+    label: cssVar(el, '--chart-label', app.dark ? '#8490a6' : '#636d80'),
+    labelHot: cssVar(el, '--chart-label-hot', app.dark ? '#e9edf5' : '#121620'),
+    node: cssVar(el, '--chart-node', app.dark ? '#a6b0c3' : '#636d80'),
+    nodeHot: cssVar(el, '--chart-node-hot', app.dark ? '#e9edf5' : '#121620'),
+    focus: cssVar(el, '--chart-focus', app.dark ? '#6b7eff' : '#3b4cca'),
   };
   labelWidthCache.clear();
 }
