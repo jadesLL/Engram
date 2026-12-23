@@ -45,51 +45,83 @@ const MAIN = path.resolve(__dirname, '..');
 const REPO = path.resolve(MAIN, '..');
 
 // ---------------------------------------------------------------- 几何（唯一定义）
-// 设计坐标系 100 × 100，中心 (50, 50)。所有产物都由这些常量推导。
+// 设计坐标系 100 × 100，中心 (50, 50)。所有产物（SVG 与 @napi-rs/canvas）均由以下常量推导。
 //
-// 硬约束（曾经踩过，2026-10-01 用户报障「首页 logo 显示不全」）：知识核必须完整落在
-// 轨道环的内孔里（coreR ≤ orbitRy − orbitStroke/2），电子也必须压在环带上而不是吃掉它
-// （electronR ≲ orbitStroke/2 + 环带宽度的可见余量）。核心一旦比内孔大，就会把环带
-// 遮断：UI 尺寸（24–52px）下环看起来是断的 / 只剩半个 C 形——大尺寸（512px 图标）反而
-// 看不出来，所以只在手机与桌面界面暴露。改几何前先跑 assertGeometry()。
+// 2026-12 方案 A2「柔和渐细轨 + 立体光感超椭圆」：
+// - 轨道由 -28° 抬陡至 -42°，彻底去除 16–32px 下的「眼睛」错觉；
+// - 用纯数学封闭渐细丝带（前弧 8.2 → 后弧 5.6）+ 对称半圆封口净空替代粗暗描边与 SVG mask，
+//   杜绝接缝叠印、电子旁硬切凹口，并保证 SVG 与 Canvas 双管线像素级一致；
+// - 硬约束：核心半径必须严格小于最宽处的环内孔（coreR ≤ orbitRy − orbitWStart/2），
+//   16px 下核与环仍保有近 1px 清晰分离；后弧最细处 ≥ 4.0，小尺寸下不断裂。
 const G = {
-  orbitRx: 36, // 轨道椭圆长半轴
-  orbitRy: 15.5, // 轨道椭圆短半轴
-  orbitStroke: 8.5, // 轨道环线宽
-  orbitAngle: -28, // 轨道倾角（度）
-  coreR: 11, // 知识核半径（必须 ≤ orbitRy − orbitStroke/2 = 11.25）
-  electronR: 6, // 电子半径：珠子直径略大于环宽，落在环上、不遮断环带
-  electronAngle: -33, // 电子在椭圆上的参数角（度）——保证严格落在环上
-  plateR: 22, // 盒装底圆角半径（占 100 的比例）
-  plateStroke: 1.6, // 盒装底描边宽
+  orbitRx: 31.8, // 轨道椭圆长半轴
+  orbitRy: 19.2, // 轨道椭圆短半轴
+  orbitWStart: 8.2, // 前弧饱满宽度（电子右下侧起点）
+  orbitWEnd: 5.6, // 后弧柔和收细宽度（电子左上侧终点，16px 依然清晰）
+  orbitAngle: -42, // 轨道倾角（度）
+  orbitSteps: 120, // 丝带主弧采样段数（弦矢高 < 0.015，512px 下仍完全平滑且保持 SVG 轻巧）
+  capSteps: 10, // 两端半圆封口采样段数（SVG/Canvas 共用同一套多边形点，零弧旗标歧义）
+  coreR: 9.2, // 知识核半径（内孔短半轴 = 15.1，留足 5.9 净空 ≈ 16px 下 0.94px）
+  electronR: 6.2, // 电子卫星半径（略小于核心，主次分明）
+  electronAngle: -34, // 电子在椭圆上的参数角（度，约 12:30 顶点附近）
+  electronGap: 3.8, // 电子边缘与丝带两端半圆封口间的对称净空
+  squircleC: 27.5, // 超椭圆曲率起点（接近 iOS 连续曲率 squircle）
+  squircleK: 5.6, // 超椭圆控制点内收量（n ≈ 4.6）
+  plateRimWidth: 2.4, // 贴边玻璃高光描边宽（经外轮廓 clip 后向内可见 1.2，杜绝外缘贴纸细边）
 };
 
-/** 几何自检：环必须完整可见（核心不越出内孔、电子不吃掉整条环带） */
+/** 几何自检：核心不越出内孔、后弧不至过细、电子与弧端保持对称净空 */
 function assertGeometry() {
-  const holeMinor = G.orbitRy - G.orbitStroke / 2;
+  const holeMinor = G.orbitRy - G.orbitWStart / 2;
   if (G.coreR > holeMinor) {
     throw new Error(
       `知识核 r=${G.coreR} 大于环内孔短半轴 ${holeMinor}：核心会遮断环带，UI 尺寸下 logo 显示不全`,
     );
   }
-  if (G.electronR > G.orbitStroke) {
+  if (G.electronR > G.orbitWStart) {
     throw new Error(
-      `电子 r=${G.electronR} 超过环宽 ${G.orbitStroke}：珠子会吃掉整个环带`,
+      `电子 r=${G.electronR} 超过前弧宽 ${G.orbitWStart}：比例失衡`,
     );
+  }
+  if (G.orbitWEnd < 4) {
+    throw new Error(`后弧最细宽 ${G.orbitWEnd} 过窄：16px 下后半轨道易断裂`);
+  }
+  if (G.electronGap < 2.5) {
+    throw new Error(`电子净空 ${G.electronGap} 过窄：小尺寸下珠子会与弧端粘连`);
   }
 }
 assertGeometry();
 
-// 轨道渐变沿椭圆主轴方向（局部坐标）
-const ORBIT_GRAD = { x1: -26, y1: 26, x2: 26, y2: -26 };
-// 知识核渐变沿对角线（局部坐标）
-const CORE_GRAD = { x1: -9.75, y1: -9.75, x2: 9.75, y2: 9.75 };
+// 轨道渐变（椭圆局部坐标系 [-rx..rx, -ry..ry]）：右下前弧亮白 → 左上后弧冰青微透
+const ORBIT_GRAD = { x1: 26, y1: 14, x2: -18, y2: -18 };
+// 知识核渐变（设计坐标系相对中心）：微弱球面受光层次
+const CORE_GRAD = { x1: -6.5, y1: -8.5, x2: 6.5, y2: 8.5 };
+
+function ellipsePoint(deg) {
+  const r = (deg * Math.PI) / 180;
+  return [G.orbitRx * Math.cos(r), G.orbitRy * Math.sin(r)];
+}
+
+function ellipseBasis(deg) {
+  const r = (deg * Math.PI) / 180;
+  // 切向量 tangent = (-rx sin t, ry cos t)；外法向量 normal = (ry cos t, rx sin t)
+  const tx = -G.orbitRx * Math.sin(r);
+  const ty = G.orbitRy * Math.cos(r);
+  const tLen = Math.hypot(tx, ty);
+  const nx = G.orbitRy * Math.cos(r);
+  const ny = G.orbitRx * Math.sin(r);
+  const nLen = Math.hypot(nx, ny);
+  return {
+    tx: tx / tLen,
+    ty: ty / tLen,
+    nx: nx / nLen,
+    ny: ny / nLen,
+  };
+}
 
 /** 电子坐标：椭圆参数点 → 按轨道倾角旋转 → 中心相对坐标 */
 function electronPoint() {
-  const t = (G.electronAngle * Math.PI) / 180;
-  const lx = G.orbitRx * Math.cos(t);
-  const ly = G.orbitRy * Math.sin(t);
+  const [lx, ly] = ellipsePoint(G.electronAngle);
   const a = (G.orbitAngle * Math.PI) / 180;
   return {
     x: lx * Math.cos(a) - ly * Math.sin(a),
@@ -97,38 +129,171 @@ function electronPoint() {
   };
 }
 
+/** 沿椭圆按欧氏距离求与电子中心相距 targetDist 的参数角（dir=+1/-1） */
+function findGapAngle(targetDist, dir) {
+  const [ex, ey] = ellipsePoint(G.electronAngle);
+  let deg = G.electronAngle;
+  for (let i = 0; i < 400; i++) {
+    deg += dir * 0.25;
+    const [px, py] = ellipsePoint(deg);
+    if (Math.hypot(px - ex, py - ey) >= targetDist) return deg;
+  }
+  return G.electronAngle + dir * 20;
+}
+
+/** 丝带宽度随弧度 u ∈ [0, 1] 的平滑余弦收束曲线（前弧饱满、后弧柔细、全程无折角） */
+function ribbonWidthAt(u) {
+  const eased = 0.5 - 0.5 * Math.cos(Math.PI * Math.pow(u, 1.25));
+  return G.orbitWStart + (G.orbitWEnd - G.orbitWStart) * eased;
+}
+
+/** 计算封闭渐细丝带的全部顶点（含两端向外半圆封口），供 SVG 与 Canvas 共用 */
+function buildRibbonPoints() {
+  const startDeg = findGapAngle(G.electronR + G.electronGap + G.orbitWStart / 2, 1);
+  const endDeg = findGapAngle(G.electronR + G.electronGap + G.orbitWEnd / 2, -1) + 360;
+  const outer = [];
+  const inner = [];
+  for (let i = 0; i <= G.orbitSteps; i++) {
+    const u = i / G.orbitSteps;
+    const deg = startDeg + (endDeg - startDeg) * u;
+    const [px, py] = ellipsePoint(deg);
+    const { nx, ny } = ellipseBasis(deg);
+    const hw = ribbonWidthAt(u) / 2;
+    outer.push([px + nx * hw, py + ny * hw]);
+    inner.push([px - nx * hw, py - ny * hw]);
+  }
+  const endCap = [];
+  {
+    const [px, py] = ellipsePoint(endDeg);
+    const { nx, ny, tx, ty } = ellipseBasis(endDeg);
+    const r = G.orbitWEnd / 2;
+    for (let i = 1; i < G.capSteps; i++) {
+      const a = (i / G.capSteps) * Math.PI; // 0=+normal → π/2=+tangent → π=-normal
+      const cn = Math.cos(a);
+      const ct = Math.sin(a);
+      endCap.push([px + (nx * cn + tx * ct) * r, py + (ny * cn + ty * ct) * r]);
+    }
+  }
+  const startCap = [];
+  {
+    const [px, py] = ellipsePoint(startDeg);
+    const { nx, ny, tx, ty } = ellipseBasis(startDeg);
+    const r = G.orbitWStart / 2;
+    for (let i = 1; i < G.capSteps; i++) {
+      const a = Math.PI + (i / G.capSteps) * Math.PI; // π=-normal → 3π/2=-tangent → 2π=+normal
+      const cn = Math.cos(a);
+      const ct = Math.sin(a);
+      startCap.push([px + (nx * cn + tx * ct) * r, py + (ny * cn + ty * ct) * r]);
+    }
+  }
+  return [...outer, ...endCap, ...inner.reverse(), ...startCap];
+}
+const RIBBON_POINTS = buildRibbonPoints();
+
+/** 超椭圆轮廓（100×100 设计坐标；缩放系数由调用方乘入） */
+function squircleCommands(size = 100) {
+  const s = size;
+  const c = (s * G.squircleC) / 100;
+  const k = (s * G.squircleK) / 100;
+  return { s, c, k };
+}
+
+function squircleSvgPath(size = 100) {
+  const { s, c, k } = squircleCommands(size);
+  const f = (v) => n(v);
+  return [
+    `M ${f(c)} 0`,
+    `L ${f(s - c)} 0`,
+    `C ${f(s - k)} 0 ${f(s)} ${f(k)} ${f(s)} ${f(c)}`,
+    `L ${f(s)} ${f(s - c)}`,
+    `C ${f(s)} ${f(s - k)} ${f(s - k)} ${f(s)} ${f(s - c)} ${f(s)}`,
+    `L ${f(c)} ${f(s)}`,
+    `C ${f(k)} ${f(s)} 0 ${f(s - k)} 0 ${f(s - c)}`,
+    `L 0 ${f(c)}`,
+    `C 0 ${f(k)} ${f(k)} 0 ${f(c)} 0`,
+    'Z',
+  ].join(' ');
+}
+
 // ---------------------------------------------------------------- 配色（唯一定义）
-// 2026-12 用户确认：盒装品牌图标永久锁定为「信捷蓝白底」（匹配信捷官网亮蓝 #00A4FF 主题），
-// light / dark 两个变体输出完全一致的蓝白盒装图标，不再随界面主题切换或后续改版变更。
+// 2026-12 用户确认：盒装品牌图标永久锁定为「信捷蓝立体光感超椭圆 + 柔和渐细单轨道」
+// （核心色相保持信捷官网亮蓝 #00A4FF），light / dark 两个变体输出完全一致的蓝白盒装图标，
+// 不再随界面主题切换变更；仅无底透明标志（mark-light / mark-dark）按所在底色保障对比度。
 const LOCKED_BLUE_ICON = {
-  plate: ['#00A4FF', '#0077C8'],
-  plateRing: 'rgba(255,255,255,0.28)',
-  plateRingCss: 'rgba(255, 255, 255, 0.28)',
-  orbit: ['#FFFFFF', '#E6F6FF'],
-  core: ['#FFFFFF', '#F0FAFF'],
+  // 底部 Android 自适应纯色兜底与主梯度
+  plateBase: '#0077C8',
+  plateStops: [
+    { offset: 0, color: '#22BDFF', opacity: 1 },
+    { offset: 0.46, color: '#009CF6', opacity: 1 },
+    { offset: 1, color: '#005EB8', opacity: 1 },
+  ],
+  plateSheen: {
+    cx: 24,
+    cy: 10,
+    r: 70,
+    stops: [
+      { offset: 0, color: '#FFFFFF', opacity: 0.24 },
+      { offset: 0.52, color: '#FFFFFF', opacity: 0.05 },
+      { offset: 1, color: '#FFFFFF', opacity: 0 },
+    ],
+  },
+  plateDepth: {
+    cx: 80,
+    cy: 94,
+    r: 62,
+    stops: [
+      { offset: 0, color: '#003670', opacity: 0.26 },
+      { offset: 1, color: '#003670', opacity: 0 },
+    ],
+  },
+  plateRim: [
+    { offset: 0, color: '#FFFFFF', opacity: 0.42 },
+    { offset: 0.32, color: '#FFFFFF', opacity: 0.14 },
+    { offset: 0.72, color: '#FFFFFF', opacity: 0.02 },
+    { offset: 1, color: '#002A5C', opacity: 0.24 },
+  ],
+  orbitStops: [
+    { offset: 0, color: '#FFFFFF', opacity: 1 },
+    { offset: 0.52, color: '#FFFFFF', opacity: 0.96 },
+    { offset: 1, color: '#CBEFFF', opacity: 0.78 },
+  ],
+  coreStops: [
+    { offset: 0, color: '#FFFFFF', opacity: 1 },
+    { offset: 1, color: '#EBF8FF', opacity: 1 },
+  ],
   electron: '#FFFFFF',
-  electronStroke: '#005082',
-  electronStrokeWidth: 2.6, // 1.4 在 32px ICO 帧只有 0.45px，肉眼等于没有；2.6 起桌面小尺寸才可见
 };
 
 const VARIANTS = {
-  // 亮色版：信捷蓝白底固定盒装图标 + 透明标志（浅底用信捷蓝渐变）
+  // 亮色版：信捷蓝立体光感超椭圆盒装图标 + 透明标志（浅底用信捷蓝渐细丝带）
   light: {
     ...LOCKED_BLUE_ICON,
-    markOrbit: ['#00A4FF', '#006FB8'],
-    markCore: ['#00A4FF', '#006FB8'],
-    markElectron: '#FFFFFF',
-    markElectronStroke: '#005082',
+    markOrbitStops: [
+      { offset: 0, color: '#008CE6', opacity: 1 },
+      { offset: 0.52, color: '#009CF6', opacity: 0.96 },
+      { offset: 1, color: '#35B3FF', opacity: 0.78 },
+    ],
+    markCoreStops: [
+      { offset: 0, color: '#009EF8', opacity: 1 },
+      { offset: 1, color: '#0077C8', opacity: 1 },
+    ],
+    markElectron: '#008CE6',
     wordmark: '#121620',
     tagline: '#636D80',
   },
   // 暗色版：盒装图标与亮色完全一致（永久锁定信捷蓝白底）；仅透明标志在深底启动页上保留亮白配色
   dark: {
     ...LOCKED_BLUE_ICON,
-    markOrbit: ['#FFFFFF', '#9EEAF9'],
-    markCore: ['#FFFFFF', '#D6F5FE'],
+    markOrbitStops: [
+      { offset: 0, color: '#FFFFFF', opacity: 1 },
+      { offset: 0.52, color: '#FFFFFF', opacity: 0.96 },
+      { offset: 1, color: '#9EEAF9', opacity: 0.78 },
+    ],
+    markCoreStops: [
+      { offset: 0, color: '#FFFFFF', opacity: 1 },
+      { offset: 1, color: '#DFF5FE', opacity: 1 },
+    ],
     markElectron: '#FFFFFF',
-    markElectronStroke: '#005082',
     wordmark: '#FFFFFF',
     tagline: '#C6CEDB',
   },
@@ -141,39 +306,92 @@ const n = (value) => {
   const rounded = Math.round(value * 1000) / 1000;
   return String(rounded);
 };
+const f2 = (value) => value.toFixed(2);
 
-function svgHeader(title) {
+function hexToRgba(hex, alpha = 1) {
+  const h = hex.replace('#', '');
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function svgHeader() {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!-- ${GEN_NOTE} -->\n`;
 }
 
-function defsBlock(variant, uid, unplated = false) {
-  const v = VARIANTS[variant];
-  const orbit = unplated ? v.markOrbit : v.orbit;
-  const core = unplated ? v.markCore : v.core;
-  return `  <defs>
-    <linearGradient id="${uid}-orbit" gradientUnits="userSpaceOnUse" x1="${n(50 + ORBIT_GRAD.x1)}" y1="${n(50 + ORBIT_GRAD.y1)}" x2="${n(50 + ORBIT_GRAD.x2)}" y2="${n(50 + ORBIT_GRAD.y2)}">
-      <stop offset="0" stop-color="${orbit[0]}"/>
-      <stop offset="1" stop-color="${orbit[1]}"/>
-    </linearGradient>
-    <linearGradient id="${uid}-core" gradientUnits="userSpaceOnUse" x1="${n(50 + CORE_GRAD.x1)}" y1="${n(50 + CORE_GRAD.y1)}" x2="${n(50 + CORE_GRAD.x2)}" y2="${n(50 + CORE_GRAD.y2)}">
-      <stop offset="0" stop-color="${core[0]}"/>
-      <stop offset="1" stop-color="${core[1]}"/>
-    </linearGradient>`;
+function svgStops(stops) {
+  return stops
+    .map((s) => {
+      const op = s.opacity !== undefined && s.opacity !== 1 ? ` stop-opacity="${n(s.opacity)}"` : '';
+      return `      <stop offset="${n(s.offset)}" stop-color="${s.color}"${op}/>`;
+    })
+    .join('\n');
 }
 
-function markShapes(variant, uid, indent, unplated = false) {
+function ribbonSvgPath() {
+  const [first, ...rest] = RIBBON_POINTS;
+  return `M ${f2(first[0])} ${f2(first[1])} ` + rest.map(([x, y]) => `L ${f2(x)} ${f2(y)}`).join(' ') + ' Z';
+}
+const RIBBON_SVG_PATH = ribbonSvgPath();
+const SQUIRCLE_SVG_PATH = squircleSvgPath(100);
+
+function plateDefsBlock(variant, uid) {
+  const v = VARIANTS[variant];
+  return [
+    `    <linearGradient id="${uid}-bg" gradientUnits="userSpaceOnUse" x1="10" y1="0" x2="90" y2="100">`,
+    svgStops(v.plateStops),
+    '    </linearGradient>',
+    `    <radialGradient id="${uid}-sheen" gradientUnits="userSpaceOnUse" cx="${v.plateSheen.cx}" cy="${v.plateSheen.cy}" r="${v.plateSheen.r}">`,
+    svgStops(v.plateSheen.stops),
+    '    </radialGradient>',
+    `    <radialGradient id="${uid}-depth" gradientUnits="userSpaceOnUse" cx="${v.plateDepth.cx}" cy="${v.plateDepth.cy}" r="${v.plateDepth.r}">`,
+    svgStops(v.plateDepth.stops),
+    '    </radialGradient>',
+    `    <linearGradient id="${uid}-rim" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="100">`,
+    svgStops(v.plateRim),
+    '    </linearGradient>',
+    `    <clipPath id="${uid}-clip">`,
+    `      <path d="${SQUIRCLE_SVG_PATH}"/>`,
+    '    </clipPath>',
+  ].join('\n');
+}
+
+function plateShapes(uid, indent = '  ') {
+  return [
+    `${indent}<path d="${SQUIRCLE_SVG_PATH}" fill="url(#${uid}-bg)"/>`,
+    `${indent}<path d="${SQUIRCLE_SVG_PATH}" fill="url(#${uid}-sheen)"/>`,
+    `${indent}<path d="${SQUIRCLE_SVG_PATH}" fill="url(#${uid}-depth)"/>`,
+    `${indent}<g clip-path="url(#${uid}-clip)">`,
+    `${indent}  <path d="${SQUIRCLE_SVG_PATH}" fill="none" stroke="url(#${uid}-rim)" stroke-width="${n(G.plateRimWidth)}"/>`,
+    `${indent}</g>`,
+  ].join('\n');
+}
+
+function markDefsBlock(variant, uid, unplated = false) {
+  const v = VARIANTS[variant];
+  const orbitStops = unplated ? v.markOrbitStops : v.orbitStops;
+  const coreStops = unplated ? v.markCoreStops : v.coreStops;
+  return [
+    `    <linearGradient id="${uid}-orbit" gradientUnits="userSpaceOnUse" x1="${ORBIT_GRAD.x1}" y1="${ORBIT_GRAD.y1}" x2="${ORBIT_GRAD.x2}" y2="${ORBIT_GRAD.y2}">`,
+    svgStops(orbitStops),
+    '    </linearGradient>',
+    `    <linearGradient id="${uid}-core" gradientUnits="userSpaceOnUse" x1="${n(50 + CORE_GRAD.x1)}" y1="${n(50 + CORE_GRAD.y1)}" x2="${n(50 + CORE_GRAD.x2)}" y2="${n(50 + CORE_GRAD.y2)}">`,
+    svgStops(coreStops),
+    '    </linearGradient>',
+  ].join('\n');
+}
+
+function markShapes(variant, uid, indent = '  ', unplated = false) {
   const el = electronPoint();
-  const pad = indent || '  ';
   const v = VARIANTS[variant];
   const elFill = unplated ? v.markElectron : v.electron;
-  const elStrokeColor = unplated ? v.markElectronStroke : v.electronStroke;
-  const electronStroke = elStrokeColor
-    ? ` stroke="${elStrokeColor}" stroke-width="${n(v.electronStrokeWidth || 1.4)}"`
-    : '';
   return [
-    `${pad}<ellipse cx="50" cy="50" rx="${n(G.orbitRx)}" ry="${n(G.orbitRy)}" fill="none" stroke="url(#${uid}-orbit)" stroke-width="${n(G.orbitStroke)}" transform="rotate(${n(G.orbitAngle)} 50 50)"/>`,
-    `${pad}<circle cx="${n(50 + el.x)}" cy="${n(50 + el.y)}" r="${n(G.electronR)}" fill="${elFill}"${electronStroke}/>`,
-    `${pad}<circle cx="50" cy="50" r="${n(G.coreR)}" fill="url(#${uid}-core)"/>`,
+    `${indent}<g transform="translate(50 50) rotate(${n(G.orbitAngle)})">`,
+    `${indent}  <path d="${RIBBON_SVG_PATH}" fill="url(#${uid}-orbit)"/>`,
+    `${indent}</g>`,
+    `${indent}<circle cx="${n(50 + el.x)}" cy="${n(50 + el.y)}" r="${n(G.electronR)}" fill="${elFill}"/>`,
+    `${indent}<circle cx="50" cy="50" r="${n(G.coreR)}" fill="url(#${uid}-core)"/>`,
   ].join('\n');
 }
 
@@ -184,7 +402,8 @@ function markSvg(variant) {
     svgHeader(),
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" role="img" aria-label="Engram">`,
     '  <title>Engram</title>',
-    defsBlock(variant, uid, true),
+    '  <defs>',
+    markDefsBlock(variant, uid, true),
     '  </defs>',
     markShapes(variant, uid, '  ', true),
     '</svg>',
@@ -192,63 +411,39 @@ function markSvg(variant) {
   ].join('\n');
 }
 
-/** 盒装图标（圆角底 + 描边 + 品牌图形） */
+/** 盒装图标（立体光感超椭圆 + 柔和渐细单轨道） */
 function iconSvg(variant) {
-  const v = VARIANTS[variant];
   const uid = `engram-${variant}`;
-  const inset = G.plateStroke / 2;
   return [
     svgHeader(),
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" role="img" aria-label="Engram">`,
     '  <title>Engram</title>',
-    defsBlock(variant, uid),
-    `    <linearGradient id="${uid}-plate" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="${v.plate[0]}"/>
-      <stop offset="1" stop-color="${v.plate[1]}"/>
-    </linearGradient>`,
+    '  <defs>',
+    plateDefsBlock(variant, uid),
+    markDefsBlock(variant, uid),
     '  </defs>',
-    `  <rect width="100" height="100" rx="${n(G.plateR)}" fill="url(#${uid}-plate)"/>`,
-    `  <rect x="${n(inset)}" y="${n(inset)}" width="${n(100 - G.plateStroke)}" height="${n(100 - G.plateStroke)}" rx="${n(G.plateR - inset)}" fill="none" stroke="${v.plateRingCss}" stroke-width="${n(G.plateStroke)}"/>`,
+    plateShapes(uid),
     markShapes(variant, uid),
     '</svg>',
     '',
   ].join('\n');
 }
 
-/** 图标 + 字标横排（460×120） */
+/** 图标 + 字标横排（460×120，直接复用盒装底盘与图形定义） */
 function lockupSvg(variant) {
   const v = VARIANTS[variant];
   const uid = `engram-${variant}-lockup`;
-  const el = electronPoint();
-  const box = 88;
-  const boxX = 16;
-  const boxY = 16;
-  const scale = box / 100;
-  const inset = (G.plateStroke * scale) / 2;
   return [
     svgHeader(),
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 120" width="460" height="120" role="img" aria-label="Engram">`,
     '  <title>Engram</title>',
     '  <defs>',
-    `    <linearGradient id="${uid}-plate" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="${v.plate[0]}"/>
-      <stop offset="1" stop-color="${v.plate[1]}"/>
-    </linearGradient>`,
-    `    <linearGradient id="${uid}-orbit" gradientUnits="userSpaceOnUse" x1="${n(ORBIT_GRAD.x1)}" y1="${n(ORBIT_GRAD.y1)}" x2="${n(ORBIT_GRAD.x2)}" y2="${n(ORBIT_GRAD.y2)}">
-      <stop offset="0" stop-color="${v.orbit[0]}"/>
-      <stop offset="1" stop-color="${v.orbit[1]}"/>
-    </linearGradient>`,
-    `    <linearGradient id="${uid}-core" gradientUnits="userSpaceOnUse" x1="${n(CORE_GRAD.x1)}" y1="${n(CORE_GRAD.y1)}" x2="${n(CORE_GRAD.x2)}" y2="${n(CORE_GRAD.y2)}">
-      <stop offset="0" stop-color="${v.core[0]}"/>
-      <stop offset="1" stop-color="${v.core[1]}"/>
-    </linearGradient>`,
+    plateDefsBlock(variant, uid),
+    markDefsBlock(variant, uid),
     '  </defs>',
-    `  <rect x="${n(boxX)}" y="${n(boxY)}" width="${n(box)}" height="${n(box)}" rx="${n((G.plateR * box) / 100)}" fill="url(#${uid}-plate)"/>`,
-    `  <rect x="${n(boxX + inset)}" y="${n(boxY + inset)}" width="${n(box - G.plateStroke * scale)}" height="${n(box - G.plateStroke * scale)}" rx="${n((G.plateR * box) / 100 - inset)}" fill="none" stroke="${v.plateRingCss}" stroke-width="${n(G.plateStroke * scale)}"/>`,
-    `  <g transform="translate(${n(boxX + box / 2)} ${n(boxY + box / 2)}) scale(${n(scale)})">`,
-    `    <ellipse cx="0" cy="0" rx="${n(G.orbitRx)}" ry="${n(G.orbitRy)}" fill="none" stroke="url(#${uid}-orbit)" stroke-width="${n(G.orbitStroke)}" transform="rotate(${n(G.orbitAngle)})"/>`,
-    `    <circle cx="${n(el.x)}" cy="${n(el.y)}" r="${n(G.electronR)}" fill="${v.electron}"${v.electronStroke ? ` stroke="${v.electronStroke}" stroke-width="${n(v.electronStrokeWidth || 1.4)}"` : ''}/>`,
-    `    <circle cx="0" cy="0" r="${n(G.coreR)}" fill="url(#${uid}-core)"/>`,
+    '  <g transform="translate(16 16) scale(0.88)">',
+    plateShapes(uid, '    '),
+    markShapes(variant, uid, '    '),
     '  </g>',
     `  <text x="126" y="66" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, PingFang SC, Microsoft YaHei, sans-serif" font-size="46" font-weight="700" letter-spacing="-0.6" fill="${v.wordmark}">Engram</text>`,
     `  <text x="128" y="94" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, PingFang SC, Microsoft YaHei, sans-serif" font-size="15" letter-spacing="0.2" fill="${v.tagline}">LLM 原生个人知识库</text>`,
@@ -284,76 +479,123 @@ function loadCanvas() {
   process.exit(1);
 }
 
-function roundRectPath(ctx, x, y, w, h, r) {
-  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+function addStops(gradient, stops) {
+  for (const s of stops) {
+    gradient.addColorStop(s.offset, hexToRgba(s.color, s.opacity === undefined ? 1 : s.opacity));
+  }
+}
+
+function traceSquircle(ctx, size) {
+  const { s, c, k } = squircleCommands(size);
   ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.lineTo(x + w - rr, y);
-  ctx.arcTo(x + w, y, x + w, y + rr, rr);
-  ctx.lineTo(x + w, y + h - rr);
-  ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
-  ctx.lineTo(x + rr, y + h);
-  ctx.arcTo(x, y + h, x, y + h - rr, rr);
-  ctx.lineTo(x, y + rr);
-  ctx.arcTo(x, y, x + rr, y, rr);
+  ctx.moveTo(c, 0);
+  ctx.lineTo(s - c, 0);
+  ctx.bezierCurveTo(s - k, 0, s, k, s, c);
+  ctx.lineTo(s, s - c);
+  ctx.bezierCurveTo(s, s - k, s - k, s, s - c, s);
+  ctx.lineTo(c, s);
+  ctx.bezierCurveTo(k, s, 0, s - k, 0, s - c);
+  ctx.lineTo(0, c);
+  ctx.bezierCurveTo(0, k, k, 0, c, 0);
   ctx.closePath();
 }
 
-/** 画盒装底（圆角 + 渐变 + 描边） */
-function paintPlate(ctx, size, variant) {
+/** 用当前已 trace 好的闭合轮廓填充 3 层立体光感底盘并裁切贴边玻璃高光 */
+function fillOpticalPlate(ctx, size, variant, traceFn) {
   const v = VARIANTS[variant];
-  const r = (size * G.plateR) / 100;
-  const gradient = ctx.createLinearGradient(0, 0, 0, size);
-  gradient.addColorStop(0, v.plate[0]);
-  gradient.addColorStop(1, v.plate[1]);
-  roundRectPath(ctx, 0, 0, size, size, r);
-  ctx.fillStyle = gradient;
+  const unit = size / 100;
+
+  // 1) 斜向信捷蓝主渐变
+  const bg = ctx.createLinearGradient(10 * unit, 0, 90 * unit, 100 * unit);
+  addStops(bg, v.plateStops);
+  traceFn();
+  ctx.fillStyle = bg;
   ctx.fill();
 
-  const strokeWidth = Math.max(1, (size * G.plateStroke) / 100);
-  roundRectPath(ctx, strokeWidth / 2, strokeWidth / 2, size - strokeWidth, size - strokeWidth, Math.max(0, r - strokeWidth / 2));
-  ctx.strokeStyle = v.plateRing;
-  ctx.lineWidth = strokeWidth;
+  // 2) 左上柔光
+  const sheen = ctx.createRadialGradient(
+    v.plateSheen.cx * unit,
+    v.plateSheen.cy * unit,
+    0,
+    v.plateSheen.cx * unit,
+    v.plateSheen.cy * unit,
+    v.plateSheen.r * unit,
+  );
+  addStops(sheen, v.plateSheen.stops);
+  traceFn();
+  ctx.fillStyle = sheen;
+  ctx.fill();
+
+  // 3) 右下暗部景深
+  const depth = ctx.createRadialGradient(
+    v.plateDepth.cx * unit,
+    v.plateDepth.cy * unit,
+    0,
+    v.plateDepth.cx * unit,
+    v.plateDepth.cy * unit,
+    v.plateDepth.r * unit,
+  );
+  addStops(depth, v.plateDepth.stops);
+  traceFn();
+  ctx.fillStyle = depth;
+  ctx.fill();
+
+  // 4) 贴边玻璃高光（严格裁切到轮廓内，杜绝外缘青色贴纸细边）
+  ctx.save();
+  traceFn();
+  ctx.clip();
+  const rim = ctx.createLinearGradient(0, 0, 0, size);
+  addStops(rim, v.plateRim);
+  traceFn();
+  ctx.strokeStyle = rim;
+  ctx.lineWidth = G.plateRimWidth * unit;
   ctx.stroke();
+  ctx.restore();
 }
 
-/** 画品牌图形；unit = 每个设计单位的像素数 */
+/** 画立体光感超椭圆盒装底 */
+function paintPlate(ctx, size, variant) {
+  fillOpticalPlate(ctx, size, variant, () => traceSquircle(ctx, size));
+}
+
+/** 画品牌图形（与 SVG 共用同一组 RIBBON_POINTS）；unit = 每个设计单位的像素数 */
 function paintMark(ctx, unit, variant, unplated = false) {
   const v = VARIANTS[variant];
-  const orbit = unplated ? v.markOrbit : v.orbit;
-  const core = unplated ? v.markCore : v.core;
+  const orbitStops = unplated ? v.markOrbitStops : v.orbitStops;
+  const coreStops = unplated ? v.markCoreStops : v.coreStops;
   const elFill = unplated ? v.markElectron : v.electron;
-  const elStrokeColor = unplated ? v.markElectronStroke : v.electronStroke;
   const el = electronPoint();
+
   ctx.save();
   ctx.scale(unit, unit);
 
-  const orbitGradient = ctx.createLinearGradient(ORBIT_GRAD.x1, ORBIT_GRAD.y1, ORBIT_GRAD.x2, ORBIT_GRAD.y2);
-  orbitGradient.addColorStop(0, orbit[0]);
-  orbitGradient.addColorStop(1, orbit[1]);
+  // 渐细丝带轨道（纯封闭填充，与 SVG 逐点同构）
+  ctx.save();
+  ctx.rotate((G.orbitAngle * Math.PI) / 180);
+  const orbitGrad = ctx.createLinearGradient(ORBIT_GRAD.x1, ORBIT_GRAD.y1, ORBIT_GRAD.x2, ORBIT_GRAD.y2);
+  addStops(orbitGrad, orbitStops);
   ctx.beginPath();
-  ctx.ellipse(0, 0, G.orbitRx, G.orbitRy, (G.orbitAngle * Math.PI) / 180, 0, Math.PI * 2);
-  ctx.strokeStyle = orbitGradient;
-  ctx.lineWidth = G.orbitStroke;
-  ctx.stroke();
+  ctx.moveTo(RIBBON_POINTS[0][0], RIBBON_POINTS[0][1]);
+  for (let i = 1; i < RIBBON_POINTS.length; i++) {
+    ctx.lineTo(RIBBON_POINTS[i][0], RIBBON_POINTS[i][1]);
+  }
+  ctx.closePath();
+  ctx.fillStyle = orbitGrad;
+  ctx.fill();
+  ctx.restore();
 
+  // 轨道卫星电子（无暗描边，靠对称净空产生通透感）
   ctx.beginPath();
   ctx.arc(el.x, el.y, G.electronR, 0, Math.PI * 2);
   ctx.fillStyle = elFill;
   ctx.fill();
-  // 与 SVG 管线对齐：纸珠必须有墨描边，否则小尺寸 ICO/PNG 里珠子融进纸底
-  if (elStrokeColor) {
-    ctx.strokeStyle = elStrokeColor;
-    ctx.lineWidth = v.electronStrokeWidth || 1.4;
-    ctx.stroke();
-  }
 
-  const coreGradient = ctx.createLinearGradient(CORE_GRAD.x1, CORE_GRAD.y1, CORE_GRAD.x2, CORE_GRAD.y2);
-  coreGradient.addColorStop(0, core[0]);
-  coreGradient.addColorStop(1, core[1]);
+  // 中心知识核（微弱受光渐变）
+  const coreGrad = ctx.createLinearGradient(CORE_GRAD.x1, CORE_GRAD.y1, CORE_GRAD.x2, CORE_GRAD.y2);
+  addStops(coreGrad, coreStops);
   ctx.beginPath();
   ctx.arc(0, 0, G.coreR, 0, Math.PI * 2);
-  ctx.fillStyle = coreGradient;
+  ctx.fillStyle = coreGrad;
   ctx.fill();
 
   ctx.restore();
@@ -555,7 +797,7 @@ function buildAndroidResources(canvasLib) {
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="${VARIANTS.light.plate[1]}" android:pathData="M0,0h108v108h-108z" />
+    <path android:fillColor="${VARIANTS.light.plateBase}" android:pathData="M0,0h108v108h-108z" />
 </vector>
 `,
   );
@@ -564,7 +806,7 @@ function buildAndroidResources(canvasLib) {
     `<?xml version="1.0" encoding="utf-8"?>
 <!-- ${GEN_NOTE} -->
 <resources>
-    <color name="ic_launcher_background">${VARIANTS.light.plate[1]}</color>
+    <color name="ic_launcher_background">${VARIANTS.light.plateBase}</color>
 </resources>
 `,
   );
@@ -573,14 +815,10 @@ function buildAndroidResources(canvasLib) {
 function renderRoundIcon(canvasLib, size, variant) {
   const canvas = canvasLib.createCanvas(size, size);
   const ctx = canvas.getContext('2d');
-  const v = VARIANTS[variant];
-  const gradient = ctx.createLinearGradient(0, 0, 0, size);
-  gradient.addColorStop(0, v.plate[0]);
-  gradient.addColorStop(1, v.plate[1]);
-  ctx.beginPath();
-  ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
-  ctx.fillStyle = gradient;
-  ctx.fill();
+  fillOpticalPlate(ctx, size, variant, () => {
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+  });
   ctx.save();
   ctx.translate(size / 2, size / 2);
   paintMark(ctx, size / 100, variant);
@@ -670,10 +908,11 @@ ${[64, 48, 32, 16].map((size) => chip('light', size, `light ${size}`)).join('\n'
   <table>
     <tr><th>位置</th><th>版本</th></tr>
     <tr><td>Windows exe 内嵌图标 / 安装包</td><td>亮色</td></tr>
-    <tr><td>桌面快捷方式 / 开始菜单 / 窗口 / 托盘</td><td>跟随界面主题</td></tr>
-    <tr><td>Android 启动图标（含自适应前景、圆形图标）</td><td>始终亮色</td></tr>
-    <tr><td>网页标签 favicon、应用内 logo（标题栏 / rail / 登录 / 欢迎）</td><td>跟随界面主题</td></tr>
-    <tr><td>Android 启动屏（白底，当前不随系统暗色）</td><td>亮色图形</td></tr>
+    <tr><td>桌面快捷方式 / 开始菜单 / 窗口 / 托盘</td><td>固定信捷蓝立体光感超椭圆</td></tr>
+    <tr><td>Android 启动图标（含自适应前景、圆形图标）</td><td>固定信捷蓝白底</td></tr>
+    <tr><td>网页标签 favicon、应用内盒装 logo（标题栏 / rail / 登录）</td><td>固定信捷蓝立体光感超椭圆</td></tr>
+    <tr><td>无底透明装饰标（欢迎页、桌面深色启动页）</td><td>跟随所在底色（浅底信捷蓝 / 深底亮白）</td></tr>
+    <tr><td>Android 启动屏（白底，当前不随系统暗色）</td><td>信捷蓝透明图形</td></tr>
   </table>
 </body>
 </html>
@@ -686,14 +925,14 @@ const SHEET_FONT = '13px "Microsoft YaHei", "Segoe UI", system-ui, sans-serif';
 /** 把两版图标铺到浅色/深色背景上，出一张可放大检查的对照图 */
 function renderContactSheet(canvasLib) {
   const width = 1000;
-  const bandHeight = 186;
+  const bandHeight = 204;
   const bands = [
-    { bg: '#f7f6f4', fg: '#6b7280', label: '浅色界面 —— 亮色版（16 / 24 / 32 / 48 / 64 / 128）', variant: 'light', sizes: [16, 24, 32, 48, 64, 128] },
-    { bg: '#1e1d1c', fg: '#c9c9c9', label: '深色界面 —— 暗色版', variant: 'dark', sizes: [16, 24, 32, 48, 64, 128] },
-    { bg: '#f7f6f4', fg: '#6b7280', label: '交叉验证：浅色界面放暗色版（不采用，仅看对比）', variant: 'dark', sizes: [64, 48, 32] },
-    { bg: '#1e1d1c', fg: '#c9c9c9', label: '交叉验证：深色界面放亮色版（不采用，仅看对比）', variant: 'light', sizes: [64, 48, 32] },
-    { bg: '#f7f6f4', fg: '#6b7280', label: '软件内位置：导航 rail 30 / 标题栏 20 / 登录页 52 / 欢迎页透明标 72', variant: 'light', chips: true },
-    { bg: '#1e1d1c', fg: '#c9c9c9', label: '软件内位置（深色）', variant: 'dark', chips: true },
+    { bg: '#f6f7f9', fg: '#4a5365', label: '浅色界面 —— 盒装图标（16 / 24 / 32 / 48 / 64 / 128）', variant: 'light', sizes: [16, 24, 32, 48, 64, 128] },
+    { bg: '#0e1116', fg: '#a6b0c3', label: '深色界面 —— 盒装图标（锁定信捷蓝）', variant: 'dark', sizes: [16, 24, 32, 48, 64, 128] },
+    { bg: '#f6f7f9', fg: '#4a5365', label: '交叉验证：浅色画布放 dark 产物（与 light 完全一致）', variant: 'dark', sizes: [64, 48, 32] },
+    { bg: '#0e1116', fg: '#a6b0c3', label: '交叉验证：深色画布放 light 产物', variant: 'light', sizes: [64, 48, 32] },
+    { bg: '#f6f7f9', fg: '#4a5365', label: '软件内位置：导航 rail 30 / 标题栏 20 / 登录页 52 / 欢迎页透明标 72', variant: 'light', chips: true },
+    { bg: '#0e1116', fg: '#a6b0c3', label: '软件内位置（深色）', variant: 'dark', chips: true },
   ];
   const height = bands.length * bandHeight;
   const canvas = canvasLib.createCanvas(width, height);
@@ -707,11 +946,11 @@ function renderContactSheet(canvasLib) {
     ctx.fillStyle = band.fg;
     ctx.font = SHEET_FONT;
     ctx.textAlign = 'left';
-    ctx.fillText(band.label, 32, top + 38);
+    ctx.fillText(band.label, 32, top + 30);
 
     let x = 32;
     if (band.chips) {
-      const middle = top + bandHeight / 2 + 30;
+      const middle = top + bandHeight / 2 + 22;
       for (const size of [30, 20, 52]) {
         ctx.drawImage(renderIcon(canvasLib, size, band.variant), x, middle - size / 2);
         x += size + 28;
@@ -720,7 +959,7 @@ function renderContactSheet(canvasLib) {
       return;
     }
 
-    const baseline = top + bandHeight - 40;
+    const baseline = top + bandHeight - 36;
     for (const size of band.sizes) {
       ctx.drawImage(renderIcon(canvasLib, size, band.variant), x, baseline - size);
       ctx.fillStyle = band.fg;
@@ -776,10 +1015,12 @@ function main() {
   // 4) Android（始终亮色）
   buildAndroidResources(canvasLib);
 
-  // 4b) 鸿蒙端启动图标（432×432，同步锁定蓝白底）
+  // 4b) 鸿蒙端启动图标（432×432）与 AGC 上架图标（1024×1024 / 216×216），同步锁定信捷蓝立体光感超椭圆
   const harmonyIcon = renderIcon(canvasLib, 432, 'light').toBuffer('image/png');
   writeFile(path.join(MAIN, 'harmony/AppScope/resources/base/media/app_icon.png'), harmonyIcon);
   writeFile(path.join(MAIN, 'harmony/entry/src/main/resources/base/media/app_icon.png'), harmonyIcon);
+  writeFile(path.join(docs, 'engram-agc-icon-1024.png'), renderIcon(canvasLib, 1024, 'light').toBuffer('image/png'));
+  writeFile(path.join(docs, 'engram-agc-icon-216.png'), renderIcon(canvasLib, 216, 'light').toBuffer('image/png'));
 
   // 5) 清理被本生成器取代/无引用的历史文件
   pruneLegacy();
