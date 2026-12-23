@@ -34,7 +34,7 @@ localStorage.removeItem('sidebarStyle');
 localStorage.removeItem('readingMode');
 localStorage.removeItem('htmlPreview');
 localStorage.removeItem('aiDrawerWidth');
-// 软件图标不再是独立偏好（2026-11 与主题合一）：图标一律跟随主题，清掉旧的本机选择。
+// 盒装品牌图标已永久锁定为蓝白底（2026-12），不再随主题切换或提供独立偏好，清掉旧的本机选择。
 localStorage.removeItem('iconAppearance');
 
 export const useAppStore = defineStore('app', {
@@ -146,16 +146,15 @@ export const useAppStore = defineStore('app', {
       // Android 本地端：状态栏/导航栏图标明暗也跟着应用主题（系统深色而应用浅色时不能反色）
       reportThemeToNative(this.dark);
     },
-    /** 软件图标与界面内 logo 一律跟随主题（2026-11 与主题合一，不再提供单独设置）。 */
+    /** 品牌盒装图标永久锁定为蓝白底（2026-12 用户确认，不再随浅/深主题切换）。 */
     applyIconAppearance() {
-      const dark = this.dark;
       const favicon = document.getElementById('app-favicon') as HTMLLinkElement | null;
       if (favicon) {
-        const href = `/brand/icon-${dark ? 'dark' : 'light'}.svg`;
+        const href = '/brand/icon-light.svg';
         if (favicon.getAttribute('href') !== href) favicon.setAttribute('href', href);
       }
       const wd = (window as any).wikiDesktop;
-      if (wd?.setIconAppearance) return wd.setIconAppearance(dark ? 'dark' : 'light');
+      if (wd?.setIconAppearance) return wd.setIconAppearance('light');
     },
     setTheme(t: Theme) {
       this.theme = t;

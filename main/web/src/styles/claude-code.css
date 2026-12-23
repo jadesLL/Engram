@@ -1,85 +1,92 @@
 /*
- * 「Claude Code」全站主题（2026-11-20 首页 → 2026-11-21 全站）
+ * 「墨白靛青」全站主题 + 丝滑动效（2026-12 改版，接管全站语义令牌）
  *
- * 令牌挂在 html:root，壳层（左轨/目录树/弹层/composer）全站统一；看板细则仍只命中 .board。
- * 语言：终端式等宽 + 暖纸底 + 细框面板 + 陶土点缀。
- *   - 整页一个等宽字族，数字用 tabular-nums；中文回落到 PingFang/雅黑
- *   - 面板不再用纸片投影，改成 1px 细框 + 贴边标题栏（Claude Code 的 tool 块）
- *   - 陶土色只管：composer 的 >、逾期、热力、选中态，其余保持墨色
- *   - 确认 / 保存 / 提交这类主操作按钮走实心墨色（--action-solid），不铺陶土色块
- *   - 唯一保留「白底 + 发丝框」的是「记个想法」输入条（composer 惯例）
- * 深浅两套都由 --cc-* 令牌驱动，切换 html.dark 即可。
+ * 架构保持不变（双胶囊左轨 + 目录侧栏 + 单栏问答 / 看板细框面板），仅替换视觉令牌与动效曲线：
+ *   - 浅色：清冷纯纸 #f6f7f9 + 纯白面板 #ffffff + 靛青点缀 #3b4cca / 高对比字 #2e3db2 + 墨黑主操作 #121620
+ *   - 深色：低眩光深石墨 #0e1116 + 蓝灰面板 #141922 + 亮靛青 #6b7eff / 文字 #96a6ff + 亮墨主操作 #e9edf5
+ *   - 动效：指数减速 cubic-bezier(.22, 1, .36, 1) + 退场加速 cubic-bezier(.4, 0, 1, 1) + 轻量按压与悬停微抬
+ * 保留 --cc-* 既有变量名以兼容所有下游样式引用；组件仍须优先消费语义令牌。
  */
 
 html:root {
-  --cc-canvas: #f7f5ef;
-  --cc-pane: #fbfaf6;
-  --cc-composer: #fffdf8;
-  --cc-ink: #1f1e1b;
-  --cc-ink-2: #565247;
-  /* 从 #736e60 压深到 #6a6558：在 pane/canvas/track 上对比度均 ≥4.7:1（WCAG AA） */
-  --cc-ink-3: #6a6558;
-  --cc-rule: #e3dfd2;
-  --cc-rule-2: #d2ccba;
-  --cc-clay: #d97757;
-  --cc-clay-deep: #ad4a27;
-  --cc-clay-soft: rgba(217, 119, 87, .11);
-  --cc-pine: #33694d;
-  --cc-slate: #5a6570;
-  --cc-track: #ece7d9;
-  --cc-hover: rgba(122, 106, 78, .07);
+  --cc-canvas: #f6f7f9;
+  --cc-pane: #ffffff;
+  --cc-composer: #ffffff;
+  --cc-ink: #121620;
+  --cc-ink-2: #4a5365;
+  /* #636d80 在 pane(#fff)/canvas(#f6f7f9)/track(#eceff5) 上对比度均 ≥4.52:1（WCAG AA） */
+  --cc-ink-3: #636d80;
+  --cc-rule: #e3e6ed;
+  --cc-rule-2: #cdd3e0;
+  --cc-clay: #3b4cca;
+  /* 高对比靛青文字：在白底约 8.65:1，在淡靛青底上约 7.49:1 */
+  --cc-clay-deep: #2e3db2;
+  --cc-clay-soft: rgba(59, 76, 202, .095);
+  --cc-pine: #0f766e;
+  --cc-slate: #4a5365;
+  --cc-track: #eceff5;
+  --cc-hover: rgba(18, 22, 32, .045);
   --cc-mono: var(--font-mono);
   --composer-bg: var(--cc-composer);
+  --elev-hover: 0 6px 20px rgba(18, 22, 32, .055);
+  --composer-shadow: 0 2px 10px rgba(18, 22, 32, .04);
+  --press-scale: .972;
+
+  /* 丝滑动效标尺（指数减速进场 + 加速退场） */
+  --motion-fast: 150ms;
+  --motion-base: 240ms;
+  --motion-slow: 340ms;
+  --motion-exit: 180ms;
+  --ease-standard: cubic-bezier(.22, 1, .36, 1);
+  --ease-enter: cubic-bezier(.22, 1, .36, 1);
+  --ease-exit: cubic-bezier(.4, 0, 1, 1);
 
   /* 接管全局语义令牌（只在首页壳内生效） */
   --bg: var(--cc-canvas);
+  --app-bg: var(--cc-canvas);
   --bg-secondary: var(--cc-pane);
   --bg-tertiary: var(--cc-track);
+  --win-titlebar-bg: var(--cc-pane);
   --text: var(--cc-ink);
   --text-secondary: var(--cc-ink-2);
   --text-faint: var(--cc-ink-3);
-  --text-muted: #6f6a5f;
+  --text-muted: #5a6477;
   --accent: var(--cc-clay);
-  /* 补齐悬停/按下档，避免开关等交互态落回 main.css 的旧蓝色 */
-  --accent-hover: #b85636;
-  --accent-pressed: #a54828;
+  --accent-hover: #2f3eb0;
+  --accent-pressed: #253399;
   --accent-soft: var(--cc-clay-soft);
-  /* 文字/图标专用的高对比陶土（5.31:1 on pane，4.78:1 on clay-soft） */
   --accent-text: var(--cc-clay-deep);
   --on-accent: #fff;
-  /* 行级焦点环：陶土深色在暖纸底上约 5:1；直接用 --cc-clay 只有约 2.9:1 */
   --row-ring-focus: var(--cc-clay-deep);
-  /* 主操作按钮不是点缀：确认 / 保存 / 提交一律实心墨色，陶土只留作 >、选中与热力这类小面积记号 */
   --action-solid: var(--cc-ink);
-  --action-solid-hover: #35322b;
-  --action-solid-pressed: #131210;
+  --action-solid-hover: #252c3d;
+  --action-solid-pressed: #0a0d14;
   --on-action-solid: var(--cc-composer);
-  /* 语义色也收进暖色：成功=松针绿（比橄榄更深、更干净），危险保留红（只做状态，不做装饰） */
   --success: var(--cc-pine);
-  --success-soft: rgba(51, 105, 77, .10);
-  /* 通道绿（IPv6）与成功色同一档，否则同一屏里会出现两种绿；其 soft 底本来就复用 success-soft */
+  --success-soft: rgba(15, 118, 110, .10);
+  --danger: #be123c;
+  --danger-soft: rgba(190, 18, 60, .09);
   --link-v6: var(--cc-pine);
   --border: var(--cc-rule);
   --border-strong: var(--cc-rule-2);
+  --mask: rgba(18, 22, 32, .32);
   --card-bg: var(--cc-pane);
   --card-line: var(--cc-rule);
   --card-line-soft: transparent;
   --card-shadow: none;
   --card-shadow-hover: none;
   --card-radius: 10px;
-  /* 与细框纸面语言对齐：清除残留的玻璃大投影 */
   --shadow-card: none;
   --shadow-card-hover: none;
-  /* 侧栏与主画布悬停统一暖纸底 */
   --bg-hover: var(--cc-hover);
   --badge-idea: #a15c07;
-  --badge-idea-soft: #fbf0dd;
+  --badge-idea-soft: #fef3c7;
   --badge-concept: #2e4cb8;
-  --badge-concept-soft: #e9efff;
+  --badge-concept-soft: #e8ecff;
   --badge-entity: var(--cc-pine);
-  --badge-entity-soft: rgba(51, 105, 77, .12);
+  --badge-entity-soft: #e1f4f2;
   --badge-note: var(--cc-slate);
-  --badge-note-soft: rgba(90, 101, 112, .14);
+  --badge-note-soft: #eceff5;
   --ai: var(--cc-clay-deep);
   --ai-soft: var(--cc-clay-soft);
   --ai-line: var(--cc-rule);
@@ -97,41 +104,45 @@ html:root {
 
 }
 html.dark:root {
-  --cc-canvas: #141413;
-  --cc-pane: #191817;
-  --cc-composer: #1d1c1a;
-  --cc-ink: #e9e5da;
-  --cc-ink-2: #b3ada0;
-  /* 从 #837d71 提亮到 #969083：在 pane/canvas/track 上对比度均 ≥4.88:1（WCAG AA） */
-  --cc-ink-3: #969083;
-  --cc-rule: #2b2925;
-  --cc-rule-2: #3b3830;
-  --cc-clay: #e08a6a;
-  --cc-clay-deep: #f0a184;
-  --cc-clay-soft: rgba(217, 119, 87, .16);
-  --accent-hover: #eaa084;
-  --accent-pressed: #d27a5b;
+  --cc-canvas: #0e1116;
+  --cc-pane: #141922;
+  --cc-composer: #171d28;
+  --cc-ink: #e9edf5;
+  --cc-ink-2: #a6b0c3;
+  /* #8490a6 在 pane(#141922)/canvas(#0e1116)/track(#1f2633) 上对比度均 ≥4.9:1（WCAG AA） */
+  --cc-ink-3: #8490a6;
+  --cc-rule: #252c38;
+  --cc-rule-2: #353f52;
+  --cc-clay: #6b7eff;
+  --cc-clay-deep: #96a6ff;
+  --cc-clay-soft: rgba(107, 126, 255, .15);
+  --accent-hover: #8394ff;
+  --accent-pressed: #596cf5;
   --accent-text: var(--cc-clay-deep);
-  --cc-pine: #7fae8c;
-  --cc-slate: #8e9aa6;
-  --cc-track: #262420;
-  --cc-hover: rgba(255, 246, 228, .055);
-  --text-muted: #8a8478;
-  --on-accent: #141413;
-  /* 深色档的主操作反过来用亮墨：仍是「墨色实心」，只是明暗对调，保持终端里的反显感 */
+  --cc-pine: #45c4b0;
+  --cc-slate: #a6b0c3;
+  --cc-track: #1f2633;
+  --cc-hover: rgba(233, 237, 245, .055);
+  --elev-hover: 0 10px 26px rgba(0, 0, 0, .36);
+  --composer-shadow: 0 6px 20px rgba(0, 0, 0, .28);
+  --text-muted: #8c98ad;
+  --on-accent: #0e1116;
+  --mask: rgba(6, 9, 14, .58);
   --action-solid: var(--cc-ink);
-  --action-solid-hover: #f5f1e7;
-  --action-solid-pressed: #d8d3c6;
+  --action-solid-hover: #ffffff;
+  --action-solid-pressed: #d5dce8;
   --on-action-solid: var(--cc-canvas);
   --success: var(--cc-pine);
-  --success-soft: rgba(127, 174, 140, .16);
+  --success-soft: rgba(69, 196, 176, .15);
+  --danger: #fb7185;
+  --danger-soft: rgba(251, 113, 133, .15);
   --sidebar-selection-border: color-mix(in srgb, var(--cc-clay) 28%, transparent);
-  --badge-idea: #e5b545;
-  --badge-idea-soft: rgba(229, 181, 69, .16);
-  --badge-concept: #8ca8ff;
-  --badge-concept-soft: rgba(124, 156, 245, .18);
-  --badge-entity-soft: rgba(127, 174, 140, .16);
-  --badge-note-soft: rgba(142, 154, 166, .16);
+  --badge-idea: #f2c057;
+  --badge-idea-soft: rgba(242, 192, 87, .15);
+  --badge-concept: #96a6ff;
+  --badge-concept-soft: rgba(107, 126, 255, .17);
+  --badge-entity-soft: rgba(69, 196, 176, .15);
+  --badge-note-soft: rgba(166, 176, 195, .15);
 }
 
 /* 全站壳字体：中文正文保持系统无衬线可读性，数字 / 眉标 / 代码由局部声明使用 --cc-mono。 */
@@ -158,10 +169,20 @@ html:root :is(button, input, textarea, select) { font-family: inherit; }
   border-radius: 8px;
   background: var(--cc-canvas);
   filter: none;
+  transition: border-color var(--motion-fast) var(--ease-standard),
+    transform var(--motion-fast) var(--ease-enter);
 }
-.rail-logo:hover { filter: none; border-color: var(--cc-rule-2); }
-.rail-btn { border-radius: 7px; color: var(--cc-ink-3); }
+.rail-logo:hover { filter: none; border-color: var(--cc-rule-2); transform: translateY(-1px); }
+.rail-logo:active { transform: scale(var(--press-scale)); }
+.rail-btn {
+  border-radius: 7px;
+  color: var(--cc-ink-3);
+  transition: background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    transform var(--motion-fast) var(--ease-enter);
+}
 .rail-btn:hover { color: var(--cc-ink); background: var(--cc-hover); }
+.rail-btn:active { transform: scale(var(--press-scale)); }
 .rail-btn.active {
   color: var(--cc-ink);
   background: transparent;
@@ -177,6 +198,8 @@ html:root :is(button, input, textarea, select) { font-family: inherit; }
   border-radius: 2px;
   background: var(--cc-clay);
   transform: translateY(-50%);
+  transition: background-color var(--motion-base) var(--ease-standard),
+    height var(--motion-fast) var(--ease-enter);
 }
 .rail-btn.open { color: var(--cc-ink); }
 .rail-divider { background: var(--cc-rule); }
@@ -249,7 +272,12 @@ html:root :is(button, input, textarea, select) { font-family: inherit; }
   color: var(--cc-ink-3);
   font-size: 11px;
   font-weight: 500;
+  transition: border-color var(--motion-fast) var(--ease-standard),
+    background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    transform var(--motion-fast) var(--ease-enter);
 }
+.layout-btn:active { transform: scale(var(--press-scale)); }
 .layout-btn:hover {
   border-color: var(--cc-rule);
   background: var(--cc-pane);
@@ -534,13 +562,15 @@ html:root :is(button, input, textarea, select) { font-family: inherit; }
   background: var(--cc-composer);
   border: 1px solid var(--cc-rule-2);
   border-radius: 12px;
-  box-shadow: none;
+  box-shadow: var(--composer-shadow);
   padding: 10px 11px;
+  transition: border-color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-base) var(--ease-enter);
 }
 #app .board .shell.capture.tier-bar:not(.managing):hover {
   border-color: color-mix(in srgb, var(--cc-clay) 55%, transparent);
   background: var(--cc-composer);
-  box-shadow: none;
+  box-shadow: var(--elev-hover);
   transform: none;
 }
 .board .shell.capture .bar-lead {
@@ -646,27 +676,37 @@ html.dark .board .activity-dot { border-color: var(--cc-pane); }
  * 紫色调色板已随组件内的字面值一并移除——焦点/关联边统一陶土，节点用墨阶。
  */
 html:root {
-  --chart-edge: rgba(122, 106, 78, .18);
+  --chart-edge: rgba(74, 83, 101, .18);
   --chart-edge-hot: var(--cc-clay);
   --chart-label: var(--cc-ink-3);
   --chart-label-hot: var(--cc-ink);
-  --chart-node: #7a7466;
-  --chart-node-hot: #4c473b;
+  --chart-node: #636d80;
+  --chart-node-hot: #121620;
   --chart-focus: var(--cc-clay);
 }
 html.dark:root {
-  --chart-edge: rgba(236, 229, 214, .14);
+  --chart-edge: rgba(166, 176, 195, .14);
   --chart-edge-hot: var(--cc-clay);
   --chart-label: var(--cc-ink-3);
   --chart-label-hot: var(--cc-ink);
-  --chart-node: #b3ada0;
-  --chart-node-hot: #e9e5da;
+  --chart-node: #a6b0c3;
+  --chart-node-hot: #e9edf5;
   --chart-focus: var(--cc-clay);
 }
 
-/* 搜索命中、编辑器里的 mark：默认是高亮黄，换成陶土淡底 */
+/* 搜索命中、编辑器里的 mark：默认是高亮黄，换成靛青淡底 */
 html:root mark {
   background: var(--cc-clay-soft);
   color: var(--cc-ink);
   border-radius: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-logo:hover,
+  .rail-logo:active,
+  .rail-btn:active,
+  .layout-btn:active {
+    transform: none;
+    scale: none;
+  }
 }

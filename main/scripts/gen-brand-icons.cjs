@@ -26,8 +26,8 @@
  *   mobile/android/app/src/main/res/    Android 启动图标 / 启动屏（亮色）
  *
  * 亮暗规则（见 docs/brand/README.md）：
- *   安装包 exe 内嵌图标 / Android 启动图标 —— 亮色版；
- *   桌面运行时图标与软件内 Logo —— 跟随主题（与主题合一，不提供单独开关）。
+ *   2026-12 起盒装品牌图标永久锁定为蓝白底（light / dark 输出一致，不再随主题切换）；
+ *   仅无底透明标志 mark-light.svg / mark-dark.svg 按所在底色保持对比度。
  *
  * 用法（宿主机 Node，非 Docker）：
  *   node main/scripts/gen-brand-icons.cjs
@@ -98,32 +98,39 @@ function electronPoint() {
 }
 
 // ---------------------------------------------------------------- 配色（唯一定义）
+// 2026-12 用户确认：盒装品牌图标永久锁定为「蓝白底」（匹配墨白靛青主题），
+// light / dark 两个变体输出完全一致的蓝白盒装图标，不再随界面主题切换或后续改版变更。
+const LOCKED_BLUE_ICON = {
+  plate: ['#4F63EA', '#2E3DB2'],
+  plateRing: 'rgba(255,255,255,0.22)',
+  plateRingCss: 'rgba(255, 255, 255, 0.22)',
+  orbit: ['#FFFFFF', '#E4EAFF'],
+  core: ['#FFFFFF', '#EEF2FF'],
+  electron: '#FFFFFF',
+  electronStroke: '#1D277A',
+  electronStrokeWidth: 2.6, // 1.4 在 32px ICO 帧只有 0.45px，肉眼等于没有；2.6 起桌面小尺寸才可见
+};
+
 const VARIANTS = {
-  // 亮色版：浅底深图，用于桌面 / 托盘 / 安装包 / Android 启动图标，以及浅色主题界面
+  // 亮色版：蓝白底固定盒装图标 + 透明标志（浅底用深靛蓝）
   light: {
-    plate: ['#F7F5EF', '#F1EEE5'],
-    plateRing: 'rgba(31,30,27,0.09)',
-    plateRingCss: 'rgba(31, 30, 27, 0.09)',
-    orbit: ['#E08A6A', '#C15F3C'],
-    core: ['#E08A6A', '#C15F3C'],
-    electron: '#F7F5EF',
-    electronStroke: '#1F1E1B',
-    electronStrokeWidth: 2.6, // 1.4 在 32px ICO 帧只有 0.45px，肉眼等于没有；2.6 起桌面小尺寸才可见
-    wordmark: '#1F1E1B',
-    tagline: '#736E60',
+    ...LOCKED_BLUE_ICON,
+    markOrbit: ['#4F63EA', '#2E3DB2'],
+    markCore: ['#4F63EA', '#2E3DB2'],
+    markElectron: '#FFFFFF',
+    markElectronStroke: '#1D277A',
+    wordmark: '#121620',
+    tagline: '#636D80',
   },
-  // 暗色版：深底亮图，用于深色主题界面
+  // 暗色版：盒装图标与亮色完全一致（永久锁定蓝白底）；仅透明标志在深底启动页上保留亮白配色
   dark: {
-    plate: ['#1F1E1B', '#141413'],
-    plateRing: 'rgba(247,245,239,0.09)',
-    plateRingCss: 'rgba(247, 245, 239, 0.09)',
-    orbit: ['#E08A6A', '#C15F3C'],
-    core: ['#E08A6A', '#C15F3C'],
-    electron: '#F7F5EF',
-    electronStroke: '#1F1E1B',
-    electronStrokeWidth: 2.6,
+    ...LOCKED_BLUE_ICON,
+    markOrbit: ['#FFFFFF', '#C7D2FE'],
+    markCore: ['#FFFFFF', '#E0E7FF'],
+    markElectron: '#FFFFFF',
+    markElectronStroke: '#1D277A',
     wordmark: '#FFFFFF',
-    tagline: '#C9C9C9',
+    tagline: '#C6CEDB',
   },
 };
 
@@ -139,29 +146,33 @@ function svgHeader(title) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!-- ${GEN_NOTE} -->\n`;
 }
 
-function defsBlock(variant, uid) {
+function defsBlock(variant, uid, unplated = false) {
   const v = VARIANTS[variant];
+  const orbit = unplated ? v.markOrbit : v.orbit;
+  const core = unplated ? v.markCore : v.core;
   return `  <defs>
     <linearGradient id="${uid}-orbit" gradientUnits="userSpaceOnUse" x1="${n(50 + ORBIT_GRAD.x1)}" y1="${n(50 + ORBIT_GRAD.y1)}" x2="${n(50 + ORBIT_GRAD.x2)}" y2="${n(50 + ORBIT_GRAD.y2)}">
-      <stop offset="0" stop-color="${v.orbit[0]}"/>
-      <stop offset="1" stop-color="${v.orbit[1]}"/>
+      <stop offset="0" stop-color="${orbit[0]}"/>
+      <stop offset="1" stop-color="${orbit[1]}"/>
     </linearGradient>
     <linearGradient id="${uid}-core" gradientUnits="userSpaceOnUse" x1="${n(50 + CORE_GRAD.x1)}" y1="${n(50 + CORE_GRAD.y1)}" x2="${n(50 + CORE_GRAD.x2)}" y2="${n(50 + CORE_GRAD.y2)}">
-      <stop offset="0" stop-color="${v.core[0]}"/>
-      <stop offset="1" stop-color="${v.core[1]}"/>
+      <stop offset="0" stop-color="${core[0]}"/>
+      <stop offset="1" stop-color="${core[1]}"/>
     </linearGradient>`;
 }
 
-function markShapes(variant, uid, indent) {
+function markShapes(variant, uid, indent, unplated = false) {
   const el = electronPoint();
   const pad = indent || '  ';
   const v = VARIANTS[variant];
-  const electronStroke = v.electronStroke
-    ? ` stroke="${v.electronStroke}" stroke-width="${n(v.electronStrokeWidth || 1.4)}"`
+  const elFill = unplated ? v.markElectron : v.electron;
+  const elStrokeColor = unplated ? v.markElectronStroke : v.electronStroke;
+  const electronStroke = elStrokeColor
+    ? ` stroke="${elStrokeColor}" stroke-width="${n(v.electronStrokeWidth || 1.4)}"`
     : '';
   return [
     `${pad}<ellipse cx="50" cy="50" rx="${n(G.orbitRx)}" ry="${n(G.orbitRy)}" fill="none" stroke="url(#${uid}-orbit)" stroke-width="${n(G.orbitStroke)}" transform="rotate(${n(G.orbitAngle)} 50 50)"/>`,
-    `${pad}<circle cx="${n(50 + el.x)}" cy="${n(50 + el.y)}" r="${n(G.electronR)}" fill="${v.electron}"${electronStroke}/>`,
+    `${pad}<circle cx="${n(50 + el.x)}" cy="${n(50 + el.y)}" r="${n(G.electronR)}" fill="${elFill}"${electronStroke}/>`,
     `${pad}<circle cx="50" cy="50" r="${n(G.coreR)}" fill="url(#${uid}-core)"/>`,
   ].join('\n');
 }
@@ -173,9 +184,9 @@ function markSvg(variant) {
     svgHeader(),
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" role="img" aria-label="Engram">`,
     '  <title>Engram</title>',
-    defsBlock(variant, uid),
+    defsBlock(variant, uid, true),
     '  </defs>',
-    markShapes(variant, uid),
+    markShapes(variant, uid, '  ', true),
     '</svg>',
     '',
   ].join('\n');
@@ -307,15 +318,19 @@ function paintPlate(ctx, size, variant) {
 }
 
 /** 画品牌图形；unit = 每个设计单位的像素数 */
-function paintMark(ctx, unit, variant) {
+function paintMark(ctx, unit, variant, unplated = false) {
   const v = VARIANTS[variant];
+  const orbit = unplated ? v.markOrbit : v.orbit;
+  const core = unplated ? v.markCore : v.core;
+  const elFill = unplated ? v.markElectron : v.electron;
+  const elStrokeColor = unplated ? v.markElectronStroke : v.electronStroke;
   const el = electronPoint();
   ctx.save();
   ctx.scale(unit, unit);
 
   const orbitGradient = ctx.createLinearGradient(ORBIT_GRAD.x1, ORBIT_GRAD.y1, ORBIT_GRAD.x2, ORBIT_GRAD.y2);
-  orbitGradient.addColorStop(0, v.orbit[0]);
-  orbitGradient.addColorStop(1, v.orbit[1]);
+  orbitGradient.addColorStop(0, orbit[0]);
+  orbitGradient.addColorStop(1, orbit[1]);
   ctx.beginPath();
   ctx.ellipse(0, 0, G.orbitRx, G.orbitRy, (G.orbitAngle * Math.PI) / 180, 0, Math.PI * 2);
   ctx.strokeStyle = orbitGradient;
@@ -324,18 +339,18 @@ function paintMark(ctx, unit, variant) {
 
   ctx.beginPath();
   ctx.arc(el.x, el.y, G.electronR, 0, Math.PI * 2);
-  ctx.fillStyle = v.electron;
+  ctx.fillStyle = elFill;
   ctx.fill();
   // 与 SVG 管线对齐：纸珠必须有墨描边，否则小尺寸 ICO/PNG 里珠子融进纸底
-  if (v.electronStroke) {
-    ctx.strokeStyle = v.electronStroke;
+  if (elStrokeColor) {
+    ctx.strokeStyle = elStrokeColor;
     ctx.lineWidth = v.electronStrokeWidth || 1.4;
     ctx.stroke();
   }
 
   const coreGradient = ctx.createLinearGradient(CORE_GRAD.x1, CORE_GRAD.y1, CORE_GRAD.x2, CORE_GRAD.y2);
-  coreGradient.addColorStop(0, v.core[0]);
-  coreGradient.addColorStop(1, v.core[1]);
+  coreGradient.addColorStop(0, core[0]);
+  coreGradient.addColorStop(1, core[1]);
   ctx.beginPath();
   ctx.arc(0, 0, G.coreR, 0, Math.PI * 2);
   ctx.fillStyle = coreGradient;
@@ -356,13 +371,13 @@ function renderIcon(canvasLib, size, variant) {
   return canvas;
 }
 
-function renderMark(canvasLib, size, variant, scale) {
+function renderMark(canvasLib, size, variant, scale, unplated = true) {
   const canvas = canvasLib.createCanvas(size, size);
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, size, size);
   ctx.save();
   ctx.translate(size / 2, size / 2);
-  paintMark(ctx, (size * (scale === undefined ? 1 : scale)) / 100, variant);
+  paintMark(ctx, (size * (scale === undefined ? 1 : scale)) / 100, variant, unplated);
   ctx.restore();
   return canvas;
 }
@@ -504,7 +519,7 @@ function renderSplash(canvasLib, width, height, variant) {
 
   ctx.save();
   ctx.translate(width / 2, height / 2 - unit * 0.08);
-  paintMark(ctx, (unit * 0.3) / 100, variant);
+  paintMark(ctx, (unit * 0.3) / 100, variant, true);
   ctx.restore();
 
   ctx.fillStyle = VARIANTS.light.wordmark;
@@ -523,7 +538,7 @@ function buildAndroidResources(canvasLib) {
     writeFile(path.join(dir, 'ic_launcher_round.png'), renderRoundIcon(canvasLib, size, 'light').toBuffer('image/png'));
     writeFile(
       path.join(dir, 'ic_launcher_foreground.png'),
-      renderMark(canvasLib, ANDROID_FOREGROUND[density], 'light', ADAPTIVE_FOREGROUND_SCALE).toBuffer('image/png'),
+      renderMark(canvasLib, ANDROID_FOREGROUND[density], 'light', ADAPTIVE_FOREGROUND_SCALE, false).toBuffer('image/png'),
     );
   }
   for (const file of splashTargets(res)) {
@@ -701,7 +716,7 @@ function renderContactSheet(canvasLib) {
         ctx.drawImage(renderIcon(canvasLib, size, band.variant), x, middle - size / 2);
         x += size + 28;
       }
-      ctx.drawImage(renderMark(canvasLib, 72, band.variant), x, middle - 36);
+      ctx.drawImage(renderMark(canvasLib, 72, band.variant, 1, true), x, middle - 36);
       return;
     }
 
@@ -760,6 +775,11 @@ function main() {
 
   // 4) Android（始终亮色）
   buildAndroidResources(canvasLib);
+
+  // 4b) 鸿蒙端启动图标（432×432，同步锁定蓝白底）
+  const harmonyIcon = renderIcon(canvasLib, 432, 'light').toBuffer('image/png');
+  writeFile(path.join(MAIN, 'harmony/AppScope/resources/base/media/app_icon.png'), harmonyIcon);
+  writeFile(path.join(MAIN, 'harmony/entry/src/main/resources/base/media/app_icon.png'), harmonyIcon);
 
   // 5) 清理被本生成器取代/无引用的历史文件
   pruneLegacy();

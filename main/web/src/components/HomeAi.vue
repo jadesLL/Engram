@@ -443,17 +443,38 @@ async function send(text?: string) {
 .ai-ask { margin-top: 0; }
 .ai-ask > .ai-kicker { display: flex; margin-bottom: 8px; }
 .ai-ask .ai-kicker-rest { margin-left: auto; }
+@keyframes aiEnterItem {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes aiCaretPulse {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.28; }
+}
+.ai-hero { min-width: 0; margin-top: 34px; animation: aiEnterItem var(--motion-slow) var(--ease-enter) backwards; }
+.ai-ask { animation: aiEnterItem var(--motion-slow) var(--ease-enter) 46ms backwards; }
+.ai-suggest { animation: aiEnterItem var(--motion-slow) var(--ease-enter) 92ms backwards; }
+.ai-tools { animation: aiEnterItem var(--motion-slow) var(--ease-enter) 138ms backwards; }
+.ai-session { animation: aiEnterItem var(--motion-slow) var(--ease-enter) 184ms backwards; }
+.ai-foot { animation: aiEnterItem var(--motion-slow) var(--ease-enter) 230ms backwards; }
+
 .ai-composer {
   padding: 12px 13px 10px;
   border: 1px solid var(--border-strong);
   border-radius: 14px;
   background: var(--composer-bg);
-  box-shadow: var(--shadow-raised);
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  box-shadow: var(--composer-shadow);
+  transition: border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-base) var(--ease-enter);
 }
-.ai-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-raised); }
+.ai-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), var(--elev-hover); }
 .ai-input-row { display: flex; align-items: flex-start; gap: 9px; }
-.ai-ps1 { flex: none; margin-top: 1px; color: var(--accent-text); font-family: var(--font-mono); font-size: var(--fs-h3); font-weight: 600; line-height: 1.7; user-select: none; }
+.ai-ps1 { flex: none; margin-top: 1px; color: var(--accent-text); font-family: var(--font-mono); font-size: var(--fs-h3); font-weight: 600; line-height: 1.7; user-select: none; animation: aiCaretPulse 2.2s ease-in-out infinite; }
 .ai-input-row textarea {
   flex: 1;
   min-width: 0;
@@ -545,10 +566,10 @@ async function send(text?: string) {
   font-size: var(--fs-small);
   font-weight: 600;
   white-space: nowrap;
-  transition: background 150ms ease, color 150ms ease;
+  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-enter);
 }
-.ai-send:hover:not(:disabled) { background: var(--action-solid-hover); }
-.ai-send:active:not(:disabled) { background: var(--action-solid-pressed); }
+.ai-send:hover:not(:disabled) { background: var(--action-solid-hover); transform: translateY(-1px); }
+.ai-send:active:not(:disabled) { background: var(--action-solid-pressed); transform: scale(var(--press-scale)); }
 .ai-send:disabled {
   background: transparent;
   color: color-mix(in srgb, var(--action-solid) 60%, transparent);
@@ -581,6 +602,7 @@ async function send(text?: string) {
 
 .ai-prompts { display: flex; flex-direction: column; gap: 6px; }
 .ai-prompt {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -593,21 +615,36 @@ async function send(text?: string) {
   color: var(--text-secondary);
   font-size: var(--fs-small);
   text-align: left;
-  transition: border-color 150ms ease, background 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+  overflow: hidden;
+  transition: border-color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-enter), box-shadow var(--motion-base) var(--ease-enter);
+}
+.ai-prompt::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: scaleY(0);
+  transition: transform var(--motion-fast) var(--ease-enter);
 }
 .ai-prompt:hover {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--text);
-  transform: translateY(-1px);
-  box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 12%, transparent);
+  transform: translateY(-1.5px);
+  box-shadow: var(--elev-hover);
 }
+.ai-prompt:hover::before { transform: scaleY(1); }
+.ai-prompt:active { transform: scale(var(--press-scale)); }
 .ai-idx { flex: none; width: 18px; font-family: var(--font-mono); font-size: var(--fs-caption); color: var(--text-faint); }
 .ai-q { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ai-kind { flex: none; padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: var(--fs-caption); color: var(--text-faint); }
 .ai-prompt:hover .ai-kind { border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent-text); }
-.ai-go { flex: none; color: var(--text-faint); opacity: 0.45; transition: opacity 150ms ease, transform 150ms ease; }
-.ai-prompt:hover .ai-go { color: var(--accent-text); opacity: 1; transform: translateX(2px); }
+.ai-go { flex: none; color: var(--text-faint); opacity: 0.45; transition: opacity var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-enter); }
+.ai-prompt:hover .ai-go { color: var(--accent-text); opacity: 1; transform: translateX(3px); }
 
 .ai-tool-grid {
   display: grid;
@@ -630,10 +667,12 @@ async function send(text?: string) {
   border-radius: 0;
   background: transparent;
   text-align: left;
+  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-enter);
 }
 .ai-tool:nth-child(3n + 1) { border-left: 0; }
 .ai-tool:nth-child(n + 4) { border-top: 1px solid var(--border); }
 .ai-tool:hover { background: var(--bg-hover); }
+.ai-tool:active { transform: scale(var(--press-scale)); }
 /* 表格外框 overflow: hidden，键盘焦点环往里收才不会被裁掉 */
 .ai-tool:focus-visible { outline-offset: -2px; }
 .ai-tool svg { flex: none; color: var(--text-faint); }
@@ -714,7 +753,16 @@ async function send(text?: string) {
   .ai-text-btn { min-height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ai-prompt, .ai-send, .ai-go { transition: none; }
-  .ai-prompt:hover { transform: none; }
+  .ai-hero, .ai-ask, .ai-suggest, .ai-tools, .ai-session, .ai-foot, .ai-ps1 {
+    animation: none;
+  }
+  .ai-prompt, .ai-prompt::before, .ai-send, .ai-go, .ai-tool, .ai-composer {
+    transition-property: opacity, color, background-color, border-color;
+    transition-duration: 140ms;
+  }
+  .ai-prompt:hover, .ai-prompt:active, .ai-send:hover:not(:disabled), .ai-send:active:not(:disabled), .ai-tool:active, .ai-prompt:hover .ai-go {
+    transform: none;
+    scale: none;
+  }
 }
 </style>

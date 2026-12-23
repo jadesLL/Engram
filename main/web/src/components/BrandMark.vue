@@ -12,8 +12,9 @@
 
 <script setup lang="ts">
 // 品牌标志在界面内的唯一渲染入口。
-// 几何与配色全部来自 main/scripts/gen-brand-icons.cjs 生成的两份静态 SVG（亮色/暗色），
-// 本组件按当前主题切换文件（软件图标与主题合一，不再有独立的本机偏好）。
+// 几何与配色全部来自 main/scripts/gen-brand-icons.cjs。
+// 2026-12 用户锁定：盒装品牌图标（plated=true）固定使用蓝白底 icon-light.svg，
+// 不再随浅/深主题切换；透明装饰标志（plated=false）仍按底色明暗保证对比度。
 import { computed } from 'vue';
 import { useAppStore } from '../stores/app';
 
@@ -30,7 +31,7 @@ const props = withDefaults(
 );
 
 const app = useAppStore();
-const src = computed(() => `/brand/${props.plated ? 'icon' : 'mark'}-${app.dark ? 'dark' : 'light'}.svg`);
+const src = computed(() => (props.plated ? '/brand/icon-light.svg' : `/brand/mark-${app.dark ? 'dark' : 'light'}.svg`));
 </script>
 
 <style scoped>

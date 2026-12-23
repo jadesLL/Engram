@@ -242,8 +242,10 @@
   --motion-base: 180ms;
   --motion-slow: 240ms;
   --motion-flash: 700ms;
+  --motion-exit: 180ms;
   --ease-standard: cubic-bezier(.2, 0, 0, 1);
   --ease-enter: cubic-bezier(.22, 1, .36, 1);
+  --ease-exit: cubic-bezier(.4, 0, 1, 1);
   font-size: 15px;
 
   /*
@@ -1375,9 +1377,9 @@ html.kb-open .content {
  * 「我从哪来、到了哪」由侧栏选中态和标题交代，不靠动画。
  */
 .page-enter-active {
-  transition: opacity 160ms var(--ease-standard), transform 160ms var(--ease-standard);
+  transition: opacity var(--motion-slow) var(--ease-enter), transform var(--motion-slow) var(--ease-enter);
 }
-.page-enter-from { opacity: 0; transform: translateY(4px); }
+.page-enter-from { opacity: 0; transform: translateY(8px); }
 
 /* 骨架占位工具类：暖纸底 + 暖色微光（同款实现见 SettingsPanelSkeleton；新骨架直接用这两类） */
 @keyframes app-skeleton {
