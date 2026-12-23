@@ -119,7 +119,7 @@ function go(path: string) {
   .welcome-card:hover { background: var(--accent-soft); }
   .wc-icon { width: 25px; height: 25px; border-radius: 7px; background: var(--card-bg); }
   /* 主操作给实底：横条档也只有「新建页面」是蓝的，其余都是中性图标 */
-  .welcome-card.primary .wc-icon { background: var(--accent); color: #fff; }
+  .welcome-card.primary .wc-icon { background: var(--accent-text); color: var(--on-accent); }
   .welcome-card.primary .wc-text strong { color: var(--text); font-weight: 600; }
   .wc-text { align-items: center; gap: 0; max-width: 100%; }
   .wc-text strong {

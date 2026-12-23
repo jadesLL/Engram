@@ -98,37 +98,37 @@ function electronPoint() {
 }
 
 // ---------------------------------------------------------------- 配色（唯一定义）
-// 2026-12 用户确认：盒装品牌图标永久锁定为「蓝白底」（匹配墨白靛青主题），
+// 2026-12 用户确认：盒装品牌图标永久锁定为「信捷蓝白底」（匹配信捷官网亮蓝 #00A4FF 主题），
 // light / dark 两个变体输出完全一致的蓝白盒装图标，不再随界面主题切换或后续改版变更。
 const LOCKED_BLUE_ICON = {
-  plate: ['#4F63EA', '#2E3DB2'],
-  plateRing: 'rgba(255,255,255,0.22)',
-  plateRingCss: 'rgba(255, 255, 255, 0.22)',
-  orbit: ['#FFFFFF', '#E4EAFF'],
-  core: ['#FFFFFF', '#EEF2FF'],
+  plate: ['#00A4FF', '#0077C8'],
+  plateRing: 'rgba(255,255,255,0.28)',
+  plateRingCss: 'rgba(255, 255, 255, 0.28)',
+  orbit: ['#FFFFFF', '#E6F6FF'],
+  core: ['#FFFFFF', '#F0FAFF'],
   electron: '#FFFFFF',
-  electronStroke: '#1D277A',
+  electronStroke: '#005082',
   electronStrokeWidth: 2.6, // 1.4 在 32px ICO 帧只有 0.45px，肉眼等于没有；2.6 起桌面小尺寸才可见
 };
 
 const VARIANTS = {
-  // 亮色版：蓝白底固定盒装图标 + 透明标志（浅底用深靛蓝）
+  // 亮色版：信捷蓝白底固定盒装图标 + 透明标志（浅底用信捷蓝渐变）
   light: {
     ...LOCKED_BLUE_ICON,
-    markOrbit: ['#4F63EA', '#2E3DB2'],
-    markCore: ['#4F63EA', '#2E3DB2'],
+    markOrbit: ['#00A4FF', '#006FB8'],
+    markCore: ['#00A4FF', '#006FB8'],
     markElectron: '#FFFFFF',
-    markElectronStroke: '#1D277A',
+    markElectronStroke: '#005082',
     wordmark: '#121620',
     tagline: '#636D80',
   },
-  // 暗色版：盒装图标与亮色完全一致（永久锁定蓝白底）；仅透明标志在深底启动页上保留亮白配色
+  // 暗色版：盒装图标与亮色完全一致（永久锁定信捷蓝白底）；仅透明标志在深底启动页上保留亮白配色
   dark: {
     ...LOCKED_BLUE_ICON,
-    markOrbit: ['#FFFFFF', '#C7D2FE'],
-    markCore: ['#FFFFFF', '#E0E7FF'],
+    markOrbit: ['#FFFFFF', '#9EEAF9'],
+    markCore: ['#FFFFFF', '#D6F5FE'],
     markElectron: '#FFFFFF',
-    markElectronStroke: '#1D277A',
+    markElectronStroke: '#005082',
     wordmark: '#FFFFFF',
     tagline: '#C6CEDB',
   },

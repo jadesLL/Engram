@@ -297,7 +297,7 @@ onUnmounted(() => {
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--accent-text);
   color: var(--on-accent);
   font-size: 10px;
   font-weight: 600;

@@ -2665,7 +2665,7 @@ html.kb-open .new-fab { display: none; }
     align-items: center;
     justify-content: center;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--accent-text);
     color: var(--on-accent);
     font-size: 18px;
     font-weight: 700;

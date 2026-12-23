@@ -2562,7 +2562,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   border-radius: 8px;
-  background: var(--accent);
+  background: var(--accent-text);
   color: var(--on-accent);
 }
 
@@ -3162,8 +3162,8 @@ onBeforeUnmount(() => {
 }
 
 .mi-checkbox.is-on {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: var(--accent-text);
+  background: var(--accent-text);
   color: var(--on-accent);
 }
 
@@ -3846,7 +3846,7 @@ onBeforeUnmount(() => {
 }
 
 .mi-filter.on .mi-filter-n {
-  background: var(--accent);
+  background: var(--accent-text);
   color: var(--on-accent);
 }
 

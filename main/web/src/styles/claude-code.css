@@ -1,9 +1,9 @@
 /*
- * 「墨白靛青」全站主题 + 丝滑动效（2026-12 改版，接管全站语义令牌）
+ * 「墨白信捷蓝」全站主题 + 丝滑动效（2026-12 改版，接管全站语义令牌）
  *
  * 架构保持不变（双胶囊左轨 + 目录侧栏 + 单栏问答 / 看板细框面板），仅替换视觉令牌与动效曲线：
- *   - 浅色：清冷纯纸 #f6f7f9 + 纯白面板 #ffffff + 靛青点缀 #3b4cca / 高对比字 #2e3db2 + 墨黑主操作 #121620
- *   - 深色：低眩光深石墨 #0e1116 + 蓝灰面板 #141922 + 亮靛青 #6b7eff / 文字 #96a6ff + 亮墨主操作 #e9edf5
+ *   - 浅色：清冷纯纸 #f6f7f9 + 纯白面板 #ffffff + 信捷官网亮蓝 #00a4ff / 高对比文字 #0065a3 + 墨黑主操作 #121620
+ *   - 深色：低眩光深石墨 #0e1116 + 蓝灰面板 #141922 + 亮蓝 #1cb0ff / 文字 #4ac2ff + 亮墨主操作 #e9edf5
  *   - 动效：指数减速 cubic-bezier(.22, 1, .36, 1) + 退场加速 cubic-bezier(.4, 0, 1, 1) + 轻量按压与悬停微抬
  * 保留 --cc-* 既有变量名以兼容所有下游样式引用；组件仍须优先消费语义令牌。
  */
@@ -18,10 +18,10 @@ html:root {
   --cc-ink-3: #636d80;
   --cc-rule: #e3e6ed;
   --cc-rule-2: #cdd3e0;
-  --cc-clay: #3b4cca;
-  /* 高对比靛青文字：在白底约 8.65:1，在淡靛青底上约 7.49:1 */
-  --cc-clay-deep: #2e3db2;
-  --cc-clay-soft: rgba(59, 76, 202, .095);
+  --cc-clay: #00a4ff;
+  /* 高对比信捷蓝文字：在白底 6.19:1，在淡信捷蓝底上 5.60:1（WCAG AA） */
+  --cc-clay-deep: #0065a3;
+  --cc-clay-soft: rgba(0, 164, 255, .10);
   --cc-pine: #0f766e;
   --cc-slate: #4a5365;
   --cc-track: #eceff5;
@@ -52,8 +52,8 @@ html:root {
   --text-faint: var(--cc-ink-3);
   --text-muted: #5a6477;
   --accent: var(--cc-clay);
-  --accent-hover: #2f3eb0;
-  --accent-pressed: #253399;
+  --accent-hover: #008ce0;
+  --accent-pressed: #0077c8;
   --accent-soft: var(--cc-clay-soft);
   --accent-text: var(--cc-clay-deep);
   --on-accent: #fff;
@@ -113,11 +113,11 @@ html.dark:root {
   --cc-ink-3: #8490a6;
   --cc-rule: #252c38;
   --cc-rule-2: #353f52;
-  --cc-clay: #6b7eff;
-  --cc-clay-deep: #96a6ff;
-  --cc-clay-soft: rgba(107, 126, 255, .15);
-  --accent-hover: #8394ff;
-  --accent-pressed: #596cf5;
+  --cc-clay: #1cb0ff;
+  --cc-clay-deep: #4ac2ff;
+  --cc-clay-soft: rgba(0, 164, 255, .15);
+  --accent-hover: #4ac2ff;
+  --accent-pressed: #0095eb;
   --accent-text: var(--cc-clay-deep);
   --cc-pine: #45c4b0;
   --cc-slate: #a6b0c3;
@@ -139,8 +139,8 @@ html.dark:root {
   --sidebar-selection-border: color-mix(in srgb, var(--cc-clay) 28%, transparent);
   --badge-idea: #f2c057;
   --badge-idea-soft: rgba(242, 192, 87, .15);
-  --badge-concept: #96a6ff;
-  --badge-concept-soft: rgba(107, 126, 255, .17);
+  --badge-concept: #4ac2ff;
+  --badge-concept-soft: rgba(28, 176, 255, .16);
   --badge-entity-soft: rgba(69, 196, 176, .15);
   --badge-note-soft: rgba(166, 176, 195, .15);
 }
@@ -694,7 +694,7 @@ html.dark:root {
   --chart-focus: var(--cc-clay);
 }
 
-/* 搜索命中、编辑器里的 mark：默认是高亮黄，换成靛青淡底 */
+/* 搜索命中、编辑器里的 mark：默认是高亮黄，换成信捷蓝淡底 */
 html:root mark {
   background: var(--cc-clay-soft);
   color: var(--cc-ink);
