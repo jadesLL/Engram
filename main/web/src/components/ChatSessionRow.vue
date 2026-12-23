@@ -327,7 +327,7 @@ function onDragStart(event: DragEvent) {
 }
 
 .session-state.unread {
-  background: var(--accent);
+  background: var(--accent-text);
   color: var(--on-accent);
 }
 

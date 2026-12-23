@@ -1286,7 +1286,7 @@ onBeforeUnmount(() => {
   height: 16px;
   margin-left: 4px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--accent-text);
   color: var(--on-accent);
   font-size: 10px;
   opacity: 1;

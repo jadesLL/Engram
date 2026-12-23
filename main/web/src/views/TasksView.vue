@@ -805,7 +805,7 @@ onBeforeUnmount(() => {
 
 .fchip.on {
   border-color: transparent;
-  background: var(--accent);
+  background: var(--accent-text);
   color: var(--on-accent);
   font-weight: 600;
 }
