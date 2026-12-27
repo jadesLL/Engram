@@ -45,20 +45,73 @@
       </div>
       <div class="divider" />
       <form class="url-half" @submit.prevent="submitUrl">
-        <input
-          id="inbox-page-url"
-          v-model="pageUrl"
-          type="url"
-          required
-          placeholder="粘贴网页 / 知乎 / CSDN 链接，或 B站 / 抖音视频、图文链接"
-          :disabled="fetchingUrl"
-        />
-        <span class="tip-wrap" v-tooltip="'网页保存 HTML 原文；知乎 / CSDN 等有反爬校验的站点会由桌面端 / 手机端内置浏览器渲染后再保存（网页端请先在浏览器打开页面、另存为文件再拖入收集箱）；B站 / 抖音链接保存为占位稿，保存后点「提炼视频」——B站有 CC 字幕时优先按字幕提炼（不下载整段视频，更快更省流量），拿不到字幕再下载视频；抖音图文 / 实况笔记按多图理解；登录、验证码和依赖脚本的内容可能无法完整保存'">
-          <button class="btn sm url-save" type="submit" :disabled="fetchingUrl || !pageUrl.trim()">
-            <AppSpinner v-if="fetchingUrl" :size="14" />
-            <template v-else>保存</template>
-          </button>
-        </span>
+        <div class="url-row">
+          <input
+            id="inbox-page-url"
+            v-model="pageUrl"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="粘贴链接，支持直接粘贴含标题 / 文案的各平台分享内容"
+            :disabled="fetchingUrl"
+            @paste="onUrlPaste"
+          />
+          <span class="tip-wrap" v-tooltip="'支持直接粘贴各平台带标题与提示文案的分享内容，自动识别并筛选链接；网页保存 HTML 原文，知乎 / CSDN 等有反爬校验的站点会由桌面端 / 手机端内置浏览器渲染后再保存（网页端请先在浏览器打开页面、另存为文件再拖入收集箱）；B站 / 抖音链接保存为占位稿，保存后点「提炼视频」——B站有 CC 字幕时优先按字幕提炼（不下载整段视频，更快更省流量），拿不到字幕再下载视频；抖音图文 / 实况笔记按多图理解；登录、验证码和依赖脚本的内容可能无法完整保存'">
+            <button class="btn sm url-save" type="submit" :disabled="fetchingUrl || !pageUrl.trim()">
+              <AppSpinner v-if="fetchingUrl" :size="14" />
+              <template v-else>保存</template>
+            </button>
+          </span>
+        </div>
+        <!-- 粘贴了带标题/文案的分享内容时实时展示自动筛选出的链接；多链接支持点选 -->
+        <div
+          v-if="urlExtraction.hasExtraText && selectedExtractedLink"
+          class="url-detected"
+          :class="{ multi: urlExtraction.links.length > 1 }"
+        >
+          <template v-if="urlExtraction.links.length === 1">
+            <span class="url-detected-badge">{{ inboxLinkKindLabel(selectedExtractedLink.kind) }}</span>
+            <span class="url-detected-label">已识别链接</span>
+            <span class="url-detected-val" :title="selectedExtractedLink.url">{{ selectedExtractedLink.url }}</span>
+            <button
+              class="url-detected-clean"
+              type="button"
+              :disabled="fetchingUrl"
+              @click="keepOnlySelectedUrl"
+            >仅保留链接</button>
+          </template>
+          <template v-else>
+            <div class="url-detected-head">
+              <span class="url-detected-label">识别到 {{ urlExtraction.links.length }} 个链接，将导入选中项：</span>
+              <button
+                class="url-detected-clean"
+                type="button"
+                :disabled="fetchingUrl"
+                @click="keepOnlySelectedUrl"
+              >仅保留选中</button>
+            </div>
+            <div class="url-detected-list" role="radiogroup" aria-label="选择要导入的链接">
+              <button
+                v-for="(item, idx) in urlExtraction.links"
+                :key="item.url"
+                type="button"
+                role="radio"
+                class="url-detected-option"
+                :class="{ on: idx === selectedLinkIndex }"
+                :aria-checked="idx === selectedLinkIndex"
+                :title="item.url"
+                :disabled="fetchingUrl"
+                @click="selectedLinkIndex = idx"
+              >
+                <span class="url-detected-badge">{{ inboxLinkKindLabel(item.kind) }}</span>
+                <span class="url-detected-val">{{ item.url }}</span>
+              </button>
+            </div>
+          </template>
+        </div>
+        <div v-else-if="pageUrl.trim() && !urlExtraction.links.length" class="url-detected empty">
+          未识别到有效链接：请确认粘贴内容中包含 http(s):// 网址或 B站 BV 号
+        </div>
       </form>
     </div>
 
@@ -340,6 +393,11 @@ import {
   isServerConvertible,
   type InboxPrimaryKind,
 } from '../lib/inboxAgent';
+import {
+  extractInboxLinks,
+  inboxLinkKindLabel,
+  splicePastedLinkText,
+} from '../lib/inboxLink';
 import Icon from '../components/Icon.vue';
 import AppSpinner from '../components/ui/AppSpinner.vue';
 import AppSkeleton from '../components/ui/AppSkeleton.vue';
@@ -357,6 +415,17 @@ const router = useRouter();
 const fileInput = ref<HTMLInputElement>();
 const pageUrl = ref('');
 const fetchingUrl = ref(false);
+const selectedLinkIndex = ref(0);
+const urlExtraction = computed(() => extractInboxLinks(pageUrl.value));
+const selectedExtractedLink = computed(
+  () => urlExtraction.value.links[selectedLinkIndex.value] ?? urlExtraction.value.links[0] ?? null,
+);
+watch(
+  () => urlExtraction.value.links.map((item) => item.url).join('\n'),
+  () => {
+    selectedLinkIndex.value = 0;
+  },
+);
 const dragOver = ref(false);
 const distillSettingsOpen = ref(false);
 const filter = ref<'active' | 'pending' | 'converted' | 'adopted'>('active');
@@ -966,12 +1035,35 @@ async function submit(files: FileList | File[]) {
   }
 }
 
+function onUrlPaste(event: ClipboardEvent) {
+  const pasted = event.clipboardData?.getData('text/plain');
+  if (!pasted || !/[\r\n]/.test(pasted)) return;
+  event.preventDefault();
+  const input = event.target as HTMLInputElement | null;
+  pageUrl.value = splicePastedLinkText(
+    pageUrl.value,
+    pasted,
+    input?.selectionStart ?? null,
+    input?.selectionEnd ?? null,
+  );
+}
+
+function keepOnlySelectedUrl() {
+  const target = selectedExtractedLink.value?.url;
+  if (target) pageUrl.value = target;
+}
+
 async function submitUrl() {
-  const url = pageUrl.value.trim();
-  if (!url || fetchingUrl.value) return;
+  const raw = pageUrl.value.trim();
+  if (!raw || fetchingUrl.value) return;
+  const target = selectedExtractedLink.value?.url;
+  if (!target) {
+    notify.error('未识别到有效的网页或视频链接，请确认粘贴内容中包含完整链接');
+    return;
+  }
   fetchingUrl.value = true;
   try {
-    const saved = await inbox.fetchUrl(url);
+    const saved = await inbox.fetchUrl(target);
     pageUrl.value = '';
     if (saved.capability === 'video') {
       notify.success(`已保存视频 / 图文链接：${saved.name}，点「提炼视频」开始提炼`);
@@ -1142,7 +1234,17 @@ onBeforeUnmount(() => {
 
 .intake .divider { width: 1px; margin: 14px 0; background: var(--border); }
 
-.url-half { flex: 1; display: flex; align-items: center; gap: 8px; padding: 20px 22px; }
+.url-half {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px 22px;
+}
+
+.url-row { display: flex; align-items: center; gap: 8px; width: 100%; }
 
 .url-half input {
   flex: 1;
@@ -1160,6 +1262,104 @@ onBeforeUnmount(() => {
 
 .url-half input:focus { outline: none; border-color: var(--inbox-accent); box-shadow: 0 0 0 3px var(--inbox-accent-soft); }
 .url-save { height: 34px; white-space: nowrap; }
+
+.url-detected {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--inbox-accent-soft);
+  border: 1px solid var(--inbox-accent-border);
+  font-size: var(--fs-small);
+  color: var(--text-secondary);
+}
+
+.url-detected.multi {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.url-detected.empty {
+  background: var(--bg-secondary);
+  border-color: var(--border);
+  color: var(--text-faint);
+}
+
+.url-detected-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.url-detected-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-text);
+  color: var(--on-accent);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.url-detected-label { flex: none; color: var(--text-secondary); font-weight: 500; }
+
+.url-detected-val {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  color: var(--text);
+}
+
+.url-detected-clean {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: var(--fs-small);
+  color: var(--accent-text);
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background var(--motion-fast) var(--ease-standard);
+}
+
+.url-detected-clean:hover:not(:disabled) { background: color-mix(in srgb, var(--inbox-accent) 14%, transparent); }
+.url-detected-clean:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.url-detected-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 108px;
+  overflow-y: auto;
+}
+
+.url-detected-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card-bg);
+  text-align: left;
+  transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard);
+}
+
+.url-detected-option:hover:not(:disabled) { border-color: var(--inbox-accent); }
+.url-detected-option.on {
+  border-color: var(--inbox-accent);
+  background: color-mix(in srgb, var(--inbox-accent) 10%, var(--card-bg));
+}
 .file-input { display: none; }
 
 /* ===== 提示：一行可收起的细条 ===== */

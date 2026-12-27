@@ -142,11 +142,37 @@ test('对话附件（scope=chat）：落隐藏目录，不出现在收集箱列�
 });
 
 test('网址抓取拒绝本地与非网页地址', async () => {
-  for (const url of ['http://127.0.0.1/', 'file:///tmp/secret', 'http://[::1]/']) {
+  for (const url of ['http://127.0.0.1/', 'file:///tmp/secret', 'http://[::1]/', '只有标题没有链接', '推荐内网页面 http://127.0.0.1/admin 快来看']) {
     const res = await app.inject({
       method: 'POST', url: '/api/inbox/fetch-url', headers: auth(), payload: { url },
     });
     assert.equal(res.statusCode, 400, url);
+  }
+});
+
+test('网址抓取自动从平台分享文案中筛选链接（抖音/B站分享文本）', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new Error('offline-test');
+  }) as typeof fetch;
+  try {
+    const share = '4.87 复制打开抖音，看看【测试作者的作品】知识库使用技巧 https://v.douyin.com/iRNBho6u/ 07/15 G@i.cA';
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/inbox/fetch-url',
+      headers: auth(),
+      payload: { url: share },
+    });
+    assert.equal(res.statusCode, 200, res.body);
+    const body = res.json();
+    assert.equal(body.sourceUrl, 'https://v.douyin.com/iRNBho6u/');
+    assert.equal(body.videoLink?.platform, 'douyin');
+    assert.equal(body.videoLink?.link, 'https://v.douyin.com/iRNBho6u/');
+    assert.ok(body.saved?.path);
+    const md = fs.readFileSync(path.join(BRAIN_DIR, body.saved.path), 'utf8');
+    assert.match(md, /^链接: https:\/\/v\.douyin\.com\/iRNBho6u\/$/m);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { api } from '../api';
+import { extractInboxLink } from '../lib/inboxLink';
 import { localRenderer, renderedPageForm } from '../lib/inboxRender';
 
 /**
@@ -186,9 +187,14 @@ export const useInboxStore = defineStore('inbox', () => {
    * code=needs-render 拒绝——这时改用本端自带的浏览器（桌面端 Electron 隐藏窗口 /
    * 手机端 WebView）渲染后保存；两端都没有桥（纯浏览器/Docker 网页端）就保留原报错。
    */
-  async function fetchUrl(url: string): Promise<InboxItem> {
+  async function fetchUrl(rawUrl: string): Promise<InboxItem> {
+    const extracted = extractInboxLink(rawUrl);
+    if (!extracted) {
+      throw new Error('未识别到有效的网页或视频链接，请确认粘贴内容中包含完整链接');
+    }
+    const targetUrl = extracted.url;
     try {
-      const { data } = await api.post('/api/inbox/fetch-url', { url });
+      const { data } = await api.post('/api/inbox/fetch-url', { url: targetUrl });
       await load();
       return data.saved as InboxItem;
     } catch (error: any) {
@@ -197,13 +203,13 @@ export const useInboxStore = defineStore('inbox', () => {
       if (!renderer) throw error;
       let page: Awaited<ReturnType<typeof renderer.render>>;
       try {
-        page = await renderer.render(url);
+        page = await renderer.render(targetUrl);
       } catch (renderError: any) {
         throw new Error(
           `${serverMessage || '服务端抓不到这个网页的正文'}；用${renderer.label}内置浏览器渲染也没有成功：${renderError?.message || '未知原因'}`,
         );
       }
-      const { data } = await api.post('/api/inbox/upload', renderedPageForm(page, url));
+      const { data } = await api.post('/api/inbox/upload', renderedPageForm(page, targetUrl));
       await load();
       const saved = (data?.saved || [])[0];
       if (!saved) throw new Error('渲染结果没能存进收集箱，请稍后重试');
