@@ -20,6 +20,7 @@ import {
   RENDERED_TEXT_LIMIT,
   sourceUrlComment,
 } from '../lib/inboxWebFetch.js';
+import { extractInboxLink } from '../lib/inboxLinkExtract.js';
 import { buildVideoLinkMarkdown, detectVideoLink, findLocalBrowser, resolveVideoLink } from '../lib/videoLink.js';
 import { videoConfigStatus } from '../lib/videoConfig.js';
 import {
@@ -285,19 +286,24 @@ export async function inboxRoutes(app: FastifyInstance) {
     return { saved, skipped, total: listInboxItems().counts.all };
   });
 
-  /** 抓取公网页面的 HTML 原件，落入与上传文件相同的收集箱目录。 */
+  /** 抓取公网页面的 HTML 原件，落入与上传文件相同的收集箱目录；自动从分享文案中筛选链接。 */
   app.post('/api/inbox/fetch-url', async (req, reply) => {
     const { url } = (req.body || {}) as { url?: unknown };
     if (typeof url !== 'string' || !url.trim()) {
       return reply.code(400).send({ error: '请输入网页地址' });
     }
+    const extracted = extractInboxLink(url);
+    if (!extracted) {
+      return reply.code(400).send({ error: '未在输入内容中识别到有效的 http/https 网页或视频链接' });
+    }
+    const targetUrl = extracted.url;
     // 列表口径与转换链路共用 inboxItems；只在保存成功后回读条目时用，按需加载
     const { listInboxItems } = await import('../lib/inboxItems.js');
     fs.mkdirSync(safeJoin(INBOX_DIR), { recursive: true });
 
     // 视频链接：不抓网页（抖音页面是 JS 壳、B站页面只有简介），存一份「链接占位稿」，
     // 等用户点「提炼视频」时再由 pipeline/inboxVideo.ts 按平台取内容。
-    const detected = detectVideoLink(url);
+    const detected = detectVideoLink(targetUrl);
     if (detected) {
       let title = '';
       let platform = detected.platform;
@@ -323,7 +329,7 @@ export async function inboxRoutes(app: FastifyInstance) {
     }
     const tempAbs = safeJoin(`${INBOX_DIR}/.fetch-${crypto.randomUUID()}.tmp`);
     try {
-      const fetched = await fetchInboxWebPage(url, tempAbs);
+      const fetched = await fetchInboxWebPage(targetUrl, tempAbs);
       const name = sanitizeName(`${fetched.title}.html`);
       const rel = uniqueInboxPath(INBOX_DIR, name);
       const abs = safeJoin(rel);
@@ -339,6 +345,7 @@ export async function inboxRoutes(app: FastifyInstance) {
       return reply.code(error instanceof InboxWebFetchError ? 400 : 500)
         .send({
           error: error?.message || '保存网页失败',
+          url: targetUrl,
           ...(error instanceof InboxWebFetchError ? { code: error.code } : {}),
         });
     }

@@ -634,19 +634,66 @@
           <form class="mi-intake-url" @submit.prevent="submitIntakeUrl">
             <input
               v-model="intakeUrl"
-              type="url"
-              inputmode="url"
+              type="text"
               autocomplete="off"
-              placeholder="粘贴网页 / 知乎 / CSDN / B站 / 抖音链接"
+              spellcheck="false"
+              placeholder="粘贴链接或含标题的平台分享文案"
               :disabled="intakeBusy"
+              @paste="onIntakeUrlPaste"
             />
             <button class="btn primary" type="submit" :disabled="intakeBusy || !intakeUrl.trim()">
               {{ intakeBusy ? '保存中…' : '保存' }}
             </button>
           </form>
+          <div
+            v-if="intakeUrlExtraction.hasExtraText && selectedIntakeLink"
+            class="mi-url-detected"
+            :class="{ multi: intakeUrlExtraction.links.length > 1 }"
+          >
+            <template v-if="intakeUrlExtraction.links.length === 1">
+              <span class="mi-url-badge">{{ inboxLinkKindLabel(selectedIntakeLink.kind) }}</span>
+              <span class="mi-url-val" :title="selectedIntakeLink.url">{{ selectedIntakeLink.url }}</span>
+              <button
+                class="mi-url-clean"
+                type="button"
+                :disabled="intakeBusy"
+                @click="keepOnlySelectedIntakeUrl"
+              >仅保留</button>
+            </template>
+            <template v-else>
+              <div class="mi-url-head">
+                <span>识别到 {{ intakeUrlExtraction.links.length }} 个链接，点击选择：</span>
+                <button
+                  class="mi-url-clean"
+                  type="button"
+                  :disabled="intakeBusy"
+                  @click="keepOnlySelectedIntakeUrl"
+                >仅保留选中</button>
+              </div>
+              <div class="mi-url-list" role="radiogroup" aria-label="选择要导入的链接">
+                <button
+                  v-for="(item, idx) in intakeUrlExtraction.links"
+                  :key="item.url"
+                  type="button"
+                  role="radio"
+                  class="mi-url-option"
+                  :class="{ on: idx === selectedIntakeLinkIndex }"
+                  :aria-checked="idx === selectedIntakeLinkIndex"
+                  :disabled="intakeBusy"
+                  @click="selectedIntakeLinkIndex = idx"
+                >
+                  <span class="mi-url-badge">{{ inboxLinkKindLabel(item.kind) }}</span>
+                  <span class="mi-url-val">{{ item.url }}</span>
+                </button>
+              </div>
+            </template>
+          </div>
+          <div v-else-if="intakeUrl.trim() && !intakeUrlExtraction.links.length" class="mi-url-detected empty">
+            未识别到有效链接：请确认粘贴内容中包含 http(s):// 网址或 B站 BV 号
+          </div>
           <p class="mi-intake-note">
             <Icon name="info" :size="12" />
-            网页保存 HTML 原件（知乎 / CSDN 等有反爬校验的站点先由本机内置浏览器渲染再保存）；B站 / 抖音链接保存为占位稿，提炼时再取内容——B站有 CC 字幕时优先按字幕，拿不到字幕再取视频；抖音图文 / 实况笔记按多图理解。转换与入库仍由中枢执行。
+            支持直接粘贴含标题和提示文字的平台分享文案，自动提取链接；网页保存 HTML 原件（知乎 / CSDN 等有反爬校验的站点先由本机内置浏览器渲染再保存）；B站 / 抖音链接保存为占位稿，提炼时再取内容。转换与入库仍由中枢执行。
           </p>
         </section>
       </template>
@@ -668,6 +715,7 @@ import { registerBackHandler } from '../lib/androidBack';
 import { confirmDialog } from '../lib/confirm';
 import { haptic } from '../lib/haptics';
 import { canReconvertItem, inboxRetryLabel, isServerConvertible } from '../lib/inboxAgent';
+import { extractInboxLinks, inboxLinkKindLabel, splicePastedLinkText } from '../lib/inboxLink';
 import { renderMarkdown } from '../lib/markdown';
 import { notify, pushToast } from '../lib/notify';
 import Icon from './Icon.vue';
@@ -2175,6 +2223,17 @@ const intakeOpen = ref(false);
 const distillSettingsOpen = ref(false);
 const intakeBusy = ref(false);
 const intakeUrl = ref('');
+const selectedIntakeLinkIndex = ref(0);
+const intakeUrlExtraction = computed(() => extractInboxLinks(intakeUrl.value));
+const selectedIntakeLink = computed(
+  () => intakeUrlExtraction.value.links[selectedIntakeLinkIndex.value] ?? intakeUrlExtraction.value.links[0] ?? null,
+);
+watch(
+  () => intakeUrlExtraction.value.links.map((item) => item.url).join('\n'),
+  () => {
+    selectedIntakeLinkIndex.value = 0;
+  },
+);
 const intakeFileInput = ref<HTMLInputElement | null>(null);
 
 function closeIntake(): void {
@@ -2204,13 +2263,36 @@ async function onIntakePicked(event: Event): Promise<void> {
   }
 }
 
+function onIntakeUrlPaste(event: ClipboardEvent): void {
+  const pasted = event.clipboardData?.getData('text/plain');
+  if (!pasted || !/[\r\n]/.test(pasted)) return;
+  event.preventDefault();
+  const input = event.target as HTMLInputElement | null;
+  intakeUrl.value = splicePastedLinkText(
+    intakeUrl.value,
+    pasted,
+    input?.selectionStart ?? null,
+    input?.selectionEnd ?? null,
+  );
+}
+
+function keepOnlySelectedIntakeUrl(): void {
+  const target = selectedIntakeLink.value?.url;
+  if (target) intakeUrl.value = target;
+}
+
 async function submitIntakeUrl(): Promise<void> {
-  const url = intakeUrl.value.trim();
-  if (!url) return;
+  const raw = intakeUrl.value.trim();
+  if (!raw) return;
+  const target = selectedIntakeLink.value?.url;
+  if (!target) {
+    notify.error('未识别到有效的网页或视频链接，请确认粘贴内容中包含完整链接');
+    return;
+  }
   intakeBusy.value = true;
   actionHint.value = null;
   try {
-    await inbox.fetchUrl(url);
+    await inbox.fetchUrl(target);
     intakeUrl.value = '';
     intakeOpen.value = false;
     notify.success('已收入收集箱');
@@ -4370,6 +4452,98 @@ html.dark .mi-mini.success {
 }
 
 .mi-intake-url .btn { height: 44px; border-radius: 11px; }
+
+.mi-url-detected {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+}
+
+.mi-url-detected.multi {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.mi-url-detected.empty {
+  background: var(--bg-secondary);
+  border-color: var(--border);
+  color: var(--text-faint);
+}
+
+.mi-url-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mi-url-badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-text);
+  color: var(--on-accent);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.mi-url-val {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  color: var(--text);
+}
+
+.mi-url-clean {
+  flex: none;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: var(--font-sm);
+  font-weight: 600;
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+
+.mi-url-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.mi-url-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card-bg);
+  text-align: left;
+}
+
+.mi-url-option.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--card-bg));
+}
 
 .mi-intake-note {
   display: flex;
