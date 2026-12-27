@@ -34,7 +34,7 @@ localStorage.removeItem('sidebarStyle');
 localStorage.removeItem('readingMode');
 localStorage.removeItem('htmlPreview');
 localStorage.removeItem('aiDrawerWidth');
-// 盒装品牌图标已永久锁定为蓝白底（2026-12），不再随主题切换或提供独立偏好，清掉旧的本机选择。
+// 盒装品牌图标已永久锁定为浅底蓝环（2026-12），不再随主题切换或提供独立偏好，清掉旧的本机选择。
 localStorage.removeItem('iconAppearance');
 
 export const useAppStore = defineStore('app', {
@@ -146,7 +146,7 @@ export const useAppStore = defineStore('app', {
       // Android 本地端：状态栏/导航栏图标明暗也跟着应用主题（系统深色而应用浅色时不能反色）
       reportThemeToNative(this.dark);
     },
-    /** 品牌盒装图标永久锁定为蓝白底（2026-12 用户确认，不再随浅/深主题切换）。 */
+    /** 品牌盒装图标永久锁定为浅底蓝环（2026-12 用户确认，不再随浅/深主题切换）。 */
     applyIconAppearance() {
       const favicon = document.getElementById('app-favicon') as HTMLLinkElement | null;
       if (favicon) {

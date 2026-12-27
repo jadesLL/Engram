@@ -26,7 +26,7 @@
  *   mobile/android/app/src/main/res/    Android 启动图标 / 启动屏（亮色）
  *
  * 亮暗规则（见 docs/brand/README.md）：
- *   2026-12 起盒装品牌图标永久锁定为蓝白底（light / dark 输出一致，不再随主题切换）；
+ *   2026-12 起盒装品牌图标永久锁定为浅色冰瓷底盘 + 信捷蓝圆环（light / dark 输出一致，不再随主题切换）；
  *   仅无底透明标志 mark-light.svg / mark-dark.svg 按所在底色保持对比度。
  *
  * 用法（宿主机 Node，非 Docker）：
@@ -67,7 +67,7 @@ const G = {
   electronGap: 3.8, // 电子边缘与丝带两端半圆封口间的对称净空
   squircleC: 27.5, // 超椭圆曲率起点（接近 iOS 连续曲率 squircle）
   squircleK: 5.6, // 超椭圆控制点内收量（n ≈ 4.6）
-  plateRimWidth: 2.4, // 贴边玻璃高光描边宽（经外轮廓 clip 后向内可见 1.2，杜绝外缘贴纸细边）
+  plateRimWidth: 2.2, // 贴边蓝灰内描边宽（经外轮廓 clip 后向内可见 1.1，纯白底清晰分离不融边）
 };
 
 /** 几何自检：核心不越出内孔、后弧不至过细、电子与弧端保持对称净空 */
@@ -92,7 +92,7 @@ function assertGeometry() {
 }
 assertGeometry();
 
-// 轨道渐变（椭圆局部坐标系 [-rx..rx, -ry..ry]）：右下前弧亮白 → 左上后弧冰青微透
+// 轨道渐变（椭圆局部坐标系 [-rx..rx, -ry..ry]）：右下厚前弧深信捷蓝 → 左上细后弧清透天蓝
 const ORBIT_GRAD = { x1: 26, y1: 14, x2: -18, y2: -18 };
 // 知识核渐变（设计坐标系相对中心）：微弱球面受光层次
 const CORE_GRAD = { x1: -6.5, y1: -8.5, x2: 6.5, y2: 8.5 };
@@ -216,74 +216,67 @@ function squircleSvgPath(size = 100) {
 }
 
 // ---------------------------------------------------------------- 配色（唯一定义）
-// 2026-12 用户确认：盒装品牌图标永久锁定为「信捷蓝立体光感超椭圆 + 柔和渐细单轨道」
-// （核心色相保持信捷官网亮蓝 #00A4FF），light / dark 两个变体输出完全一致的蓝白盒装图标，
+// 2026-12 用户确认：盒装品牌图标永久锁定为「浅色冰瓷超椭圆底盘 + 信捷蓝柔和渐细单轨道」
+// （方案 L1，底盘 #FFFFFF → #F3F8FE → #DCECFB，圆环核心色相保持信捷官网亮蓝 #00A4FF），
+// light / dark 两个变体输出完全一致的浅底蓝环盒装图标，
 // 不再随界面主题切换变更；仅无底透明标志（mark-light / mark-dark）按所在底色保障对比度。
-const LOCKED_BLUE_ICON = {
-  // 底部 Android 自适应纯色兜底与主梯度
-  plateBase: '#0077C8',
+const LOCKED_LIGHT_BLUE_ICON = {
+  // Android 自适应图标纯色浅底兜底（匹配冰瓷白渐变中值）
+  plateBase: '#ECF5FD',
   plateStops: [
-    { offset: 0, color: '#22BDFF', opacity: 1 },
-    { offset: 0.46, color: '#009CF6', opacity: 1 },
-    { offset: 1, color: '#005EB8', opacity: 1 },
+    { offset: 0, color: '#FFFFFF', opacity: 1 },
+    { offset: 0.52, color: '#F3F8FE', opacity: 1 },
+    { offset: 1, color: '#DCECFB', opacity: 1 },
   ],
   plateSheen: {
-    cx: 24,
+    cx: 22,
     cy: 10,
-    r: 70,
+    r: 68,
     stops: [
-      { offset: 0, color: '#FFFFFF', opacity: 0.24 },
-      { offset: 0.52, color: '#FFFFFF', opacity: 0.05 },
+      { offset: 0, color: '#FFFFFF', opacity: 0.9 },
+      { offset: 0.55, color: '#FFFFFF', opacity: 0.25 },
       { offset: 1, color: '#FFFFFF', opacity: 0 },
     ],
   },
   plateDepth: {
-    cx: 80,
-    cy: 94,
-    r: 62,
+    cx: 84,
+    cy: 96,
+    r: 64,
     stops: [
-      { offset: 0, color: '#003670', opacity: 0.26 },
-      { offset: 1, color: '#003670', opacity: 0 },
+      { offset: 0, color: '#7FB7E8', opacity: 0.24 },
+      { offset: 1, color: '#7FB7E8', opacity: 0 },
     ],
   },
   plateRim: [
-    { offset: 0, color: '#FFFFFF', opacity: 0.42 },
-    { offset: 0.32, color: '#FFFFFF', opacity: 0.14 },
-    { offset: 0.72, color: '#FFFFFF', opacity: 0.02 },
-    { offset: 1, color: '#002A5C', opacity: 0.24 },
+    { offset: 0, color: '#0062B5', opacity: 0.14 },
+    { offset: 0.38, color: '#0062B5', opacity: 0.15 },
+    { offset: 1, color: '#004A8F', opacity: 0.26 },
   ],
   orbitStops: [
-    { offset: 0, color: '#FFFFFF', opacity: 1 },
-    { offset: 0.52, color: '#FFFFFF', opacity: 0.96 },
-    { offset: 1, color: '#CBEFFF', opacity: 0.78 },
+    { offset: 0, color: '#0071D4', opacity: 1 },
+    { offset: 0.5, color: '#009BF6', opacity: 0.98 },
+    { offset: 1, color: '#31B8FF', opacity: 0.88 },
   ],
   coreStops: [
-    { offset: 0, color: '#FFFFFF', opacity: 1 },
-    { offset: 1, color: '#EBF8FF', opacity: 1 },
+    { offset: 0, color: '#22B4FF', opacity: 1 },
+    { offset: 1, color: '#0068C7', opacity: 1 },
   ],
-  electron: '#FFFFFF',
+  electron: '#0094F6',
 };
 
 const VARIANTS = {
-  // 亮色版：信捷蓝立体光感超椭圆盒装图标 + 透明标志（浅底用信捷蓝渐细丝带）
+  // 亮色版：浅色冰瓷超椭圆盒装图标 + 透明标志（浅底与盒装图形同源信捷蓝）
   light: {
-    ...LOCKED_BLUE_ICON,
-    markOrbitStops: [
-      { offset: 0, color: '#008CE6', opacity: 1 },
-      { offset: 0.52, color: '#009CF6', opacity: 0.96 },
-      { offset: 1, color: '#35B3FF', opacity: 0.78 },
-    ],
-    markCoreStops: [
-      { offset: 0, color: '#009EF8', opacity: 1 },
-      { offset: 1, color: '#0077C8', opacity: 1 },
-    ],
-    markElectron: '#008CE6',
+    ...LOCKED_LIGHT_BLUE_ICON,
+    markOrbitStops: LOCKED_LIGHT_BLUE_ICON.orbitStops,
+    markCoreStops: LOCKED_LIGHT_BLUE_ICON.coreStops,
+    markElectron: LOCKED_LIGHT_BLUE_ICON.electron,
     wordmark: '#121620',
     tagline: '#636D80',
   },
-  // 暗色版：盒装图标与亮色完全一致（永久锁定信捷蓝白底）；仅透明标志在深底启动页上保留亮白配色
+  // 暗色版：盒装图标与亮色完全一致（永久锁定浅底蓝环）；仅透明标志在深底启动页上保留亮白配色
   dark: {
-    ...LOCKED_BLUE_ICON,
+    ...LOCKED_LIGHT_BLUE_ICON,
     markOrbitStops: [
       { offset: 0, color: '#FFFFFF', opacity: 1 },
       { offset: 0.52, color: '#FFFFFF', opacity: 0.96 },
@@ -500,19 +493,19 @@ function traceSquircle(ctx, size) {
   ctx.closePath();
 }
 
-/** 用当前已 trace 好的闭合轮廓填充 3 层立体光感底盘并裁切贴边玻璃高光 */
+/** 用当前已 trace 好的闭合轮廓填充 3 层冰瓷立体光感底盘并裁切贴边蓝灰内描边 */
 function fillOpticalPlate(ctx, size, variant, traceFn) {
   const v = VARIANTS[variant];
   const unit = size / 100;
 
-  // 1) 斜向信捷蓝主渐变
+  // 1) 斜向冰瓷浅色主渐变
   const bg = ctx.createLinearGradient(10 * unit, 0, 90 * unit, 100 * unit);
   addStops(bg, v.plateStops);
   traceFn();
   ctx.fillStyle = bg;
   ctx.fill();
 
-  // 2) 左上柔光
+  // 2) 左上陶瓷柔光
   const sheen = ctx.createRadialGradient(
     v.plateSheen.cx * unit,
     v.plateSheen.cy * unit,
@@ -526,7 +519,7 @@ function fillOpticalPlate(ctx, size, variant, traceFn) {
   ctx.fillStyle = sheen;
   ctx.fill();
 
-  // 3) 右下暗部景深
+  // 3) 右下微冰蓝景深
   const depth = ctx.createRadialGradient(
     v.plateDepth.cx * unit,
     v.plateDepth.cy * unit,
@@ -540,7 +533,7 @@ function fillOpticalPlate(ctx, size, variant, traceFn) {
   ctx.fillStyle = depth;
   ctx.fill();
 
-  // 4) 贴边玻璃高光（严格裁切到轮廓内，杜绝外缘青色贴纸细边）
+  // 4) 贴边蓝灰内描边（严格裁切到轮廓内：白底清晰分离，深底无外缘毛边）
   ctx.save();
   traceFn();
   ctx.clip();
@@ -908,9 +901,9 @@ ${[64, 48, 32, 16].map((size) => chip('light', size, `light ${size}`)).join('\n'
   <table>
     <tr><th>位置</th><th>版本</th></tr>
     <tr><td>Windows exe 内嵌图标 / 安装包</td><td>亮色</td></tr>
-    <tr><td>桌面快捷方式 / 开始菜单 / 窗口 / 托盘</td><td>固定信捷蓝立体光感超椭圆</td></tr>
-    <tr><td>Android 启动图标（含自适应前景、圆形图标）</td><td>固定信捷蓝白底</td></tr>
-    <tr><td>网页标签 favicon、应用内盒装 logo（标题栏 / rail / 登录）</td><td>固定信捷蓝立体光感超椭圆</td></tr>
+    <tr><td>桌面快捷方式 / 开始菜单 / 窗口 / 托盘</td><td>固定浅色冰瓷底盘 + 信捷蓝圆环</td></tr>
+    <tr><td>Android 启动图标（含自适应前景、圆形图标）</td><td>固定浅色冰瓷底 + 信捷蓝圆环</td></tr>
+    <tr><td>网页标签 favicon、应用内盒装 logo（标题栏 / rail / 登录）</td><td>固定浅色冰瓷底盘 + 信捷蓝圆环</td></tr>
     <tr><td>无底透明装饰标（欢迎页、桌面深色启动页）</td><td>跟随所在底色（浅底信捷蓝 / 深底亮白）</td></tr>
     <tr><td>Android 启动屏（白底，当前不随系统暗色）</td><td>信捷蓝透明图形</td></tr>
   </table>
@@ -928,7 +921,7 @@ function renderContactSheet(canvasLib) {
   const bandHeight = 204;
   const bands = [
     { bg: '#f6f7f9', fg: '#4a5365', label: '浅色界面 —— 盒装图标（16 / 24 / 32 / 48 / 64 / 128）', variant: 'light', sizes: [16, 24, 32, 48, 64, 128] },
-    { bg: '#0e1116', fg: '#a6b0c3', label: '深色界面 —— 盒装图标（锁定信捷蓝）', variant: 'dark', sizes: [16, 24, 32, 48, 64, 128] },
+    { bg: '#0e1116', fg: '#a6b0c3', label: '深色界面 —— 盒装图标（固定浅底蓝环）', variant: 'dark', sizes: [16, 24, 32, 48, 64, 128] },
     { bg: '#f6f7f9', fg: '#4a5365', label: '交叉验证：浅色画布放 dark 产物（与 light 完全一致）', variant: 'dark', sizes: [64, 48, 32] },
     { bg: '#0e1116', fg: '#a6b0c3', label: '交叉验证：深色画布放 light 产物', variant: 'light', sizes: [64, 48, 32] },
     { bg: '#f6f7f9', fg: '#4a5365', label: '软件内位置：导航 rail 30 / 标题栏 20 / 登录页 52 / 欢迎页透明标 72', variant: 'light', chips: true },
@@ -1015,7 +1008,7 @@ function main() {
   // 4) Android（始终亮色）
   buildAndroidResources(canvasLib);
 
-  // 4b) 鸿蒙端启动图标（432×432）与 AGC 上架图标（1024×1024 / 216×216），同步锁定信捷蓝立体光感超椭圆
+  // 4b) 鸿蒙端启动图标（432×432）与 AGC 上架图标（1024×1024 / 216×216），同步锁定浅色冰瓷底盘 + 信捷蓝圆环
   const harmonyIcon = renderIcon(canvasLib, 432, 'light').toBuffer('image/png');
   writeFile(path.join(MAIN, 'harmony/AppScope/resources/base/media/app_icon.png'), harmonyIcon);
   writeFile(path.join(MAIN, 'harmony/entry/src/main/resources/base/media/app_icon.png'), harmonyIcon);
