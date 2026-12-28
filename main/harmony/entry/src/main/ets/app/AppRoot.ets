@@ -1,53 +1,72 @@
 import { AppIcon } from '../components/AppIcon';
-import { AppButton, LoadingRow } from '../components/Ui';
+import { AppButton, LoadingRow, UI } from '../components/Ui';
 import { FS, S, T } from '../theme/Tokens';
 import { ConnectView } from '../views/ConnectView';
 import { WebAppView } from '../views/WebAppView';
 import { AppLock } from '../data/AppLock';
-import { LocalStore } from '../data/LocalStore';
-import { SharedPayload } from '../data/AppLinks';
+import { ShareIntake } from '../data/ShareIntake';
 
 @Component
 export struct AppRoot {
-  @StorageProp('bootReady') bootReady: boolean = false;
+  @StorageLink('bootReady') @Watch('onShareReady') bootReady: boolean = false;
   @StorageProp('bootError') bootError: string = '';
   @StorageProp('configured') configured: boolean = false;
-  @StorageProp('pendingShare') @Watch('onShare') pendingShare: string = '';
+  @StorageLink('pendingShareTick') @Watch('onShareReady') pendingShareTick: number = 0;
   @StorageProp('dark') dark: boolean = false;
   @StorageProp('toast') toast: string = '';
-  @StorageProp('appLocked') @Watch('onLocked') appLocked: boolean = false;
+  @StorageLink('appLocked') @Watch('onLocked') appLocked: boolean = false;
   @State lockBusy: boolean = false;
   @State lockError: string = '';
+  private shareBusy: boolean = false;
 
   aboutToAppear(): void {
     if (this.appLocked) this.requestUnlock();
-    void this.consumeShareWeb();
+    void this.consumePendingShares();
   }
 
-  onShare(): void {
-    void this.consumeShareWeb();
+  onShareReady(): void {
+    void this.consumePendingShares();
   }
 
-  /** 整页网页模式没有原生收集箱页消费系统分享：直接落进本机收集箱 */
-  private async consumeShareWeb(): Promise<void> {
-    const raw = this.pendingShare;
-    if (raw === '') return;
-    AppStorage.setOrCreate('pendingShare', '');
+  /**
+   * 兜底消费直接发往 EntryAbility 的系统分享 Want：
+   * 必须等到 bootReady 且未锁屏再落袋，避免冷启动 LocalStore 尚未初始化时报错丢内容；
+   * 落袋后用 UI.toast 自动消失提示，并通知 ArkWeb 跳到收集箱刷新列表。
+   */
+  private async consumePendingShares(): Promise<void> {
+    if (!this.bootReady || this.appLocked || this.shareBusy) return;
+    if (!ShareIntake.hasPendingWants()) return;
+    this.shareBusy = true;
     try {
-      const payload = JSON.parse(raw) as SharedPayload;
-      const title = (payload.title === '' ? '分享内容' : payload.title)
-        .replace(/[\/:*?"<>|]/g, '-').substring(0, 40);
-      const content = payload.url === '' ? payload.text : payload.text + '\n\n' + payload.url;
-      if (content.trim() === '') return;
-      await LocalStore.instance.saveInboxText(title, content);
-      AppStorage.setOrCreate('toast', '已保存到收集箱');
-    } catch (e) {
-      AppStorage.setOrCreate('toast', '分享内容保存失败');
+      while (ShareIntake.hasPendingWants()) {
+        const wants = ShareIntake.takePendingWants();
+        let anySaved = false;
+        let lastSummary = '';
+        for (const want of wants) {
+          try {
+            const res = await ShareIntake.ingestWant(want);
+            if (res.okCount > 0) anySaved = true;
+            if (res.summary !== '') lastSummary = res.summary;
+          } catch (e) {
+            lastSummary = '分享内容保存失败：' + (e instanceof Error ? e.message : String(e));
+          }
+        }
+        if (lastSummary !== '') UI.toast(lastSummary);
+        if (anySaved) {
+          AppStorage.setOrCreate('pendingInboxRefresh', Date.now());
+        }
+      }
+    } finally {
+      this.shareBusy = false;
     }
   }
 
   onLocked(): void {
-    if (this.appLocked) this.requestUnlock();
+    if (this.appLocked) {
+      this.requestUnlock();
+    } else {
+      void this.consumePendingShares();
+    }
   }
 
   private requestUnlock(): void {

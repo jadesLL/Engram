@@ -1,5 +1,6 @@
 import { url } from '@kit.ArkTS';
 import { Want } from '@kit.AbilityKit';
+import { ShareIntake } from './ShareIntake';
 
 /** 成员邀请链接解析结果。 */
 export interface SyncInvite {
@@ -102,52 +103,27 @@ function stringValue(value: Object | undefined): string {
   return '';
 }
 
-/**
- * 从 Want 里取分享文本。Share Kit 的文本/链接可能放在几个固定键里，
- * 也可能直接作为 uri 传入；这里都试一遍，取第一个像样的字符串。
- */
-function shareText(want: Want): string {
-  const params = want.parameters;
-  if (params !== undefined) {
-    const keys: string[] = [
-      'ability.params.content', 'ability.params.text', 'content', 'text',
-      'ohos.extra.param.key.content', 'ohos.extra.param.key.text'
-    ];
-    for (const key of keys) {
-      const value = stringValue(params[key]);
-      if (value.trim() !== '') return value.trim();
-    }
-  }
-  const uri = want.uri === undefined ? '' : want.uri;
-  if (uri.startsWith('http://') || uri.startsWith('https://')) return uri;
-  return '';
-}
-
-/** 分享内容里的第一个 http(s) 链接（收进收集箱时优先按链接抓取）。 */
-function firstUrl(text: string): string {
-  const match = text.match(/https?:\/\/[^\s"'<>]+/i);
-  return match === null ? '' : match[0];
-}
-
-/** 把 Want 归成「深链邀请 / 系统通知 / 分享内容」三类，写入 AppStorage 交给界面消费。 */
+/** 把 Want 归成「深链邀请 / 打开收集箱 / 系统通知 / 分享内容」几类，交给启动完成后统一消费。 */
 export function handleIncomingWant(want: Want): void {
   const uri = want.uri === undefined ? '' : want.uri;
   if (uri.toLowerCase().startsWith('engram://join')) {
     AppStorage.setOrCreate('pendingJoin', uri);
+    return;
   }
-  const route = want.parameters === undefined ? '' : stringValue(want.parameters['engramRoute']);
-  if (route !== '') {
-    AppStorage.setOrCreate('pendingRoute', route);
-    const sessionId = want.parameters === undefined ? '' :
-      stringValue(want.parameters['engramSessionId']);
-    if (sessionId !== '') AppStorage.setOrCreate('agentOpenSession', sessionId);
+  const params = want.parameters;
+  if (params !== undefined) {
+    const openInbox = stringValue(params['engramOpenInbox']);
+    if (openInbox === '1') {
+      AppStorage.setOrCreate('pendingInboxRefresh', Date.now());
+    }
+    const route = stringValue(params['engramRoute']);
+    if (route !== '') {
+      AppStorage.setOrCreate('pendingRoute', route);
+      const sessionId = stringValue(params['engramSessionId']);
+      if (sessionId !== '') AppStorage.setOrCreate('agentOpenSession', sessionId);
+    }
   }
-  const text = shareText(want);
-  if (text === '') return;
-  const payload: SharedPayload = {
-    text: text,
-    title: want.parameters === undefined ? '' : stringValue(want.parameters['ability.params.title']),
-    url: firstUrl(text)
-  };
-  AppStorage.setOrCreate('pendingShare', JSON.stringify(payload));
+  if (ShareIntake.isShareWant(want)) {
+    ShareIntake.stashWant(want);
+  }
 }

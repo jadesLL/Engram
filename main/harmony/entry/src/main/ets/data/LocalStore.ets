@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { FileMeta, InboxItem, LocalStats, PageAsset, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncLocalEntry, SyncLogRow, SyncOutboxItem, TrashRestoreResult, TrashRow, TreeNode } from './Models';
+import { parseVideoPlaceholder } from './ShareLinks';
 
 interface ParsedPage {
   fields: Map<string, string>;
@@ -44,12 +45,27 @@ const SUB_ORDER: Map<string, string[]> = new Map<string, string[]>([
 export class LocalStore {
   static readonly instance: LocalStore = new LocalStore();
   private store: relationalStore.RdbStore | null = null;
-  private context: common.UIAbilityContext | null = null;
+  private context: common.Context | null = null;
   private ready: boolean = false;
+  private initPromise: Promise<void> | null = null;
   root: string = '';
   brain: string = '';
 
-  async init(context: common.UIAbilityContext): Promise<void> {
+  async init(context: common.Context): Promise<void> {
+    if (this.ready) return;
+    if (this.initPromise !== null) {
+      await this.initPromise;
+      return;
+    }
+    this.initPromise = this.initInternal(context);
+    try {
+      await this.initPromise;
+    } finally {
+      this.initPromise = null;
+    }
+  }
+
+  private async initInternal(context: common.Context): Promise<void> {
     if (this.ready) return;
     this.context = context;
     this.root = context.filesDir + '/engram';
@@ -81,6 +97,14 @@ export class LocalStore {
 
   isReady(): boolean {
     return this.ready;
+  }
+
+  private absPathExists(path: string): boolean {
+    try {
+      return fs.accessSync(path);
+    } catch (e) {
+      return false;
+    }
   }
 
   private seedDirectories(): void {
@@ -247,20 +271,16 @@ export class LocalStore {
 
   async importInboxFile(name: string, data: ArrayBuffer): Promise<string> {
     const clean = this.sanitizeName(name.trim() === '' ? '文件' : name.trim());
+    const dot = clean.lastIndexOf('.');
+    const base = dot > 0 ? clean.substring(0, dot) : clean;
+    const ext = dot > 0 ? clean.substring(dot) : '';
     let rel = '收集箱/' + clean;
     let target = this.brain + '/' + rel;
-    let exists = true;
-    try {
-      fs.accessSync(target);
-    } catch (e) {
-      exists = false;
-    }
-    if (exists) {
-      const dot = clean.lastIndexOf('.');
-      const base = dot > 0 ? clean.substring(0, dot) : clean;
-      const ext = dot > 0 ? clean.substring(dot) : '';
-      rel = '收集箱/' + base + '-' + Date.now().toString() + ext;
+    let n = 1;
+    while (this.absPathExists(target)) {
+      rel = '收集箱/' + base + ' (' + n.toString() + ')' + ext;
       target = this.brain + '/' + rel;
+      n += 1;
     }
     const file = fs.openSync(target, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     try {
@@ -1134,16 +1154,24 @@ export class LocalStore {
       if (stat.isDirectory()) {
         this.collectInbox(abs, rel, out, depth + 1);
       } else {
-        out.push({
+        const ext = this.extName(name);
+        const item: InboxItem = {
           path: rel,
           name: name,
           rel: rel.substring('收集箱/'.length),
           size: stat.size,
-          ext: this.extName(name),
+          ext: ext,
           updated_at: new Date(stat.mtime * 1000).toISOString(),
           mtime: stat.mtime * 1000,
-          kind: this.kindOfExt(this.extName(name))
-        });
+          kind: this.kindOfExt(ext)
+        };
+        if (ext === 'md' || ext === 'markdown') {
+          const video = parseVideoPlaceholder(this.readTextPreview(abs, 4096));
+          if (video !== null) {
+            item.video = { platform: video.platform, title: video.title, link: video.link };
+          }
+        }
+        out.push(item);
       }
     }
   }

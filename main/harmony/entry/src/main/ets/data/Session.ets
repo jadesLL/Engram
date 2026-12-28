@@ -21,7 +21,22 @@ export class Session {
   dark: boolean = false;
   hub: HubClient = new HubClient();
 
-  async init(context: common.UIAbilityContext): Promise<void> {
+  private initPromise: Promise<void> | null = null;
+
+  async init(context: common.Context): Promise<void> {
+    if (this.initPromise !== null) {
+      await this.initPromise;
+      return;
+    }
+    this.initPromise = this.initInternal(context);
+    try {
+      await this.initPromise;
+    } finally {
+      this.initPromise = null;
+    }
+  }
+
+  private async initInternal(context: common.Context): Promise<void> {
     await Prefs.init(context);
     this.mode = await Prefs.get('mode', '');
     this.hubUrl = await Prefs.get('hubUrl', '');

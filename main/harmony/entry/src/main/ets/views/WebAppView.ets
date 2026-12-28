@@ -21,10 +21,13 @@ export struct WebAppView {
   /** 加载浮层延迟出现：本地 rawfile 通常几十毫秒就绪，立即显示反而会闪一下 */
   @State showLoading: boolean = false;
   @State failed: string = '';
-  /** 邀请链接要等页面加载完（App.vue 装好接收器）再投递 */
+  /** 邀请链接与分享落袋通知都要等页面加载完（App.vue 装好接收器）再投递 */
   @State webReady: boolean = false;
-  @StorageProp('pendingJoin') @Watch('onPendingJoin') pendingJoin: string = '';
+  @StorageLink('pendingJoin') @Watch('onPendingJoin') pendingJoin: string = '';
+  @StorageLink('pendingInboxRefresh') @Watch('onPendingInboxRefresh') pendingInboxRefresh: number = 0;
   private loadingTimer: number = -1;
+  private deliverTimer: number = -1;
+  private deliverAttempts: number = 0;
   private controller: webview.WebviewController = new webview.WebviewController();
   private exportBridge: PageExportBridge | null = null;
   private backupBridge: BackupBridge | null = null;
@@ -42,7 +45,34 @@ export struct WebAppView {
 
   aboutToDisappear(): void {
     this.clearLoadingTimer();
+    this.clearDeliverTimer();
     WebContentBack.detach(this.controller);
+  }
+
+  private clearDeliverTimer(): void {
+    if (this.deliverTimer >= 0) {
+      clearTimeout(this.deliverTimer);
+      this.deliverTimer = -1;
+    }
+  }
+
+  private schedulePendingRetry(): void {
+    if (this.pendingJoin === '' && this.pendingInboxRefresh === 0) {
+      this.clearDeliverTimer();
+      this.deliverAttempts = 0;
+      return;
+    }
+    if (this.deliverAttempts >= 24) {
+      this.clearDeliverTimer();
+      return;
+    }
+    this.clearDeliverTimer();
+    this.deliverAttempts += 1;
+    this.deliverTimer = setTimeout((): void => {
+      this.deliverTimer = -1;
+      if (this.pendingJoin !== '') this.deliverJoin();
+      if (this.pendingInboxRefresh !== 0) this.deliverInboxRefresh();
+    }, 250);
   }
 
   private armLoadingTimer(): void {
@@ -61,7 +91,37 @@ export struct WebAppView {
   }
 
   onPendingJoin(): void {
+    this.deliverAttempts = 0;
     this.deliverJoin();
+  }
+
+  onPendingInboxRefresh(): void {
+    this.deliverAttempts = 0;
+    this.deliverInboxRefresh();
+  }
+
+  /** 系统分享落袋后通知网页跳到 /inbox 并刷新收集箱列表（与 Android 共用 window.__engramShareInbox）。 */
+  private deliverInboxRefresh(): void {
+    if (this.pendingInboxRefresh === 0 || !this.webReady) return;
+    try {
+      this.controller.runJavaScript(
+        `(function(){ try { return window.__engramShareInbox ? String(window.__engramShareInbox()) : '0'; } catch (e) { return '0'; } })();`
+      ).then((result: string): void => {
+        // ArkWeb runJavaScript 返回 JSON 序列化字符串（例如 "\"true\""），兼容带/不带引号两种形式
+        if (result === 'true' || result === '"true"') {
+          AppStorage.setOrCreate('pendingInboxRefresh', 0);
+          this.deliverAttempts = 0;
+          this.clearDeliverTimer();
+        } else {
+          // onPageEnd 时 Vue 可能尚未完成 onMounted 挂载接收器，短暂重试直到接收器就绪
+          this.schedulePendingRetry();
+        }
+      }).catch((): void => {
+        this.schedulePendingRetry();
+      });
+    } catch (e) {
+      this.schedulePendingRetry();
+    }
   }
 
   /**
@@ -77,13 +137,19 @@ export struct WebAppView {
       this.controller.runJavaScript(
         `(function(){ try { return window.__engramJoinLink ? String(window.__engramJoinLink(${arg})) : '0'; } catch (e) { return '0'; } })();`
       ).then((result: string): void => {
-        // 网页回 true 表示已接收；仍没装好接收器就留着，下次 onPageEnd / 值变化再投
-        if (result === 'true') AppStorage.setOrCreate('pendingJoin', '');
+        // 网页回 true 表示已接收；仍没装好接收器就留着并短暂重试
+        if (result === 'true' || result === '"true"') {
+          AppStorage.setOrCreate('pendingJoin', '');
+          this.deliverAttempts = 0;
+          this.clearDeliverTimer();
+        } else {
+          this.schedulePendingRetry();
+        }
       }).catch((): void => {
-        // 页面正在切换时忽略
+        this.schedulePendingRetry();
       });
     } catch (e) {
-      // 控制器还没绑定：保持 pending
+      this.schedulePendingRetry();
     }
   }
 
@@ -130,6 +196,7 @@ export struct WebAppView {
           this.clearLoadingTimer();
           this.webReady = true;
           this.deliverJoin();
+          this.deliverInboxRefresh();
           // ArkWeb 加载完会把焦点交给页面布局容器，触发 web 的 :focus-visible 兜底描边，
           // 整页会出现一圈强调色边框。触屏没有键盘焦点，这里只对布局容器去掉描边，
           // 按钮 / 输入框等可交互元素仍保留键盘焦点环。
@@ -232,6 +299,6 @@ export struct WebAppView {
   }
 
   private isDark(): boolean {
-    return AppStorage.get<boolean>('darkMode') === true;
+    return AppStorage.get<boolean>('dark') === true;
   }
 }

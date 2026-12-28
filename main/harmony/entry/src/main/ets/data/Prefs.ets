@@ -5,7 +5,7 @@ import { common } from '@kit.AbilityKit';
 export class Prefs {
   private static store: preferences.Preferences | null = null;
 
-  static async init(context: common.UIAbilityContext): Promise<void> {
+  static async init(context: common.Context): Promise<void> {
     Prefs.store = await preferences.getPreferences(context, 'engram_harmony');
   }
 

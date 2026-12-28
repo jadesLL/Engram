@@ -911,6 +911,11 @@ export class WebAppScheme {
     bodyText: string): Promise<ReplyBody> {
     const query = new url.URLSearchParams(search.startsWith('?') ? search.substring(1) : search);
 
+    // 收集箱列表走本地+中枢合并与离线回退（系统分享离线暂存后立即可见，不因中枢断网报 502）
+    if (method === 'GET' && path === '/api/inbox/items') {
+      return WebAppScheme.json(200, await this.inboxPayload());
+    }
+
     if (WebAppScheme.proxyToHub(path)) {
       return await this.proxyJson(method, path, search, bodyText);
     }

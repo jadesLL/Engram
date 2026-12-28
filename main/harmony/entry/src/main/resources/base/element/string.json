@@ -13,6 +13,14 @@
       "value": "Engram"
     },
     {
+      "name": "ShareExtensionAbility_label",
+      "value": "存入收集箱"
+    },
+    {
+      "name": "ShareExtensionAbility_desc",
+      "value": "将文本、网页链接、图片与文件直接存入 Engram 收集箱"
+    },
+    {
       "name": "microphone_reason",
       "value": "用于把语音转写成编辑器正文"
     },
