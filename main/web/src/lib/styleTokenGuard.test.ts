@@ -59,7 +59,7 @@ const BASELINE: ReadonlyArray<readonly [string, number, number]> = [
   ['components/HomeModuleShell.vue', 14, 0],
   ['components/InboxFilePicker.vue', 1, 7],
   ['components/MarkdownEditor.vue', 8, 4],
-  ['components/MobileInbox.vue', 1, 54],
+  ['components/MobileInbox.vue', 0, 0],
   ['components/PageOutline.vue', 9, 0],
   ['components/PageRow.vue', 2, 1],
   ['components/PdfViewer.vue', 0, 2],

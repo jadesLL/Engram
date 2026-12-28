@@ -31,10 +31,10 @@ test('同步卡手机档：role-option 不再被 240px flex-basis 撑高', () =>
   assert.match(sync, /\.role-option p\s*\{\s*flex:\s*none;/, '说明文字又把按钮推到底部');
 });
 
-test('手机收集箱：≤640 筛选胶囊 2×2，不再 3+1 落单', () => {
+test('手机收集箱：四档筛选单行四等分，不再 3+1 落单', () => {
   const inbox = read('components/MobileInbox.vue');
-  assert.match(inbox, /@media \(max-width: 640px\)[\s\S]{0,300}\.mi-filters\s*\{\s*display:\s*grid;/, '筛选胶囊回到 3+1 换行');
-  assert.match(inbox, /grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/, '筛选胶囊不是 2×2 等宽');
+  assert.match(inbox, /\.mi-filters\s*\{[\s\S]{0,160}display:\s*grid;/, '筛选轨道未采用等宽网格');
+  assert.match(inbox, /grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)/, '筛选胶囊不是四等分单行轨道');
 });
 
 test('手机编辑页：标题用自动增高 textarea，最多三行', () => {
