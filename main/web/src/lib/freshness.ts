@@ -57,7 +57,8 @@ export function createFreshnessProbe(options: FreshnessProbeOptions): FreshnessP
       queued = true;
       return inflight ?? Promise.resolve();
     }
-    const run = (async () => {
+    let run: Promise<void> | undefined;
+    run = (async () => {
       busy = true;
       try {
         do {
