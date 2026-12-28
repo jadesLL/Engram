@@ -20,6 +20,9 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('bootError', '');
     AppStorage.setOrCreate('navStack', '[{"route":"home","param":""}]');
     AppStorage.setOrCreate('appForeground', true);
+    AppStorage.setOrCreate('pendingJoin', '');
+    AppStorage.setOrCreate('pendingInboxRefresh', 0);
+    AppStorage.setOrCreate('pendingShareTick', 0);
     const dark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     AppStorage.setOrCreate('systemDark', dark);
     // 仅调试包打开 ArkWeb 远程调试（CDP），正式包不暴露调试端口
@@ -47,6 +50,20 @@ export default class EntryAbility extends UIAbility {
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     handleIncomingWant(want);
     AppStorage.setOrCreate('pendingVersion', Date.now());
+    if (want.parameters !== undefined && want.parameters['engramOpenInbox'] === '1' &&
+      LocalStore.instance.isReady()) {
+      // ShareExtensionAbility 写完本地文件后点「打开收集箱」：做一次轻量增量扫描并触发同步
+      void LocalStore.instance.scanAll().then((): void => {
+        AppStorage.setOrCreate('dataVersion', Date.now());
+        if (Session.instance.isMember()) {
+          void SyncService.syncNow(undefined, true).catch((err: Error): void => {
+            hilog.warn(DOMAIN, TAG, 'share-open sync failed: %{public}s', err.message);
+          });
+        }
+      }).catch((err: Error): void => {
+        hilog.warn(DOMAIN, TAG, 'share-open scan failed: %{public}s', err.message);
+      });
+    }
     void Notify.clear();
   }
 

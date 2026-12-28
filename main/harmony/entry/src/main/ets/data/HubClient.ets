@@ -63,13 +63,14 @@ export class HubClient {
   }
 
   async raw(method: http.RequestMethod, path: string, body: string = '',
-    extra: Record<string, string> = {}, readTimeout: number = 60000): Promise<HttpResult> {
+    extra: Record<string, string> = {}, readTimeout: number = 60000,
+    connectTimeout: number = 15000): Promise<HttpResult> {
     if (this.baseUrl === '') throw new HubError(0, '未填写中枢地址');
     const request = http.createHttp();
     const options: http.HttpRequestOptions = {
       method: method,
       header: this.headers(extra),
-      connectTimeout: 15000,
+      connectTimeout: connectTimeout,
       readTimeout: readTimeout,
       expectDataType: http.HttpDataType.STRING,
       usingCache: false
@@ -194,7 +195,7 @@ export class HubClient {
   }
 
   async rawMultipart(path: string, fileName: string, data: ArrayBuffer,
-    fields: Map<string, string>): Promise<string> {
+    fields: Map<string, string>, connectTimeout: number = 15000): Promise<string> {
     // 成员推送附件走 multipart；这里仅在同步文件时使用
     if (this.baseUrl === '') throw new HubError(0, '未填写中枢地址');
     const boundary = '----engram-harmony-' + Date.now().toString();
@@ -223,7 +224,7 @@ export class HubClient {
         'Content-Type': 'multipart/form-data; boundary=' + boundary
       }),
       extraData: total.buffer as ArrayBuffer,
-      connectTimeout: 15000,
+      connectTimeout: connectTimeout,
       readTimeout: 300000,
       expectDataType: http.HttpDataType.STRING,
       usingCache: false
@@ -245,11 +246,11 @@ export class HubClient {
     return await this.jsonWithTimeout(method, path, body, 60000);
   }
 
-  /** 长耗时请求（如全文美化）：readTimeout 放宽到调用方指定值。 */
+  /** 长耗时/快降级请求：可自定义 readTimeout 与 connectTimeout。 */
   async jsonWithTimeout(method: http.RequestMethod, path: string, body: Object | null,
-    readTimeout: number): Promise<string> {
+    readTimeout: number, connectTimeout: number = 15000): Promise<string> {
     const text = body === null ? '' : JSON.stringify(body);
-    const result = await this.raw(method, path, text, {}, readTimeout);
+    const result = await this.raw(method, path, text, {}, readTimeout, connectTimeout);
     if (result.status < 200 || result.status >= 300) {
       throw new HubError(result.status, this.errorText(result.body, result.status));
     }
@@ -556,21 +557,22 @@ export class HubClient {
     return text;
   }
 
-  async uploadInboxBinary(name: string, data: ArrayBuffer): Promise<string> {
+  async uploadInboxBinary(name: string, data: ArrayBuffer, connectTimeout: number = 15000): Promise<string> {
     const fields = new Map<string, string>();
     fields.set('dir', '');
-    return await this.rawMultipart('/api/inbox/upload', name, data, fields);
+    return await this.rawMultipart('/api/inbox/upload', name, data, fields, connectTimeout);
   }
 
-  async inboxItems(): Promise<InboxListPayload> {
-    const text = await this.json(http.RequestMethod.GET, '/api/inbox/items');
+  async inboxItems(connectTimeout: number = 5000): Promise<InboxListPayload> {
+    const text = await this.jsonWithTimeout(http.RequestMethod.GET, '/api/inbox/items', null, 30000, connectTimeout);
     return JSON.parse(text) as InboxListPayload;
   }
 
   /** 抓取网页/视频链接进收集箱；JS 网页由服务端返回需要浏览器渲染的错误。 */
-  async fetchInboxUrl(url: string): Promise<InboxUrlPayload> {
+  async fetchInboxUrl(url: string, connectTimeout: number = 15000): Promise<InboxUrlPayload> {
     const body: InboxUrlBody = { url: url };
-    const text = await this.json(http.RequestMethod.POST, '/api/inbox/fetch-url', body);
+    const text = await this.jsonWithTimeout(http.RequestMethod.POST, '/api/inbox/fetch-url',
+      body, 60000, connectTimeout);
     return JSON.parse(text) as InboxUrlPayload;
   }
 

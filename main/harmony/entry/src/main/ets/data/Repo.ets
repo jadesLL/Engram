@@ -244,20 +244,33 @@ export class Repo {
     return { kind: kind, ext: ext, text: '' };
   }
 
-  /** 成员/中枢模式优先用中枢列表（转换状态、计数只在中枢维护）；离线回退本机缓存。 */
+  /** 成员/中枢模式优先合并中枢列表与本机待同步收件；离线平滑回退本机收集箱。 */
   static async inboxList(): Promise<InboxListPayload> {
+    const localItems = await Repo.local.inboxItems();
     if (Repo.session.mode === 'hub' || Repo.session.mode === 'member') {
       try {
-        const payload = await Repo.hub().inboxItems();
-        const items = Repo.mapHubInbox(payload.items);
-        const counts = payload.counts === undefined ? Repo.countInbox(items) : payload.counts;
-        return { items: items, counts: counts };
+        const payload = await Repo.hub().inboxItems(4500);
+        const hubItems = Repo.mapHubInbox(payload.items);
+        const seen = new Set<string>();
+        for (const item of hubItems) seen.add(item.path);
+        // 把刚在离线/本机落袋、尚未同步到中枢的本地条目置顶合并，避免分享后在收集箱里「看不见」
+        const merged: InboxItem[] = [];
+        for (const local of localItems) {
+          if (!seen.has(local.path)) {
+            merged.push(local);
+            seen.add(local.path);
+          }
+        }
+        for (const remote of hubItems) merged.push(remote);
+        const counts = merged.length === hubItems.length && payload.counts !== undefined
+          ? payload.counts : Repo.countInbox(merged);
+        return { items: merged, counts: counts };
       } catch (e) {
-        if (Repo.isHub()) throw new Error(e instanceof Error ? e.message : '收集箱加载失败');
+        // 中枢不可达时回退本机收集箱（含刚通过系统分享离线暂存的内容），不再整页报错
+        return { items: localItems, counts: Repo.countInbox(localItems) };
       }
     }
-    const items = await Repo.local.inboxItems();
-    return { items: items, counts: Repo.countInbox(items) };
+    return { items: localItems, counts: Repo.countInbox(localItems) };
   }
 
   static async inbox(): Promise<InboxItem[]> {
