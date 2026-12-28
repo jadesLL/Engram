@@ -26,7 +26,7 @@
  *   mobile/android/app/src/main/res/    Android 启动图标 / 启动屏（亮色）
  *
  * 亮暗规则（见 docs/brand/README.md）：
- *   2026-12 起盒装品牌图标永久锁定为蓝白底（light / dark 输出一致，不再随主题切换）；
+ *   2026-12 起盒装品牌图标保留原图形，仅锁定为浅色底 + 信捷蓝圆环（light / dark 输出一致，不再随主题切换）；
  *   仅无底透明标志 mark-light.svg / mark-dark.svg 按所在底色保持对比度。
  *
  * 用法（宿主机 Node，非 Docker）：
@@ -98,23 +98,23 @@ function electronPoint() {
 }
 
 // ---------------------------------------------------------------- 配色（唯一定义）
-// 2026-12 用户确认：盒装品牌图标永久锁定为「信捷蓝白底」（匹配信捷官网亮蓝 #00A4FF 主题），
-// light / dark 两个变体输出完全一致的蓝白盒装图标，不再随界面主题切换或后续改版变更。
-const LOCKED_BLUE_ICON = {
-  plate: ['#00A4FF', '#0077C8'],
-  plateRing: 'rgba(255,255,255,0.28)',
-  plateRingCss: 'rgba(255, 255, 255, 0.28)',
-  orbit: ['#FFFFFF', '#E6F6FF'],
-  core: ['#FFFFFF', '#F0FAFF'],
+// 2026-12 用户确认：保留原图标几何图形不变，仅将盒装品牌图标反色锁定为「浅色底 + 信捷蓝圆环」，
+// light / dark 两个变体输出完全一致的浅底蓝环盒装图标，不再随界面主题切换。
+const LOCKED_LIGHT_BLUE_ICON = {
+  plate: ['#FFFFFF', '#EEF6FD'],
+  plateRing: 'rgba(0,94,173,0.16)',
+  plateRingCss: 'rgba(0, 94, 173, 0.16)',
+  orbit: ['#00A4FF', '#006FB8'],
+  core: ['#00A4FF', '#006FB8'],
   electron: '#FFFFFF',
   electronStroke: '#005082',
   electronStrokeWidth: 2.6, // 1.4 在 32px ICO 帧只有 0.45px，肉眼等于没有；2.6 起桌面小尺寸才可见
 };
 
 const VARIANTS = {
-  // 亮色版：信捷蓝白底固定盒装图标 + 透明标志（浅底用信捷蓝渐变）
+  // 亮色版：浅色底 + 信捷蓝圆环固定盒装图标 + 透明标志（与原 mark-light 同色）
   light: {
-    ...LOCKED_BLUE_ICON,
+    ...LOCKED_LIGHT_BLUE_ICON,
     markOrbit: ['#00A4FF', '#006FB8'],
     markCore: ['#00A4FF', '#006FB8'],
     markElectron: '#FFFFFF',
@@ -122,9 +122,9 @@ const VARIANTS = {
     wordmark: '#121620',
     tagline: '#636D80',
   },
-  // 暗色版：盒装图标与亮色完全一致（永久锁定信捷蓝白底）；仅透明标志在深底启动页上保留亮白配色
+  // 暗色版：盒装图标与亮色完全一致（永久锁定浅底蓝环）；仅透明标志在深底启动页上保留亮白配色
   dark: {
-    ...LOCKED_BLUE_ICON,
+    ...LOCKED_LIGHT_BLUE_ICON,
     markOrbit: ['#FFFFFF', '#9EEAF9'],
     markCore: ['#FFFFFF', '#D6F5FE'],
     markElectron: '#FFFFFF',
@@ -670,10 +670,11 @@ ${[64, 48, 32, 16].map((size) => chip('light', size, `light ${size}`)).join('\n'
   <table>
     <tr><th>位置</th><th>版本</th></tr>
     <tr><td>Windows exe 内嵌图标 / 安装包</td><td>亮色</td></tr>
-    <tr><td>桌面快捷方式 / 开始菜单 / 窗口 / 托盘</td><td>跟随界面主题</td></tr>
-    <tr><td>Android 启动图标（含自适应前景、圆形图标）</td><td>始终亮色</td></tr>
-    <tr><td>网页标签 favicon、应用内 logo（标题栏 / rail / 登录 / 欢迎）</td><td>跟随界面主题</td></tr>
-    <tr><td>Android 启动屏（白底，当前不随系统暗色）</td><td>亮色图形</td></tr>
+    <tr><td>桌面快捷方式 / 开始菜单 / 窗口 / 托盘</td><td>固定浅色底 + 信捷蓝原图形</td></tr>
+    <tr><td>Android 启动图标（含自适应前景、圆形图标）</td><td>固定浅色底 + 信捷蓝原图形</td></tr>
+    <tr><td>网页标签 favicon、应用内盒装 logo（标题栏 / rail / 登录）</td><td>固定浅色底 + 信捷蓝原图形</td></tr>
+    <tr><td>无底透明装饰标（欢迎页、桌面深色启动页）</td><td>跟随所在底色（浅底信捷蓝 / 深底亮白）</td></tr>
+    <tr><td>Android 启动屏（白底，当前不随系统暗色）</td><td>信捷蓝原图形</td></tr>
   </table>
 </body>
 </html>
@@ -686,14 +687,14 @@ const SHEET_FONT = '13px "Microsoft YaHei", "Segoe UI", system-ui, sans-serif';
 /** 把两版图标铺到浅色/深色背景上，出一张可放大检查的对照图 */
 function renderContactSheet(canvasLib) {
   const width = 1000;
-  const bandHeight = 186;
+  const bandHeight = 204;
   const bands = [
-    { bg: '#f7f6f4', fg: '#6b7280', label: '浅色界面 —— 亮色版（16 / 24 / 32 / 48 / 64 / 128）', variant: 'light', sizes: [16, 24, 32, 48, 64, 128] },
-    { bg: '#1e1d1c', fg: '#c9c9c9', label: '深色界面 —— 暗色版', variant: 'dark', sizes: [16, 24, 32, 48, 64, 128] },
-    { bg: '#f7f6f4', fg: '#6b7280', label: '交叉验证：浅色界面放暗色版（不采用，仅看对比）', variant: 'dark', sizes: [64, 48, 32] },
-    { bg: '#1e1d1c', fg: '#c9c9c9', label: '交叉验证：深色界面放亮色版（不采用，仅看对比）', variant: 'light', sizes: [64, 48, 32] },
-    { bg: '#f7f6f4', fg: '#6b7280', label: '软件内位置：导航 rail 30 / 标题栏 20 / 登录页 52 / 欢迎页透明标 72', variant: 'light', chips: true },
-    { bg: '#1e1d1c', fg: '#c9c9c9', label: '软件内位置（深色）', variant: 'dark', chips: true },
+    { bg: '#f6f7f9', fg: '#4a5365', label: '浅色界面 —— 盒装图标（16 / 24 / 32 / 48 / 64 / 128）', variant: 'light', sizes: [16, 24, 32, 48, 64, 128] },
+    { bg: '#0e1116', fg: '#a6b0c3', label: '深色界面 —— 盒装图标（固定浅底蓝环原图形）', variant: 'dark', sizes: [16, 24, 32, 48, 64, 128] },
+    { bg: '#f6f7f9', fg: '#4a5365', label: '交叉验证：浅色画布放 dark 产物（与 light 完全一致）', variant: 'dark', sizes: [64, 48, 32] },
+    { bg: '#0e1116', fg: '#a6b0c3', label: '交叉验证：深色画布放 light 产物', variant: 'light', sizes: [64, 48, 32] },
+    { bg: '#f6f7f9', fg: '#4a5365', label: '软件内位置：导航 rail 30 / 标题栏 20 / 登录页 52 / 欢迎页透明标 72', variant: 'light', chips: true },
+    { bg: '#0e1116', fg: '#a6b0c3', label: '软件内位置（深色）', variant: 'dark', chips: true },
   ];
   const height = bands.length * bandHeight;
   const canvas = canvasLib.createCanvas(width, height);
@@ -707,11 +708,11 @@ function renderContactSheet(canvasLib) {
     ctx.fillStyle = band.fg;
     ctx.font = SHEET_FONT;
     ctx.textAlign = 'left';
-    ctx.fillText(band.label, 32, top + 38);
+    ctx.fillText(band.label, 32, top + 30);
 
     let x = 32;
     if (band.chips) {
-      const middle = top + bandHeight / 2 + 30;
+      const middle = top + bandHeight / 2 + 22;
       for (const size of [30, 20, 52]) {
         ctx.drawImage(renderIcon(canvasLib, size, band.variant), x, middle - size / 2);
         x += size + 28;
@@ -720,7 +721,7 @@ function renderContactSheet(canvasLib) {
       return;
     }
 
-    const baseline = top + bandHeight - 40;
+    const baseline = top + bandHeight - 36;
     for (const size of band.sizes) {
       ctx.drawImage(renderIcon(canvasLib, size, band.variant), x, baseline - size);
       ctx.fillStyle = band.fg;
@@ -776,10 +777,12 @@ function main() {
   // 4) Android（始终亮色）
   buildAndroidResources(canvasLib);
 
-  // 4b) 鸿蒙端启动图标（432×432，同步锁定蓝白底）
+  // 4b) 鸿蒙端启动图标（432×432）与 AGC 上架图标（1024×1024 / 216×216），保留原图形同步锁定浅底蓝环
   const harmonyIcon = renderIcon(canvasLib, 432, 'light').toBuffer('image/png');
   writeFile(path.join(MAIN, 'harmony/AppScope/resources/base/media/app_icon.png'), harmonyIcon);
   writeFile(path.join(MAIN, 'harmony/entry/src/main/resources/base/media/app_icon.png'), harmonyIcon);
+  writeFile(path.join(docs, 'engram-agc-icon-1024.png'), renderIcon(canvasLib, 1024, 'light').toBuffer('image/png'));
+  writeFile(path.join(docs, 'engram-agc-icon-216.png'), renderIcon(canvasLib, 216, 'light').toBuffer('image/png'));
 
   // 5) 清理被本生成器取代/无引用的历史文件
   pruneLegacy();
