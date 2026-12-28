@@ -1631,11 +1631,14 @@ async function load(retry = 0) {
 }
 
 function openPage(p: any) {
+  // 满窗状态下点击「当前已经在看的页面」不会触发 router.afterEach，这里显式收回满窗
+  app.exitSidebarFullForNavigation();
   router.push(`/page/${p.id}`);
   closeDrawerIfOverlay();
 }
 
 function openFile(f: any) {
+  app.exitSidebarFullForNavigation();
   // md 文件直接进编辑器（可编辑），其他格式走预览
   if (f.pageId) {
     router.push(`/page/${f.pageId}`);
@@ -1662,6 +1665,7 @@ async function createFile() {
   try {
     const { data } = await api.post('/api/files/create', { name: name || '未命名.md', section: 'doc' });
     await load();
+    app.exitSidebarFullForNavigation();
     if (data.pageId) router.push(`/page/${data.pageId}`);
     else router.push({ path: '/page', query: { file: data.path } });
   } catch (e: any) {

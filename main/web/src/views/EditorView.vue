@@ -1729,12 +1729,53 @@ async function saveDocumentTitle(value: string) {
   await save(true);
 }
 
+/** 导航前保存的等待上限（避免后端卡住时 router 守卫永久挂死、整站点击无响应） */
+const NAV_SAVE_TIMEOUT_MS = 10_000;
+/** 导航前脏数据最多尝试保存的次数（覆盖保存期间追加输入，防止 while(dirty) 死循环） */
+const MAX_NAV_SAVE_ATTEMPTS = 2;
+
+function awaitSaveWithin(promise: Promise<boolean>, timeoutMs: number): Promise<'ok' | 'fail' | 'timeout'> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve('timeout'), timeoutMs);
+    promise.then(
+      (ok) => {
+        clearTimeout(timer);
+        resolve(ok ? 'ok' : 'fail');
+      },
+      () => {
+        clearTimeout(timer);
+        resolve('fail');
+      },
+    );
+  });
+}
+
 async function preserveBeforeNavigation(): Promise<boolean> {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-  if (saveInFlight && !await saveInFlight) return false;
-  if (!dirty) return true;
+  const targetPageId = page.value?.id;
+  if (saveInFlight) {
+    const state = await awaitSaveWithin(saveInFlight, NAV_SAVE_TIMEOUT_MS);
+    if (state === 'timeout') {
+      notify.error('保存响应超时，已取消页面切换；请稍后重试或手动保存');
+      return false;
+    }
+    if (state === 'fail') return false;
+  }
+  if (!dirty || !targetPageId || page.value?.id !== targetPageId) return true;
   if (!autosave.value && !await confirmDialog({ title: '有未保存的修改', message: '保存当前页面的修改后再离开？', confirmText: '保存并离开', cancelText: '继续编辑' })) return false;
-  while (dirty) { if (!await save(true)) return false; }
+  for (let attempt = 0; dirty && attempt < MAX_NAV_SAVE_ATTEMPTS; attempt += 1) {
+    if (page.value?.id !== targetPageId) return true;
+    const state = await awaitSaveWithin(save(true), NAV_SAVE_TIMEOUT_MS);
+    if (state === 'timeout') {
+      notify.error('保存响应超时，已取消页面切换；请稍后重试或手动保存');
+      return false;
+    }
+    if (state === 'fail') return false;
+  }
+  if (dirty && page.value?.id === targetPageId) {
+    notify.error('仍有未保存的修改，请手动保存后再离开');
+    return false;
+  }
   return true;
 }
 onBeforeRouteUpdate((to, from) => (to.params.id !== from.params.id || to.query.file !== from.query.file) ? preserveBeforeNavigation() : true);

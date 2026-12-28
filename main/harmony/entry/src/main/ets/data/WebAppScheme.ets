@@ -1152,7 +1152,8 @@ export class WebAppScheme {
         const payload: ErrorPayload = { error: '缺少 parentId 或 name' };
         return WebAppScheme.json(400, payload);
       }
-      LocalStore.instance.deletePageAssetLocal(parentId, name);
+      const rel = LocalStore.instance.deletePageAssetLocal(parentId, name);
+      if (Repo.session.isMember()) await LocalStore.instance.enqueue('delete', rel);
       this.scheduleSync();
       const payload: OkPayload = { ok: true };
       return WebAppScheme.json(200, payload);

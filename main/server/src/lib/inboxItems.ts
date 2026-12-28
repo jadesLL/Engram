@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db } from './db.js';
 import { safeJoin } from './vault.js';
-import { INBOX_DIR, isInboxDerivedPath } from './brainPaths.js';
+import { INBOX_DIR, isInboxDerivedPath, isTransientBrainPath } from './brainPaths.js';
 import { inboxProductsBySource, derivedPathForSource, adoptedPathForSource } from './inboxDerived.js';
 import { isVideoLinkPlaceholder } from '../pipeline/inboxConvert.js';
 import { parseVideoLinkMarkdown } from './videoLink.js';
@@ -136,6 +136,7 @@ export function listInboxItems(): InboxListing {
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue;
       const childRel = `${rel}/${entry.name}`;
+      if (isTransientBrainPath(childRel)) continue;
       if (entry.isDirectory()) {
         if (isInboxDerivedPath(childRel)) continue;
         walk(childRel);

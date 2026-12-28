@@ -10,7 +10,7 @@ import { emit } from '../lib/events.js';
 import { noteAppWrite } from '../lib/appWrites.js';
 import { safeJoin, syncPageFile, movePage, markPageDeleted, notifySyncChange, PagePathTakenError } from '../lib/vault.js';
 import { moveToTrash } from '../lib/trash.js';
-import { classifyBrainEntry } from '../lib/brainPaths.js';
+import { atomicTempPath, classifyBrainEntry } from '../lib/brainPaths.js';
 import { isRawPath } from '../lib/rawSections.js';
 import { remapRawSourcePaths } from '../pipeline/rawSourceRemap.js';
 import { enqueuePagePipeline } from '../jobs.js';
@@ -143,9 +143,14 @@ function cachedFileSha256(absPath: string, preStat?: fs.Stats): string {
 function applyPageContent(relPath: string, raw: string): { id: string } | null {
   const abs = safeJoin(relPath);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const temp = `${abs}.${Date.now()}-${crypto.randomUUID()}.sync.tmp`;
-  fs.writeFileSync(temp, raw);
-  fs.renameSync(temp, abs);
+  const temp = atomicTempPath(abs, `${Date.now()}-${crypto.randomUUID()}.sync.tmp`);
+  try {
+    fs.writeFileSync(temp, raw);
+    fs.renameSync(temp, abs);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
   // 自己写的：文件系统监听据此跳过回声（本函数已经推过 page-changed）
   noteAppWrite(abs);
   const meta = syncPageFile(relPath);
@@ -168,47 +173,104 @@ function readPageRaw(relPath: string): string | null {
 function writeRawFile(relPath: string, buf: Buffer): void {
   const abs = safeJoin(relPath);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const temp = `${abs}.${Date.now()}-${crypto.randomUUID()}.sync.tmp`;
-  fs.writeFileSync(temp, buf);
-  fs.renameSync(temp, abs);
+  const temp = atomicTempPath(abs, `${Date.now()}-${crypto.randomUUID()}.sync.tmp`);
+  try {
+    fs.writeFileSync(temp, buf);
+    fs.renameSync(temp, abs);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
   noteAppWrite(abs);
 }
 
-/** 原子流式写入同步文件；普通文件保留大小上限，调用方可为收集箱传 Infinity。 */
-async function writeRawFileStream(relPath: string, source: Readable, maxBytes = 200 * 1024 * 1024): Promise<boolean> {
+export interface ReceiveFileStreamResult {
+  status: 'saved' | 'unchanged' | 'stale' | 'too_large' | 'rejected';
+  hash: string;
+  mtime: number;
+  bytes: number;
+}
+
+/**
+ * 原子流式接收成员上传文件：
+ *  - 边写点前缀 `.sync.tmp` 边算 SHA-256；
+ *  - 内容与中枢现有文件逐字节一致 → 直接去重跳过（不刷 mtime、不发号、不广播风暴）；
+ *  - 携带了客户端 mtime 且严格早于中枢当前文件 → 判定为旧副本（stale），拒绝覆盖中枢较新文件；
+ *  - 否则原子落盘并按客户端 mtime（防未来时钟偏移）对齐时间戳。
+ */
+async function receiveFileStream(
+  relPath: string,
+  source: Readable,
+  opts: { maxBytes?: number; clientMtime?: number } = {},
+): Promise<ReceiveFileStreamResult> {
+  const maxBytes = opts.maxBytes ?? 200 * 1024 * 1024;
+  const clientMtime = Number(opts.clientMtime || 0);
   const abs = safeJoin(relPath);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const temp = `${abs}.${Date.now()}-${crypto.randomUUID()}.sync.tmp`;
+  const temp = atomicTempPath(abs, `${Date.now()}-${crypto.randomUUID()}.sync.tmp`);
   let size = 0;
   let tooLarge = false;
+  const hasher = crypto.createHash('sha256');
   const limiter = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
-      if (maxBytes === Infinity) {
-        callback(null, chunk);
-        return;
-      }
       size += chunk.length;
-      if (tooLarge || size > maxBytes) {
+      if (maxBytes !== Infinity && (tooLarge || size > maxBytes)) {
         tooLarge = true;
         callback();
         return;
       }
+      hasher.update(chunk);
       callback(null, chunk);
     },
   });
   try {
     await streamPipeline(source, limiter, fs.createWriteStream(temp));
-    if (tooLarge || !syncAllowed('file', relPath)) {
+    if (tooLarge) {
       fs.rmSync(temp, { force: true });
-      return false;
+      return { status: 'too_large', hash: '', mtime: 0, bytes: size };
+    }
+    if (!syncAllowed('file', relPath)) {
+      fs.rmSync(temp, { force: true });
+      return { status: 'rejected', hash: '', mtime: 0, bytes: size };
+    }
+    const incomingHash = hasher.digest('hex');
+    let hubStat: fs.Stats | null = null;
+    try {
+      hubStat = fs.statSync(abs);
+    } catch {
+      hubStat = null;
+    }
+    if (hubStat?.isFile()) {
+      const hubHash = cachedFileSha256(abs, hubStat);
+      if (hubHash === incomingHash) {
+        fs.rmSync(temp, { force: true });
+        return { status: 'unchanged', hash: hubHash, mtime: hubStat.mtimeMs, bytes: hubStat.size };
+      }
+      if (clientMtime > 0 && hubStat.mtimeMs > clientMtime) {
+        fs.rmSync(temp, { force: true });
+        return { status: 'stale', hash: hubHash, mtime: hubStat.mtimeMs, bytes: hubStat.size };
+      }
     }
     fs.renameSync(temp, abs);
+    if (clientMtime > 0 && clientMtime <= Date.now() + 60_000) {
+      try {
+        const stamp = new Date(clientMtime);
+        fs.utimesSync(abs, stamp, stamp);
+      } catch { /* 时间戳对齐失败不影响内容 */ }
+    }
     noteAppWrite(abs);
-    return true;
+    const finalMtime = mtimeMsOf(relPath);
+    return { status: 'saved', hash: incomingHash, mtime: finalMtime, bytes: size };
   } catch (error) {
     fs.rmSync(temp, { force: true });
     throw error;
   }
+}
+
+/** 原子流式写入同步文件；普通文件保留大小上限，调用方可为收集箱传 Infinity。 */
+async function writeRawFileStream(relPath: string, source: Readable, maxBytes = 200 * 1024 * 1024): Promise<boolean> {
+  const res = await receiveFileStream(relPath, source, { maxBytes });
+  return res.status === 'saved' || res.status === 'unchanged';
 }
 
 /** 文件修改时间（ms；读取失败按 0 = 最旧） */
@@ -535,8 +597,20 @@ export function applyPush(push: PushPayload, actorId: string): PushApplyResult {
     }
     const hubExisting = cur === 0 ? readPageRaw(target) : null;
     if (base >= cur && (cur > 0 || hubExisting === null || hubExisting === raw)) {
+      const currentRaw = cur > 0 ? readPageRaw(target) : hubExisting;
+      if (cur > 0 && !pageRow?.deleted && !push.evidence && currentRaw !== null && currentRaw === raw) {
+        // 正文与中枢逐字节一致且无新证据快照：直接去重，不重写磁盘、不发号、不广播风暴
+        return {
+          ok: true,
+          seq: 0,
+          revision: cur,
+          content: raw,
+          merge: 'direct',
+          op: summarizePageChange(target, raw, raw),
+        };
+      }
       // 基准未落后且没有未纳管的既有同名内容冲突：直接应用
-      const before = previousPageContent(target, base, cur > 0 ? readPageRaw(target) : null);
+      const before = previousPageContent(target, base, currentRaw);
       applyPageContent(target, raw);
       const result = commit('page', target, actorId, {});
       return {
@@ -821,4 +895,4 @@ export function commitLocalChange(kind: SyncKind, target: string, oldPath = '', 
   return commit(kind, target, HUB_ACTOR, { oldPath, deleted });
 }
 
-export { writeRawFile, writeRawFileStream, sha256, cachedFileSha256, applyPageContent, readPageRaw };
+export { writeRawFile, writeRawFileStream, receiveFileStream, sha256, cachedFileSha256, applyPageContent, readPageRaw };

@@ -12,6 +12,11 @@ class InboxFilesTest {
             val recent = InboxFiles.resolve(brain, "收集箱/子目录/新.pdf").also { it.parentFile!!.mkdirs(); it.writeText("pdf"); it.setLastModified(2000) }
             InboxFiles.resolve(brain, "收集箱/转换结果/结果.md").also { it.parentFile!!.mkdirs(); it.writeText("derived") }
             InboxFiles.resolve(brain, "收集箱/.tmp").writeText("unfinished")
+            InboxFiles.resolve(brain, "收集箱/上传中.pdf.sync.tmp").writeText("sync-tmp")
+            InboxFiles.resolve(brain, "收集箱/下载中.CRDOWNLOAD").writeText("crdownload")
+            InboxFiles.resolve(brain, "收集箱/分片.part").writeText("part")
+            InboxFiles.resolve(brain, "收集箱/临时.TMP").writeText("tmp")
+            InboxFiles.resolve(brain, "收集箱/编辑.swp").writeText("swp")
             assertEquals(listOf(recent, old), InboxFiles.originals(brain))
         } finally { brain.deleteRecursively() }
     }

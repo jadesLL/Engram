@@ -419,7 +419,7 @@ import { createFreshnessProbe } from '../lib/freshness';
 import { notify } from '../lib/notify';
 import { promptDialog } from '../lib/confirm';
 import { createIdeaNote } from '../lib/quickNote';
-import { loadRuntimeCapabilities, useRuntimeCapabilities } from '../lib/capabilities';
+import { isLocalShellRuntime, loadRuntimeCapabilities, useRuntimeCapabilities } from '../lib/capabilities';
 import { haptic } from '../lib/haptics';
 import { isTouchPointer, useTouchPointer } from '../lib/pointer';
 import { syncStatusView } from '../lib/syncStatus';
@@ -747,6 +747,7 @@ function toggleWorkspacePreview() {
   // 后打开的一方优先：用户主动展开预览时，如果左栏还占着位置，先收起左栏
   if (opening && app.sidebarOpen && workspaceRoomWithPreview.value < MIN_CHAT_WITH_PREVIEW) {
     sidebarYieldedToWorkspace.value = true;
+    if (app.sidebarFull) app.setSidebarFull(false);
     app.sidebarOpen = false;
   }
 }
@@ -964,8 +965,8 @@ function onWindowResize() {
   const prevOverlay = sidebarOverlay.value;
   const prevSize = sizeClass.value;
   viewportWidth.value = window.innerWidth;
-  // 跨入浮层档位时收起侧栏，避免展开的桌面侧栏瞬间盖住内容
-  if (!prevOverlay && sidebarOverlay.value) app.sidebarOpen = false;
+  // 跨入浮层档位时走统一 closeSidebar 收起侧栏（同时清 sidebarFull，避免正文停在 pointer-events:none）
+  if (!prevOverlay && sidebarOverlay.value) closeSidebar();
   /*
    * 尺寸等级变了：浮层面板与下拉手势的可用性跟着变（FAB 只在 ≤839、底栏只在 <600 出现），
    * 开着就收掉，免得跨档后留下一个没有入口的浮层。
@@ -1024,13 +1025,14 @@ function toggleSidebar() {
 }
 
 /**
- * 导航到别的内容：先把内置 Agent 最小化（满窗时它正盖着正文），再跳转。
+ * 导航到别的内容：先把内置 Agent 最小化（满窗时它正盖着正文）并退出满窗目录，再跳转。
  * 路由 afterEach 兜的是「任何导航」（侧栏页面、搜索结果、双链、返回轨迹都不经过这里），
- * 这里显式再来一次，是为了「已经在这一页时再点一次图标」也能把 Agent 收下去——
+ * 这里显式再来一次，是为了「已经在这一页时再点一次图标」也能把满窗 Agent / 满窗目录收下去——
  * 同名路由的重复导航不会触发 afterEach。
  */
 function go(path: string) {
   app.minimizeChatForNavigation();
+  app.exitSidebarFullForNavigation();
   void router.push(path);
 }
 
@@ -1210,7 +1212,7 @@ const accountName = computed(() => (sync.status?.deviceLabel || '').trim() || 'E
 const accountInitial = computed(() => Array.from(accountName.value)[0] || 'E');
 const accountSyncLine = computed(() => {
   const state = syncStatusView(sync.status, {
-    androidLocal: capabilities.value.runtime === 'android-local',
+    androidLocal: isLocalShellRuntime(capabilities.value.runtime),
     updating: serverUpdate.updating,
   });
   if (!state) return '本机知识库 · 未配置多端同步';
@@ -1509,7 +1511,7 @@ const tabletopActions = computed<TabletopAction[]>(() => {
   const actions: TabletopAction[] = [
     { key: 'new-page', label: '新建页面', icon: 'plus', action: () => quickNew() },
     { key: 'note', label: '记灵感', icon: 'lightbulb', action: () => quickNote() },
-    { key: 'catalog', label: '目录', icon: 'list-tree', action: () => { app.sidebarOpen = !app.sidebarOpen; } },
+    { key: 'catalog', label: '目录', icon: 'list-tree', action: () => toggleSidebar() },
     { key: 'search', label: '搜索', icon: 'search', action: () => go('/search') },
     { key: 'inbox', label: '收集箱', icon: 'inbox', action: () => go('/inbox') },
   ];
@@ -1610,9 +1612,21 @@ let closeStream: (() => void) | null = null;
 let freshness: ReturnType<typeof createFreshnessProbe> | null = null;
 /** 兜底探针间隔：3 秒足够让「保存完成 → 侧栏出现」的体感保持在一瞬，探针本身只有几十字节 */
 const FRESHNESS_INTERVAL_MS = 3000;
+/** 收集箱 SSE 刷新去抖：批量拖入 / 多端同步连续落盘时合并为一次拉取 */
+const INBOX_SSE_DEBOUNCE_MS = 200;
+let inboxReloadTimer: ReturnType<typeof setTimeout> | null = null;
 let updateTimer: ReturnType<typeof setTimeout> | null = null;
 let updateBackoffIndex = 0;
 let updatePokedAt = 0;
+
+function scheduleInboxReload() {
+  if (homeDisposed) return;
+  if (inboxReloadTimer !== null) clearTimeout(inboxReloadTimer);
+  inboxReloadTimer = setTimeout(() => {
+    inboxReloadTimer = null;
+    if (!homeDisposed) void inbox.load();
+  }, INBOX_SSE_DEBOUNCE_MS);
+}
 
 function scheduleUpdateCheck(delayMs: number) {
   if (updateTimer) clearTimeout(updateTimer);
@@ -1738,8 +1752,8 @@ onMounted(() => {
       jobPollStopped = false;
       pollJobs();
     }
-    // Android 的本地 API 与 WebView 同进程，不建立常驻 SSE；保存操作会直接刷新对应界面。
-    if (caps.runtime !== 'android-local') {
+    // 本机壳（Android / 鸿蒙）的本地 API 与 WebView 同进程，不建立常驻 SSE；保存与同步会直接刷新对应界面。
+    if (!isLocalShellRuntime(caps.runtime)) {
       // 服务端 SSE 实时推送：页面增删改/移动刷新正文与侧栏；Agent 提问弹在对话里，这里只提醒一句
       closeStream = openPageStream((ev) => {
         // 事件自带内容版本号：记下来，兜底探针就不会为这条事件再刷一遍
@@ -1759,13 +1773,25 @@ onMounted(() => {
           notify.info('Agent 在对话里问了一个问题，点选后它接着往下做');
           return;
         }
-        // 收集箱变更（本端拖入、外部拷入或对端同步落地）：刷新图标栏角标与列表
+        // 收集箱变更（本端拖入、外部拷入或对端同步落地）：去抖刷新图标栏角标与列表；
+        // 侧栏不展示收集箱，不要白白触发 applyPageEvent 重拉目录
         if (ev.type === 'file-changed' && String(ev.path || '').startsWith('收集箱/')) {
-          inbox.load();
+          scheduleInboxReload();
+          return;
         }
-        app.applyPageEvent(ev);
+        // 只对真实知识库内容事件刷新侧栏与编辑器；忽略 session-changed / board-changed 等非页面事件
+        if (
+          ev.type === 'page-changed'
+          || ev.type === 'page-deleted'
+          || ev.type === 'page-moved'
+          || ev.type === 'file-changed'
+        ) {
+          app.applyPageEvent(ev);
+        }
       }, () => {
-        // 断线重连：断线期间的事件服务端不补发，立刻对一次账把漏掉的内容补上
+        // 断线重连：断线期间的事件服务端不补发，立刻刷新收集箱/侧栏并补一次版本对账
+        void inbox.load();
+        app.bumpSidebar();
         void freshness?.check();
       });
       // 推送兜底探针：SSE 在反向代理缓冲、电脑休眠唤醒等场景下可能晚到或丢失，
@@ -1820,6 +1846,10 @@ onUnmounted(() => {
   window.removeEventListener('focus', onWindowFocus);
   window.removeEventListener('online', onUpdateOnline);
   if (updateTimer) clearTimeout(updateTimer);
+  if (inboxReloadTimer !== null) {
+    clearTimeout(inboxReloadTimer);
+    inboxReloadTimer = null;
+  }
   jobPollStopped = true;
   if (jobTimer) clearTimeout(jobTimer);
   closeStream?.();

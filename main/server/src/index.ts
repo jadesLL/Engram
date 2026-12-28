@@ -50,7 +50,7 @@ import { startFeishuSyncScheduler, stopFeishuSyncScheduler } from './lib/feishuB
 import { pythonRuntimeRoutes } from './routes/pythonRuntime.js';
 import { mediaRoutes } from './routes/media.js';
 import { speechRoutes } from './routes/speech.js';
-import { scanVaultPages, scanVaultDeferred, readPage, writePage } from './lib/vault.js';
+import { scanVaultPages, scanVaultDeferred, sweepOrphanSyncTempFiles, readPage, writePage } from './lib/vault.js';
 import { startVaultWatch, stopVaultWatch } from './lib/vaultWatch.js';
 import { heartbeat } from './lib/events.js';
 import { ensureSystemFiles, flushDerivedRebuild, migrateLegacySystemFiles } from './pipeline/indexFile.js';
@@ -303,6 +303,8 @@ async function main() {
   // 页面扫描（增量，task-2 的 scanVaultPages）、迁移历史系统文件进 AIWorks 系统区、
   // 清理系统区页面标签。原始资料提取入队、图片资产迁移等非首屏工作移到 listen 之后。
   // （进程级单例：双监听共享一份，createApp() 只做路由装配不碰数据）
+  const sweptSyncTmp = sweepOrphanSyncTempFiles();
+  if (sweptSyncTmp) console.log(`[startup] 已清扫 ${sweptSyncTmp} 个中断残留的同步临时文件`);
   await scanVaultPages();
   markStartup('scan-vault');
   migrateLegacySystemFiles();

@@ -14,7 +14,7 @@ import { ensureFileRecord } from '../pipeline/indexer.js';
 import { remapRawSourcePaths } from '../pipeline/rawSourceRemap.js';
 import { isRawPath } from './rawSections.js';
 import { isAppWrite } from './appWrites.js';
-import { isInboxPath, isNestedVaultPath } from './brainPaths.js';
+import { isInboxPath, isNestedVaultPath, isTransientBrainPath } from './brainPaths.js';
 
 /**
  * 带外文件系统监听：外部 Agent / 用户在服务端之外直接增删改 brain 目录时，
@@ -37,9 +37,9 @@ function isIgnoredRel(rel: string): boolean {
   if (!rel) return true;
   // vault 内嵌套的 brain/ 目录（整库副本残留）不参与对账：收录它只会让副本随同步扩散
   if (isNestedVaultPath(rel)) return true;
-  // 原子写的临时文件（`<名字>.<id>.tmp`）不参与对账：它很快会被 rename 成正式名字
-  if (rel.endsWith('.tmp')) return true;
-  return rel.split('/').some((segment) => segment.startsWith('.') || IGNORED_SEGMENTS.has(segment));
+  // 隐藏路径及同步/原子写临时文件（*.sync.tmp / *.tmp 等）不参与对账
+  if (isTransientBrainPath(rel)) return true;
+  return rel.split('/').some((segment) => IGNORED_SEGMENTS.has(segment));
 }
 
 /** 递归收集 brain 内全部相对路径（fs.watch 给不出文件名时的兜底全量对账） */
@@ -180,6 +180,41 @@ function hasChangedSinceSeen(rel: string): boolean {
   return seen.get(rel) !== key;
 }
 
+/** 批量对账每隔多少个文件让出一次事件循环，避免阻塞本机 HTTP 服务与侧边栏路由 chunk 加载 */
+const RECONCILE_YIELD_EVERY = 16;
+
+function yieldEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+/** 预热 seen 基线：记录启动时刻磁盘上全部文件的 (mtimeMs:size)，避免首次 fullRescan 把全库误判为带外变更 */
+export function seedVaultWatchSnapshot(): number {
+  const all = collectAllRel();
+  let seeded = 0;
+  for (const rel of all) {
+    const key = statKey(rel);
+    if (key) {
+      seen.set(rel, key);
+      seeded += 1;
+    }
+  }
+  return seeded;
+}
+
+/** 页面磁盘指纹是否已与 pages 表一致（一致说明不是带外改动，跳过重索引与同步广播） */
+function pageMatchesDbFingerprint(rel: string, stat: fs.Stats): boolean {
+  const row = db
+    .prepare(`SELECT deleted, file_mtime_ms, file_size FROM pages WHERE path = ?`)
+    .get(rel) as { deleted: number; file_mtime_ms: number | null; file_size: number | null } | undefined;
+  return Boolean(
+    row
+    && Number(row.deleted) === 0
+    && row.file_mtime_ms !== null
+    && Number(row.file_mtime_ms) === stat.mtimeMs
+    && Number(row.file_size) === stat.size
+  );
+}
+
 /**
  * 宽限期后复核缺失路径：行还停在缺失路径上才算真删除。
  * 改名的两个事件（旧路径消失 + 新路径出现）可能落在不同批次，先删再改名会让编辑器闪一下
@@ -234,7 +269,9 @@ export async function reconcileVaultPaths(
   const result: ReconcileResult = { handled: 0, skipped: 0, pages: 0, moved: 0, deleted: 0, files: 0 };
   const missing: string[] = [];
 
-  for (const rel of rels) {
+  for (let i = 0; i < rels.length; i += 1) {
+    if (i > 0 && i % RECONCILE_YIELD_EVERY === 0) await yieldEventLoop();
+    const rel = rels[i];
     if (isIgnoredRel(rel)) continue;
     let abs: string;
     try {
@@ -263,6 +300,10 @@ export async function reconcileVaultPaths(
     }
     seen.set(rel, `${stat.mtimeMs}:${stat.size}`);
     if (isAppWrite(abs)) {
+      result.skipped++;
+      continue;
+    }
+    if (!isInboxPath(rel) && /\.md$/i.test(rel) && pageMatchesDbFingerprint(rel, stat)) {
       result.skipped++;
       continue;
     }
@@ -389,6 +430,9 @@ function schedule(): void {
 export function startVaultWatch(): () => void {
   if (watcher) return stopVaultWatch;
   try {
+    // 启动监听前先建立磁盘基线：否则 Windows fs.watch 首次给出空 filename 触发 fullRescan 时，
+    // 会把整库未变更的数百个页面与收集箱文件全部误判为带外改动，阻塞事件循环并引发同步风暴。
+    seedVaultWatchSnapshot();
     watcher = fs.watch(BRAIN_DIR, { recursive: true }, (_event, filename) => {
       if (!filename) {
         // 少数平台/场景给不出文件名：下一拍走全量对账

@@ -1,5 +1,5 @@
 import { getSetting, setSetting } from '../lib/db.js';
-import { isNestedVaultPath } from '../lib/brainPaths.js';
+import { isNestedVaultPath, isTransientBrainPath } from '../lib/brainPaths.js';
 
 export const CATEGORY_DEFAULTS = {
   knowledge: true, materials: true, assets: true, aiWorkspace: true,
@@ -67,6 +67,10 @@ export function syncAllowed(kind: string, target: string, oldPath = ''): boolean
   // vault 内嵌套的 brain/ 副本（整库被复制/错误恢复的残留）永远不同步：
   // 一旦放行，两端会把副本当成新内容互相推，每同步一轮就再套一层。
   if (isNestedVaultPath(target) || isNestedVaultPath(oldPath)) return false;
+  // 隐藏项与同步/原子写临时文件（*.sync.tmp / *.tmp 等）永远不同步，防止崩溃残留跨端扩散
+  if (['page', 'file', 'delete', 'move'].includes(kind)) {
+    if (isTransientBrainPath(target) || (oldPath && isTransientBrainPath(oldPath))) return false;
+  }
   const flags = syncCategories();
   const category = categoryFor(kind, target);
   if (!category || !flags[category]) return false;

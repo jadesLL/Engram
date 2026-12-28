@@ -2,6 +2,7 @@ import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router
 import { useAppStore } from './stores/app';
 import { useAuthStore } from './stores/auth';
 import { chatModeOnNavigation } from './lib/chatDrawer';
+import { notify } from './lib/notify';
 import { WINDOW_SIZE_EXPANDED } from './lib/windowSizeClass';
 
 /**
@@ -95,4 +96,23 @@ router.afterEach((to, from) => {
   }
   app.exitSidebarFullForNavigation();
   if (redirectedFromAgent) app.toggleChat(true);
+});
+
+/**
+ * 路由错误兜底（常见于网络抖动或服务端刚更新后旧异步 chunk 拉取失败）：
+ * vue-router 默认只打印错误并静默中止导航，用户体感是「点击侧栏毫无反应」。
+ * 这里统一弹出明确提示，避免静默卡死。
+ */
+router.onError((err) => {
+  const message = err instanceof Error ? err.message : String(err || '');
+  const chunkFailed =
+    /Loading chunk [\d]+ failed|Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS/i.test(
+      message,
+    );
+  console.error('[router] 导航失败:', err);
+  if (chunkFailed) {
+    notify.error('页面资源加载失败（可能网络抖动或服务刚更新），请重试或刷新页面');
+  } else {
+    notify.error('页面跳转失败，请稍后重试');
+  }
 });

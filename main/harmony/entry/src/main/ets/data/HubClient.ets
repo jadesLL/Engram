@@ -127,12 +127,21 @@ export class HubClient {
   async streamRaw(path: string, onChunk: (data: ArrayBuffer) => void, onEnd: () => void): Promise<void> {
     if (this.baseUrl === '') throw new HubError(0, '未填写中枢地址');
     const request = http.createHttp();
+    let finished = false;
+    const finish = (): void => {
+      if (finished) return;
+      finished = true;
+      try {
+        onEnd();
+      } finally {
+        request.destroy();
+      }
+    };
     request.on('dataReceive', (data: ArrayBuffer): void => {
       onChunk(data);
     });
     request.on('dataEnd', (): void => {
-      onEnd();
-      request.destroy();
+      finish();
     });
     request.on('dataReceiveProgress', (): void => {
       // 保留监听，避免部分实现报未处理事件
@@ -148,9 +157,9 @@ export class HubClient {
     await new Promise<void>((resolve): void => {
       request.requestInStream(this.url(path), options, (err: Error, code: number): void => {
         if (err !== undefined && err !== null) {
-          onEnd();
+          finish();
         } else if (code < 200 || code >= 300) {
-          onEnd();
+          finish();
         }
         resolve();
       });

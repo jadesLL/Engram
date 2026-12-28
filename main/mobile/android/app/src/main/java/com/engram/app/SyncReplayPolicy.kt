@@ -12,24 +12,70 @@ package com.engram.app
  */
 object SyncReplayPolicy {
     /** 回放里只关心「哪条路径、什么类型、中枢给的 hash」，与 JSON 解耦，便于单测 */
-    data class Op(val kind: String, val target: String, val hash: String = "")
+    data class Op(val kind: String, val target: String, val hash: String = "", val oldPath: String = "")
 
-    /** 同一路径（page / file）在批内只认最后一条；返回需要跳过内容应用、仅推进水位的下标 */
+    /**
+     * 同一路径（page / file）在未被 delete/move 打断的连续区间内只认最后一条；
+     * 遇到 delete / move 触摸到对应路径（含 move 的 oldPath）时立即断开追踪，绝不跨边界覆盖。
+     * 返回需要跳过内容应用、仅推进水位的下标。
+     */
     fun superseded(ops: List<Op>): Set<Int> {
         val last = HashMap<String, Int>()
-        ops.forEachIndexed { index, op ->
-            if (isContent(op.kind)) last[key(op)] = index
-        }
         val out = HashSet<Int>()
         ops.forEachIndexed { index, op ->
-            if (isContent(op.kind) && last[key(op)] != index) out += index
+            when {
+                isContent(op.kind) -> {
+                    val k = key(op)
+                    val prev = last[k]
+                    if (prev != null) out += prev
+                    last[k] = index
+                }
+                op.kind == "delete" || op.kind == "move" -> {
+                    invalidatePath(last, op.target)
+                    if (op.kind == "move" && op.oldPath.isNotBlank()) {
+                        invalidatePath(last, op.oldPath)
+                    }
+                }
+            }
         }
         return out
+    }
+
+    /**
+     * 将一批 op 切成并行预拉取分块：同一分块内绝不放入触摸同一路径（target 或 oldPath）的多条 op，
+     * 避免并行预计算 localHashOf 时看到 delete/move 之前的旧磁盘状态而漏拉重建后的文件。
+     */
+    fun chunkIndices(ops: List<Op>, maxChunkSize: Int): List<List<Int>> {
+        require(maxChunkSize > 0) { "maxChunkSize must be positive" }
+        if (ops.isEmpty()) return emptyList()
+        val chunks = ArrayList<List<Int>>()
+        var current = ArrayList<Int>()
+        val touched = HashSet<String>()
+        ops.forEachIndexed { index, op ->
+            val paths = ArrayList<String>(2)
+            if (op.target.isNotBlank()) paths += op.target
+            if (op.oldPath.isNotBlank()) paths += op.oldPath
+            if (current.isNotEmpty() && (current.size >= maxChunkSize || paths.any { it in touched })) {
+                chunks += current
+                current = ArrayList()
+                touched.clear()
+            }
+            current += index
+            touched.addAll(paths)
+        }
+        if (current.isNotEmpty()) chunks += current
+        return chunks
     }
 
     /** op 带 hash 且与本机一致：内容未变，跳过下载 / 应用 */
     fun unchanged(op: Op, localHash: String): Boolean =
         isContent(op.kind) && op.hash.isNotBlank() && op.hash == localHash
+
+    private fun invalidatePath(last: MutableMap<String, Int>, path: String) {
+        if (path.isBlank()) return
+        last.remove("page:$path")
+        last.remove("file:$path")
+    }
 
     private fun isContent(kind: String) = kind == "page" || kind == "file"
 

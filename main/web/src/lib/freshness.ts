@@ -47,21 +47,40 @@ export function createFreshnessProbe(options: FreshnessProbeOptions): FreshnessP
   let timer: unknown = null;
   let stopped = true;
   let busy = false;
+  let queued = false;
+  let inflight: Promise<void> | null = null;
 
-  async function check(): Promise<void> {
-    if (stopped || busy) return;
-    busy = true;
-    try {
-      const next = await options.fetchRevision();
-      if (!Number.isFinite(next)) return;
-      // 首拍只取基线（页面刚加载时各列表本来就各自读过一次）
-      if (lastRevision !== null && next !== lastRevision) options.onChanged();
-      lastRevision = next;
-    } catch {
-      /* 探针失败不算错误：旧服务端没有这个接口、或服务端正忙时，下一拍再试 */
-    } finally {
-      busy = false;
+  function check(): Promise<void> {
+    if (stopped) return Promise.resolve();
+    if (busy) {
+      // 在途期间收到的显式 check（如 SSE 重连/切回前台）不静默丢弃，合并为结束后补查一次
+      queued = true;
+      return inflight ?? Promise.resolve();
     }
+    const run = (async () => {
+      busy = true;
+      try {
+        do {
+          queued = false;
+          if (stopped) break;
+          try {
+            const next = await options.fetchRevision();
+            if (stopped || !Number.isFinite(next)) continue;
+            // 首拍只取基线（页面刚加载时各列表本来就各自读过一次）
+            if (lastRevision !== null && next !== lastRevision) options.onChanged();
+            lastRevision = next;
+          } catch {
+            /* 探针失败不算错误：旧服务端没有这个接口、或服务端正忙时，下一拍再试 */
+          }
+        } while (queued && !stopped);
+      } finally {
+        busy = false;
+        queued = false;
+        if (inflight === run) inflight = null;
+      }
+    })();
+    inflight = run;
+    return run;
   }
 
   function scheduleNext(): void {
@@ -86,6 +105,7 @@ export function createFreshnessProbe(options: FreshnessProbeOptions): FreshnessP
     },
     stop() {
       stopped = true;
+      queued = false;
       if (timer !== null) {
         cancel(timer);
         timer = null;
