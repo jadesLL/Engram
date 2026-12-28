@@ -92,7 +92,11 @@ object InboxFiles {
         val derived = File(root, "转换结果")
         return root.walkTopDown().onEnter { !it.name.startsWith('.') && it != derived }
             .filter { it.isFile && !it.name.startsWith('.') }
-            .filter { runCatching { resolve(brain, "$DIRECTORY/${it.relativeTo(root).invariantSeparatorsPath}") == it.canonicalFile }.getOrDefault(false) }
+            .filter {
+                val rel = "$DIRECTORY/${it.relativeTo(root).invariantSeparatorsPath}"
+                !SafePaths.isTransientOrHidden(rel) &&
+                    runCatching { resolve(brain, rel) == it.canonicalFile }.getOrDefault(false)
+            }
             .sortedByDescending { it.lastModified() }.toList()
     }
 }

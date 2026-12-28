@@ -6,7 +6,8 @@
  */
 export async function consumeSseStream(
   body: ReadableStream<Uint8Array>,
-  onEvent: (event: string, data: any) => void
+  onEvent: (event: string, data: any) => void,
+  options: { onActivity?: () => void } = {}
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -14,17 +15,25 @@ export async function consumeSseStream(
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    options.onActivity?.();
+    // 统一把 CRLF 归一成 LF，兼容反代（nginx/Lucky 等）改写换行符的场景
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     let idx: number;
     while ((idx = buffer.indexOf('\n\n')) >= 0) {
       const frame = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 2);
       const lines = frame.split('\n');
-      const eventLine = lines.find((l) => l.startsWith('event: '));
-      const dataLine = lines.find((l) => l.startsWith('data: '));
-      if (!dataLine) continue;
-      const event = eventLine ? eventLine.slice(7) : 'message';
-      const raw = dataLine.slice(6);
+      let event = 'message';
+      const dataParts: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          event = line.slice(6).replace(/^ /, '') || 'message';
+        } else if (line.startsWith('data:')) {
+          dataParts.push(line.slice(5).replace(/^ /, ''));
+        }
+      }
+      if (!dataParts.length) continue;
+      const raw = dataParts.join('\n');
       let data: any = raw;
       try {
         data = JSON.parse(raw);

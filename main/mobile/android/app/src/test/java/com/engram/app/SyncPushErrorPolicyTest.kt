@@ -32,4 +32,25 @@ class SyncPushErrorPolicyTest {
         assertFalse(SyncPushErrorPolicy.isPermanent(IllegalStateException("中枢返回 502：bad gateway")))
         assertFalse(SyncPushErrorPolicy.isPermanent(IOException("Connection reset")))
     }
+
+    @Test
+    fun typedHttpStatusDistinguishesMissingAndRetryablePullErrors() {
+        assertTrue(SyncPushErrorPolicy.isMissingHttp(HttpStatusException(404, "not found")))
+        assertTrue(SyncPushErrorPolicy.isMissingHttp(HttpStatusException(410, "gone")))
+        assertFalse(SyncPushErrorPolicy.isMissingHttp(HttpStatusException(500, "404 in body")))
+        assertFalse(SyncPushErrorPolicy.isMissingHttp(IllegalStateException("file 404.png failed")))
+
+        assertTrue(SyncPushErrorPolicy.isRetryablePullError(IOException("timeout")))
+        assertTrue(SyncPushErrorPolicy.isRetryablePullError(HttpStatusException(500, "internal")))
+        assertTrue(SyncPushErrorPolicy.isRetryablePullError(HttpStatusException(503, "unavailable")))
+        assertTrue(SyncPushErrorPolicy.isRetryablePullError(HttpStatusException(401, "unauthorized")))
+        assertTrue(SyncPushErrorPolicy.isRetryablePullError(HttpStatusException(429, "rate limit")))
+        assertFalse(SyncPushErrorPolicy.isRetryablePullError(HttpStatusException(400, "bad path")))
+        assertFalse(SyncPushErrorPolicy.isRetryablePullError(HttpStatusException(404, "not found")))
+        assertFalse(SyncPushErrorPolicy.isRetryablePullError(IllegalArgumentException("路径无效")))
+
+        assertTrue(SyncPushErrorPolicy.isPermanent(HttpStatusException(400, "bad request")))
+        assertTrue(SyncPushErrorPolicy.isPermanent(HttpStatusException(413, "too large")))
+        assertFalse(SyncPushErrorPolicy.isPermanent(HttpStatusException(502, "bad gateway")))
+    }
 }

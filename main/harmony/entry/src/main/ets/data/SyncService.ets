@@ -3,10 +3,10 @@ import { util } from '@kit.ArkTS';
 import { http } from '@kit.NetworkKit';
 import { HubClient, HubError } from './HubClient';
 import { Session } from './Session';
-import { LocalStore } from './LocalStore';
+import { LocalStore, isTransientOrHiddenPath } from './LocalStore';
 import { Prefs } from './Prefs';
 import { SyncLog } from './SyncLog';
-import { ProgressReporter, SyncSnapshot, SyncSnapshotEntry } from './Models';
+import { ProgressReporter, SyncOutboxItem, SyncSnapshot, SyncSnapshotEntry } from './Models';
 
 interface PageContentPayload {
   content: string;
@@ -40,6 +40,9 @@ interface PushAck {
   merge?: string;
   deleted?: boolean;
   skipped?: boolean;
+  stale?: boolean;
+  hash?: string;
+  mtime?: number;
   seq?: number;
 }
 
@@ -80,6 +83,8 @@ export class SyncService {
   private static readonly local: LocalStore = LocalStore.instance;
   private static nodeIdCache: string = '';
   private static running: boolean = false;
+  private static rerunRequested: boolean = false;
+  private static rerunForceFull: boolean = false;
   private static lastAttemptAt: number = 0;
   private static lastSuccessAt: number = 0;
   private static timer: number = -1;
@@ -173,9 +178,19 @@ export class SyncService {
     return 'knowledge';
   }
 
+  private static isNestedVaultPath(path: string): boolean {
+    const clean = path.replace(/\\/g, '/').replace(/^\/+/, '');
+    const first = clean.split('/')[0];
+    return first.toLowerCase() === 'brain';
+  }
+
   /** 与服务端 sync/categories.ts 的路径分类同口径；移动要两端分类都开启。 */
   static syncAllowed(categories: Record<string, boolean>, kind: string, target: string,
     oldPath: string = ''): boolean {
+    if (kind === 'page' || kind === 'file' || kind === 'delete' || kind === 'move') {
+      if (SyncService.isNestedVaultPath(target) || isTransientOrHiddenPath(target)) return false;
+      if (oldPath !== '' && (SyncService.isNestedVaultPath(oldPath) || isTransientOrHiddenPath(oldPath))) return false;
+    }
     const category = SyncService.categoryFor(kind, target);
     if (category === '' || categories[category] !== true) return false;
     if (oldPath !== '') {
@@ -208,12 +223,17 @@ export class SyncService {
       SyncService.setState('idle', '只有绑定中枢成员后才需要同步');
       return;
     }
-    if (SyncService.running) return;
+    if (SyncService.running) {
+      SyncService.rerunRequested = true;
+      if (forceFull) SyncService.rerunForceFull = true;
+      return;
+    }
     SyncService.ensurePeriodic();
     // 回前台/启动的自动对账节流：30 秒内只跑一次，避免频繁切应用把网络和磁盘打满。
     if (auto && Date.now() - SyncService.lastAttemptAt < 30000) return;
     SyncService.lastAttemptAt = Date.now();
     SyncService.running = true;
+    let completed = false;
     SyncLog.add('info', 'sync-start', '开始与中枢核对');
     const hub = Session.instance.hub;
     const categories = await SyncService.syncCategories();
@@ -232,27 +252,62 @@ export class SyncService {
         const incremental = await SyncService.pullChanges(hub, cursor, categories, report);
         if (incremental !== null) {
           await SyncService.finish(incremental.cursor, '已增量对齐', incremental.changed);
+          completed = true;
           return;
         }
       }
       const snapshotText = await hub.json(http.RequestMethod.GET, '/api/sync/snapshot');
       const snapshot = JSON.parse(snapshotText) as SyncSnapshot;
       const pendingTargets = new Set<string>();
-      const pending = await SyncService.local.pendingOutbox();
-      for (const item of pending) pendingTargets.add(item.target);
+      const pendingDeletes = new Set<string>();
+      const pendingMoveOldPaths = new Set<string>();
+      const pendingMoveTargets = new Set<string>();
+      const pendingOutboxPaths = new Set<string>();
+      const pending = await SyncService.local.allPendingOutbox();
+      for (const item of pending) {
+        pendingTargets.add(item.target);
+        pendingOutboxPaths.add(item.target);
+        if (item.kind === 'delete') {
+          pendingDeletes.add(item.target);
+        } else if (item.kind === 'move') {
+          pendingMoveTargets.add(item.target);
+          if (item.old_path !== '') {
+            pendingMoveOldPaths.add(item.old_path);
+            pendingOutboxPaths.add(item.old_path);
+          }
+        }
+      }
+      const stalePaths = new Set<string>();
+      if (snapshot.stale !== undefined && Array.isArray(snapshot.stale)) {
+        for (const stalePath of snapshot.stale) {
+          stalePaths.add(stalePath);
+        }
+      }
       let done = 0;
       let applied = 0;
+      let reconcileHadErrors = false;
       for (const entry of snapshot.entries) {
         done += 1;
         if (done % 10 === 0) {
           SyncService.setState('syncing', '正在对账 ' + done.toString() + '/' + snapshot.entries.length.toString());
           if (report !== undefined) report('正在对账 ' + done.toString() + '/' + snapshot.entries.length.toString());
         }
-        if (!SyncService.syncAllowed(categories, entry.kind, entry.path)) {
+        if (isTransientOrHiddenPath(entry.path) || !SyncService.syncAllowed(categories, entry.kind, entry.path)) {
           continue;
         }
-        if (!pendingTargets.has(entry.path)) {
+        if (pendingTargets.has(entry.path) || pendingDeletes.has(entry.path) || pendingMoveOldPaths.has(entry.path)) {
+          continue;
+        }
+        try {
           if (await SyncService.pullEntry(hub, entry, report)) applied += 1;
+        } catch (entryError) {
+          if (entryError instanceof Error && SyncService.isMissing(entryError)) {
+            SyncLog.add('info', 'reconcile-missing', '中枢已无此内容，跳过：' + entry.path, 'none');
+          } else {
+            const msg = entryError instanceof Error ? entryError.message : '拉取失败';
+            reconcileHadErrors = true;
+            SyncLog.add('warn', 'reconcile-item-failed', '对账跳过失败项：' + entry.path + ' · ' + msg, 'failed');
+          }
         }
       }
       // 本机 → 中枢：补推中枢从没见过的页面/文件（绑定前就存在的本地库），
@@ -262,8 +317,22 @@ export class SyncService {
       const localEntries = await SyncService.local.localSyncEntries();
       let backfilled = 0;
       for (const item of localEntries) {
-        if (!SyncService.syncAllowed(categories, item.kind, item.path)) continue;
+        if (isTransientOrHiddenPath(item.path) || !SyncService.syncAllowed(categories, item.kind, item.path)) continue;
         if (hubPaths.has(item.path)) continue;
+        if (stalePaths.has(item.path)) {
+          // 中枢已删除的旧副本：非待推送改动时清理本机副本，绝不重新入队复活回中枢
+          const canClean = !pendingOutboxPaths.has(item.path) &&
+            (item.kind === 'file' || (await SyncService.local.pageRevision(item.path)) > 0);
+          if (canClean) {
+            await SyncService.local.deleteSyncedPath(item.path);
+            applied += 1;
+            SyncLog.add('info', 'reconcile-stale-cleaned', '中枢已删除，清理本机旧副本：' + item.path, 'changed');
+          }
+          continue;
+        }
+        if (pendingMoveTargets.has(item.path) || pendingDeletes.has(item.path) || pendingMoveOldPaths.has(item.path)) {
+          continue;
+        }
         await SyncService.local.enqueue(item.kind, item.path);
         backfilled += 1;
       }
@@ -272,15 +341,16 @@ export class SyncService {
           '补推本机独有内容 ' + backfilled.toString() + ' 项', 'changed');
       }
       await Prefs.put('syncBackfillDone', '1');
-      await Prefs.put('syncLastFullAt', Date.now());
+      await Prefs.put('syncLastFullAt', reconcileHadErrors ? 0 : Date.now());
       // 对账过程中可能又登记了推送（本机文件更新 / 补推独有内容）：收尾前再推一轮
-      const pendingAfterPull = await SyncService.local.pendingOutbox();
-      if (pendingAfterPull.length > 0) {
+      const pendingAfterPull = await SyncService.local.pendingOutboxCount();
+      if (pendingAfterPull > 0) {
         await SyncService.pushOutbox(hub, categories, report);
       }
       await SyncService.finish(snapshot.cursor,
         '已对齐 ' + snapshot.entries.length.toString() + ' 项', applied + backfilled);
       if (report !== undefined) report('同步完成：' + snapshot.entries.length.toString() + ' 项');
+      completed = true;
     } catch (error) {
       const message = error instanceof Error ? error.message : '同步失败';
       SyncService.setState('error', message);
@@ -289,6 +359,15 @@ export class SyncService {
       throw new Error(message);
     } finally {
       SyncService.running = false;
+      const shouldRerun = SyncService.rerunRequested;
+      const nextFull = SyncService.rerunForceFull;
+      SyncService.rerunRequested = false;
+      SyncService.rerunForceFull = false;
+      if (completed && shouldRerun) {
+        void SyncService.syncNow(undefined, false, nextFull).catch((): void => {
+          // 补跑异常已在 syncNow 内部记录
+        });
+      }
     }
   }
 
@@ -323,17 +402,13 @@ export class SyncService {
       if (payload.resync === true) return null;
       const ops = payload.ops === undefined ? [] : payload.ops;
       if (ops.length === 0) break;
-      // 同一路径在一批里只应用最后一条：积压时 AIWorks 系统页会占掉大半 op。
-      const latest = new Map<string, SyncChangeOp>();
-      const order: string[] = [];
-      for (const op of ops) {
-        const key = op.kind + '\u0000' + op.target;
-        if (!latest.has(key)) order.push(key);
-        latest.set(key, op);
-      }
-      for (const key of order) {
-        const op = latest.get(key);
-        if (op !== undefined && await SyncService.applyChange(hub, op, categories)) changed += 1;
+      // 严格保持因果顺序：只在未被 delete/move 打断的区间内跳过被同路径后续 op 覆盖的 page/file，
+      // 绝不跨 delete/move 重排操作顺序。
+      const superseded = SyncService.supersededIndices(ops);
+      for (let i = 0; i < ops.length; i++) {
+        if (superseded.has(i)) continue;
+        const op = ops[i];
+        if (await SyncService.applyChange(hub, op, categories)) changed += 1;
       }
       // 全部成功应用后才推进游标：中途抛错时保留旧游标，下一轮重试，不丢改动。
       for (const op of ops) {
@@ -346,10 +421,46 @@ export class SyncService {
     return { cursor: since, changed: changed };
   }
 
+  /** 计算同一批增量 op 中可跳过（仅推进游标）的下标，绝不跨 delete/move 边界覆盖。 */
+  private static supersededIndices(ops: SyncChangeOp[]): Set<number> {
+    const last = new Map<string, number>();
+    const out = new Set<number>();
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i];
+      if (op.kind === 'page' || op.kind === 'file') {
+        const key = op.kind + '\u0000' + op.target;
+        const prev = last.get(key);
+        if (prev !== undefined) out.add(prev);
+        last.set(key, i);
+      } else if (op.kind === 'delete' || op.kind === 'move') {
+        last.delete('page\u0000' + op.target);
+        last.delete('file\u0000' + op.target);
+        const oldPath = op.old_path === undefined ? '' : op.old_path;
+        if (op.kind === 'move' && oldPath !== '') {
+          last.delete('page\u0000' + oldPath);
+          last.delete('file\u0000' + oldPath);
+        }
+      }
+    }
+    return out;
+  }
+
   /** 应用一条增量 op；返回是否真的改了本地内容。网络错误向上抛，404 视为已删除。 */
   private static async applyChange(hub: HubClient, op: SyncChangeOp,
     categories: Record<string, boolean>): Promise<boolean> {
+    const oldPath = op.old_path === undefined ? '' : op.old_path;
+    if ((op.kind === 'page' || op.kind === 'file' || op.kind === 'delete' || op.kind === 'move') &&
+      (isTransientOrHiddenPath(op.target) || (oldPath !== '' && isTransientOrHiddenPath(oldPath)))) {
+      return false;
+    }
     if (!SyncService.syncAllowed(categories, op.kind, op.target, op.old_path)) return false;
+    if (op.kind === 'page' || op.kind === 'file' || op.kind === 'delete' || op.kind === 'move') {
+      if (await SyncService.local.hasPendingOutbox(op.target) ||
+        (oldPath !== '' && await SyncService.local.hasPendingOutbox(oldPath))) {
+        SyncLog.add('info', 'pull-local-edit-kept', '本机有未推送改动，跳过远端覆盖：' + op.target, 'none');
+        return false;
+      }
+    }
     if (op.kind === 'delete') {
       await SyncService.local.deleteSyncedPath(op.target);
       return true;
@@ -391,20 +502,32 @@ export class SyncService {
       }
     }
     if (op.kind === 'move') {
+      const revision = op.revision === undefined ? 0 : op.revision;
+      if (oldPath !== '' && oldPath !== op.target) {
+        const movedLocal = await SyncService.local.moveSyncedPath(oldPath, op.target, revision);
+        if (movedLocal) return true;
+      }
+      const lower = op.target.toLowerCase();
+      const isPage = !op.target.startsWith('收集箱/') && (lower.endsWith('.md') || lower.endsWith('.markdown'));
       let pulled = false;
       try {
-        const text = await hub.json(http.RequestMethod.GET,
-          '/api/sync/page-content?path=' + encodeURIComponent(op.target));
-        const content = (JSON.parse(text) as PageContentPayload).content;
-        await SyncService.local.writeSyncedPage(op.target, content,
-          op.revision === undefined ? 0 : op.revision);
+        if (isPage) {
+          const text = await hub.json(http.RequestMethod.GET,
+            '/api/sync/page-content?path=' + encodeURIComponent(op.target));
+          const content = (JSON.parse(text) as PageContentPayload).content;
+          await SyncService.local.writeSyncedPage(op.target, content, revision);
+        } else {
+          const data = await hub.binary('/api/sync/file?path=' + encodeURIComponent(op.target));
+          await SyncService.local.writeFileBytes(op.target, data);
+        }
         pulled = true;
       } catch (error) {
         // 新路径还拉不到（网络错误或旧 op）：保留旧路径，等全量对账收敛。
-        if (!SyncService.isMissing(error)) throw new Error(error instanceof Error ? error.message : '改名拉取失败');
+        if (!(error instanceof Error && SyncService.isMissing(error))) {
+          throw new Error(error instanceof Error ? error.message : '改名拉取失败');
+        }
       }
       if (pulled) {
-        const oldPath = op.old_path === undefined ? '' : op.old_path;
         if (oldPath !== '' && oldPath !== op.target) {
           await SyncService.local.deleteSyncedPath(oldPath);
         }
@@ -417,6 +540,23 @@ export class SyncService {
   private static isMissing(error: Error): boolean {
     if (!(error instanceof HubError)) return false;
     return error.status === 404 || error.status === 410;
+  }
+
+  /** 永久 4xx（排除 401/403/408/429）或超限：出队避免毒条目堵死 outbox。 */
+  private static isPermanentPushError(error: Error): boolean {
+    if (error instanceof HubError) {
+      const s = error.status;
+      return s >= 400 && s < 500 && s !== 401 && s !== 403 && s !== 408 && s !== 429;
+    }
+    if (error.message.includes('超过 200 MB 上限')) return true;
+    return false;
+  }
+
+  private static pushSkipped(ack: PushAck): boolean {
+    if (ack.skipped === true) return true;
+    const seq = ack.seq === undefined ? 0 : ack.seq;
+    const rev = ack.revision === undefined ? 0 : ack.revision;
+    return seq <= 0 && rev <= 0 && ack.merge === undefined && ack.stale !== true && ack.deleted !== true;
   }
 
   /** 本地文件 hash：优先用 scan_state 里按 mtime+size 缓存的 SHA-256。 */
@@ -472,96 +612,167 @@ export class SyncService {
 
   private static async pushOutbox(hub: HubClient, categories: Record<string, boolean>,
     report?: ProgressReporter): Promise<void> {
-    const items = await SyncService.local.pendingOutbox();
-    if (items.length === 0) {
-      AppStorage.setOrCreate('syncPending', 0);
-      return;
-    }
-    AppStorage.setOrCreate('syncPending', items.length);
-    SyncLog.add('info', 'push-queue', '待推送 ' + items.length.toString() + ' 项', 'none');
     const nodeId = await SyncService.nodeId();
-    for (const item of items) {
-      try {
-        if (!SyncService.syncAllowed(categories, item.kind, item.target, item.old_path)) {
-          await SyncService.local.ackOutbox(item.id);
-          SyncLog.add('info', 'push-skip', '同步分类关闭，跳过：' + item.target, 'none');
-          continue;
+    const deferredIds = new Set<number>();
+    while (true) {
+      const items = await SyncService.local.pendingOutbox();
+      const batch: SyncOutboxItem[] = [];
+      for (const item of items) {
+        if (!deferredIds.has(item.id)) batch.push(item);
+      }
+      if (batch.length === 0) break;
+      AppStorage.setOrCreate('syncPending', items.length);
+      SyncLog.add('info', 'push-queue', '待推送 ' + batch.length.toString() + ' 项', 'none');
+      for (const item of batch) {
+        try {
+          if (!SyncService.syncAllowed(categories, item.kind, item.target, item.old_path)) {
+            await SyncService.local.ackOutbox(item.id);
+            SyncLog.add('info', 'push-skip', '同步分类关闭或路径受限，跳过：' + item.target, 'none');
+            continue;
+          }
+          if (item.kind === 'page') {
+            if (!SyncService.local.fileExists(item.target)) {
+              await SyncService.local.ackOutbox(item.id);
+              continue;
+            }
+            const raw = await SyncService.local.rawPage(item.target);
+            if (raw === '') {
+              await SyncService.local.ackOutbox(item.id);
+              continue;
+            }
+            const baseRevision = await SyncService.local.pageRevision(item.target);
+            const mtime = SyncService.local.fileMtime(item.target) * 1000;
+            const pushBody: SyncPushPageBody = {
+              node_id: nodeId,
+              kind: 'page',
+              target: item.target,
+              base_revision: baseRevision,
+              content: raw,
+              mtime: mtime
+            };
+            const text = await hub.json(http.RequestMethod.POST, '/api/sync/push', pushBody);
+            const ack = JSON.parse(text) as PushAck;
+            if (SyncService.pushSkipped(ack)) {
+              await SyncService.local.ackOutbox(item.id);
+              SyncLog.add('warn', 'push-skip', '中枢未接收页面（同步分类可能已关闭）：' + item.target, 'none');
+              continue;
+            }
+            if (ack.deleted === true) {
+              await SyncService.local.deleteSyncedPath(item.target);
+              await SyncService.local.ackOutbox(item.id);
+              SyncLog.add('info', 'push-deleted-stale', '页面在中枢已删除，清理本机旧稿：' + item.target, 'changed');
+              continue;
+            }
+            const revision = ack.revision === undefined ? baseRevision : ack.revision;
+            const authoritative = ack.content === undefined ? raw : ack.content;
+            // 在途编辑保护：重新读取磁盘，若推送期间本机已有新改动则绝不拿旧回执覆盖磁盘
+            const current = await SyncService.local.rawPage(item.target);
+            if (current === '' || current !== raw) {
+              if (current !== '' && authoritative === raw) {
+                await SyncService.local.setPageRevision(item.target, revision);
+              }
+              SyncLog.add('info', 'push-kept-local',
+                current === '' ? ('页面在推送途中已被删除，跳过回写：' + item.target)
+                  : ('页面在推送途中又有新编辑，保留本机正文：' + item.target),
+                'none');
+            } else {
+              await SyncService.local.writeSyncedPage(item.target, authoritative, revision);
+            }
+            await SyncService.local.ackOutbox(item.id);
+            SyncLog.add('info', 'push-page', '已推送页面：' + item.target, 'changed');
+            if (report !== undefined) report('已推送页面：' + item.target);
+          } else if (item.kind === 'delete') {
+            const pushBody: SyncPushDeleteBody = {
+              node_id: nodeId,
+              kind: 'delete',
+              target: item.target
+            };
+            const text = await hub.json(http.RequestMethod.POST, '/api/sync/push', pushBody);
+            const ack = JSON.parse(text) as PushAck;
+            if (SyncService.pushSkipped(ack)) {
+              await SyncService.local.ackOutbox(item.id);
+              SyncLog.add('warn', 'push-skip', '中枢未接收删除：' + item.target, 'none');
+              continue;
+            }
+            await SyncService.local.ackOutbox(item.id);
+            SyncLog.add('info', 'push-delete', '已推送删除：' + item.target, 'changed');
+          } else if (item.kind === 'move') {
+            const pushBody: SyncPushMoveBody = {
+              node_id: nodeId,
+              kind: 'move',
+              target: item.target,
+              old_path: item.old_path
+            };
+            const text = await hub.json(http.RequestMethod.POST, '/api/sync/push', pushBody);
+            const ack = JSON.parse(text) as PushAck;
+            if (SyncService.pushSkipped(ack)) {
+              await SyncService.local.ackOutbox(item.id);
+              SyncLog.add('warn', 'push-skip', '中枢未接收改名：' + item.target, 'none');
+              continue;
+            }
+            await SyncService.local.ackOutbox(item.id);
+            SyncLog.add('info', 'push-move', '已推送改名：' + item.target, 'changed');
+          } else if (item.kind === 'file') {
+            if (!SyncService.local.fileExists(item.target)) {
+              await SyncService.local.ackOutbox(item.id);
+              continue;
+            }
+            const mtimeMs = SyncService.local.fileMtime(item.target) * 1000;
+            const data = SyncService.local.readFileBytes(item.target);
+            const name = item.target.substring(item.target.lastIndexOf('/') + 1);
+            const fields = new Map<string, string>();
+            fields.set('path', item.target);
+            fields.set('mtime', mtimeMs.toString());
+            const text = await hub.rawMultipart('/api/sync/file', name, data, fields);
+            const ack = JSON.parse(text) as PushAck;
+            if (SyncService.pushSkipped(ack)) {
+              await SyncService.local.ackOutbox(item.id);
+              SyncLog.add('warn', 'push-skip', '中枢未接收文件（同步分类可能已关闭）：' + item.target, 'none');
+              continue;
+            }
+            if (ack.deleted === true) {
+              await SyncService.local.deleteSyncedPath(item.target);
+              await SyncService.local.ackOutbox(item.id);
+              SyncLog.add('info', 'push-deleted-stale', '文件在中枢已删除，清理本机旧副本：' + item.target, 'changed');
+              continue;
+            }
+            if (ack.stale === true) {
+              try {
+                const remoteData = await hub.binary('/api/sync/file?path=' + encodeURIComponent(item.target));
+                const currentMtime = SyncService.local.fileMtime(item.target) * 1000;
+                if (SyncService.local.fileExists(item.target) && currentMtime === mtimeMs) {
+                  await SyncService.local.writeFileBytes(item.target, remoteData);
+                }
+              } catch (pullErr) {
+                if (!(pullErr instanceof Error && SyncService.isMissing(pullErr))) {
+                  throw new Error(pullErr instanceof Error ? pullErr.message : '拉取中枢新文件失败');
+                }
+              }
+              await SyncService.local.ackOutbox(item.id);
+              SyncLog.add('info', 'push-file-stale', '中枢文件更新，已拉取中枢版本：' + item.target, 'changed');
+              continue;
+            }
+            await SyncService.local.ackOutbox(item.id);
+            SyncLog.add('info', 'push-file', '已推送文件：' + item.target, 'changed');
+          } else {
+            await SyncService.local.ackOutbox(item.id);
+          }
+        } catch (error) {
+          if (error instanceof Error && SyncService.isPermanentPushError(error)) {
+            await SyncService.local.ackOutbox(item.id);
+            SyncLog.add('error', 'push-dropped', '永久失败已跳过：' + item.target + ' · ' + error.message, 'failed');
+            continue;
+          }
+          deferredIds.add(item.id);
+          // 单项失败保留 outbox，下一轮重试
+          const message = error instanceof Error ? error.message : '推送失败';
+          SyncLog.add('warn', 'push-failed', '推送失败（保留重试）：' + item.target + ' · ' + message, 'failed');
+          if (report !== undefined) report('推送失败（保留重试）：' + item.target + ' · ' + message);
         }
-        if (item.kind === 'page') {
-          const raw = await SyncService.local.rawPage(item.target);
-          if (raw === '') {
-            await SyncService.local.ackOutbox(item.id);
-            continue;
-          }
-          const baseRevision = await SyncService.local.pageRevision(item.target);
-          const mtime = SyncService.local.fileMtime(item.target) * 1000;
-          const pushBody: SyncPushPageBody = {
-            node_id: nodeId,
-            kind: 'page',
-            target: item.target,
-            base_revision: baseRevision,
-            content: raw,
-            mtime: mtime
-          };
-          const text = await hub.json(http.RequestMethod.POST, '/api/sync/push', pushBody);
-          const ack = JSON.parse(text) as PushAck;
-          if (ack.skipped === true) {
-            await SyncService.local.ackOutbox(item.id);
-            continue;
-          }
-          if (ack.deleted === true) {
-            await SyncService.local.deleteSyncedPath(item.target);
-            await SyncService.local.ackOutbox(item.id);
-            continue;
-          }
-          const revision = ack.revision === undefined ? baseRevision : ack.revision;
-          const authoritative = ack.content === undefined ? raw : ack.content;
-          await SyncService.local.writeSyncedPage(item.target, authoritative, revision);
-          await SyncService.local.ackOutbox(item.id);
-          SyncLog.add('info', 'push-page', '已推送页面：' + item.target, 'changed');
-          if (report !== undefined) report('已推送页面：' + item.target);
-        } else if (item.kind === 'delete') {
-          const pushBody: SyncPushDeleteBody = {
-            node_id: nodeId,
-            kind: 'delete',
-            target: item.target
-          };
-          const text = await hub.json(http.RequestMethod.POST, '/api/sync/push', pushBody);
-          void (JSON.parse(text) as PushAck);
-          await SyncService.local.ackOutbox(item.id);
-          SyncLog.add('info', 'push-delete', '已推送删除：' + item.target, 'changed');
-        } else if (item.kind === 'move') {
-          const pushBody: SyncPushMoveBody = {
-            node_id: nodeId,
-            kind: 'move',
-            target: item.target,
-            old_path: item.old_path
-          };
-          const text = await hub.json(http.RequestMethod.POST, '/api/sync/push', pushBody);
-          void (JSON.parse(text) as PushAck);
-          await SyncService.local.ackOutbox(item.id);
-          SyncLog.add('info', 'push-move', '已推送改名：' + item.target, 'changed');
-        } else if (item.kind === 'file') {
-          const data = SyncService.local.readFileBytes(item.target);
-          const name = item.target.substring(item.target.lastIndexOf('/') + 1);
-          const fields = new Map<string, string>();
-          fields.set('path', item.target);
-          const text = await hub.rawMultipart('/api/sync/file', name, data, fields);
-          void (JSON.parse(text) as PushAck);
-          await SyncService.local.ackOutbox(item.id);
-          SyncLog.add('info', 'push-file', '已推送文件：' + item.target, 'changed');
-        } else {
-          await SyncService.local.ackOutbox(item.id);
-        }
-      } catch (error) {
-        // 单项失败保留 outbox，下一轮重试
-        const message = error instanceof Error ? error.message : '推送失败';
-        SyncLog.add('warn', 'push-failed', '推送失败（保留重试）：' + item.target + ' · ' + message, 'failed');
-        if (report !== undefined) report('推送失败（保留重试）：' + item.target + ' · ' + message);
       }
     }
-    const left = await SyncService.local.pendingOutbox();
-    AppStorage.setOrCreate('syncPending', left.length);
+    const left = await SyncService.local.pendingOutboxCount();
+    AppStorage.setOrCreate('syncPending', left);
   }
 
   static async hashBytes(data: ArrayBuffer): Promise<string> {

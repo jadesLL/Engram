@@ -1,4 +1,4 @@
-import test, { beforeEach } from 'node:test';
+import test, { beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 /**
@@ -42,6 +42,11 @@ class FakeEventSource {
   open() {
     this.readyState = FakeEventSource.OPEN;
     this.onopen?.();
+  }
+
+  failClosed() {
+    this.readyState = FakeEventSource.CLOSED;
+    this.onerror?.();
   }
 }
 
@@ -104,4 +109,109 @@ test('一个订阅者抛错不影响其他订阅者', () => {
 
   latest().emit('page-changed', { path: 'Wiki/A.md', id: 'a' });
   assert.deepEqual(got, ['page-changed']);
+});
+
+test('EventSource 进入 CLOSED 后按 1s→2s→4s→8s→15s 退避重连，连上后通知所有订阅者', (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => {
+    closePageStream();
+    mock.timers.reset();
+  });
+
+  let r1 = 0;
+  let r2 = 0;
+  openPageStream(() => {}, () => { r1 += 1; });
+  openPageStream(() => {}, () => { r2 += 1; });
+
+  const first = latest();
+  first.open();
+  assert.equal(r1, 0);
+  assert.equal(r2, 0);
+
+  const delays = [1000, 2000, 4000, 8000, 15000];
+  for (let i = 0; i < delays.length; i += 1) {
+    const prevCount = FakeEventSource.instances.length;
+    const current = latest();
+    current.failClosed();
+    assert.equal(current.closed, true, 'CLOSED 出错后应主动关闭旧 EventSource');
+    mock.timers.tick(delays[i] - 1);
+    assert.equal(FakeEventSource.instances.length, prevCount, `退避 ${delays[i]}ms 到点前不应提前重连`);
+    mock.timers.tick(1);
+    assert.equal(FakeEventSource.instances.length, prevCount + 1, `退避 ${delays[i]}ms 后应重建连接`);
+  }
+
+  // 新连接 open 后应通知全部订阅者补对账，并重置退避
+  latest().open();
+  assert.equal(r1, 1);
+  assert.equal(r2, 1);
+
+  const countBeforeDrop = FakeEventSource.instances.length;
+  latest().failClosed();
+  mock.timers.tick(1000);
+  assert.equal(FakeEventSource.instances.length, countBeforeDrop + 1, '成功重连后退避应回到 1s');
+});
+
+test('CLOSED 等待重连期间 online / visibilitychange 立即恢复，全部注销后清理定时器和监听', (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+
+  const windowListeners = new Map<string, Set<() => void>>();
+  const documentListeners = new Map<string, Set<() => void>>();
+  const makeTarget = (map: Map<string, Set<() => void>>) => ({
+    addEventListener(type: string, fn: () => void) {
+      if (!map.has(type)) map.set(type, new Set());
+      map.get(type)!.add(fn);
+    },
+    removeEventListener(type: string, fn: () => void) {
+      map.get(type)?.delete(fn);
+    },
+    dispatch(type: string) {
+      for (const fn of [...(map.get(type) || [])]) fn();
+    },
+  });
+
+  const fakeWindow = makeTarget(windowListeners);
+  const fakeDocument = { ...makeTarget(documentListeners), visibilityState: 'hidden' };
+  (globalThis as any).window = fakeWindow;
+  (globalThis as any).document = fakeDocument;
+
+  t.after(() => {
+    closePageStream();
+    mock.timers.reset();
+    if (prevWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWindow;
+    if (prevDocument === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDocument;
+  });
+
+  let reconnects = 0;
+  const unsubscribe = openPageStream(() => {}, () => { reconnects += 1; });
+  latest().open();
+
+  // 第一次 CLOSED：通过 online 立即恢复，不等 1s 定时器
+  latest().failClosed();
+  assert.equal(FakeEventSource.instances.length, 1);
+  fakeWindow.dispatch('online');
+  assert.equal(FakeEventSource.instances.length, 2, 'online 应立即重建连接');
+  latest().open();
+  assert.equal(reconnects, 1);
+
+  // 第二次 CLOSED：hidden 态 visibilitychange 不重连，切回 visible 立即重连
+  latest().failClosed();
+  fakeDocument.visibilityState = 'hidden';
+  fakeDocument.dispatch('visibilitychange');
+  assert.equal(FakeEventSource.instances.length, 2, '页面隐藏时不应触发重连');
+  fakeDocument.visibilityState = 'visible';
+  fakeDocument.dispatch('visibilitychange');
+  assert.equal(FakeEventSource.instances.length, 3, '切回前台应立即重建连接');
+
+  // 全部注销后：关闭当前连接、移除监听、取消待重连定时器
+  const active = latest();
+  unsubscribe();
+  assert.equal(active.closed, true);
+  assert.equal(windowListeners.get('online')?.size ?? 0, 0, 'disconnect 应移除 online 监听');
+  assert.equal(documentListeners.get('visibilitychange')?.size ?? 0, 0, 'disconnect 应移除 visibilitychange 监听');
+  mock.timers.tick(30_000);
+  assert.equal(FakeEventSource.instances.length, 3, '注销后不得再触发任何重连');
 });

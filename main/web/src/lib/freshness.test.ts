@@ -130,3 +130,79 @@ test('stop 之后不再轮询、check 也不再发请求', async (t) => {
   await probe.check();
   assert.equal(fetches, before, '组件卸载后不再有探针请求');
 });
+
+test('在途期间显式调用 check() 不会静默丢弃，而是合并为结束后补查一次', async (t) => {
+  withFakeTimers(t);
+  let revision = 1;
+  let changes = 0;
+  let fetches = 0;
+  const pending: Array<(rev: number) => void> = [];
+
+  const probe = createFreshnessProbe({
+    fetchRevision: () => {
+      fetches += 1;
+      return new Promise<number>((resolve) => pending.push(resolve));
+    },
+    onChanged: () => { changes += 1; },
+  });
+
+  // 启动首拍（建基线 rev=1）
+  probe.start();
+  await flush();
+  assert.equal(pending.length, 1);
+  pending.shift()!(1);
+  await flush();
+  assert.equal(changes, 0);
+
+  // 发起一次在途 check（此时服务端还是 rev=1）
+  const firstCheck = probe.check();
+  assert.equal(fetches, 2);
+  assert.equal(pending.length, 1);
+
+  // 在途期间服务端变更到 rev=2，且连续触发两次显式 check（例如 SSE 重连 + 切回前台）
+  revision = 2;
+  const queuedA = probe.check();
+  const queuedB = probe.check();
+  assert.equal(fetches, 2, '在途期间不得并发打第二个请求');
+
+  // 第一拍带着旧版本号返回后，应自动补查一次并捕获 rev=2
+  pending.shift()!(1);
+  await flush();
+  assert.equal(fetches, 3, '在途期间排队的多次 check 应合并补查一次');
+  assert.equal(pending.length, 1);
+  pending.shift()!(revision);
+  await Promise.all([firstCheck, queuedA, queuedB]);
+
+  assert.equal(fetches, 3, '合并补查后不得多余重发');
+  assert.equal(changes, 1, '补查应感知到版本变化并触发 onChanged');
+  probe.stop();
+});
+
+test('在途期间 stop() 会取消已排队的补查且不再触发 onChanged', async (t) => {
+  withFakeTimers(t);
+  let changes = 0;
+  let fetches = 0;
+  const pending: Array<(rev: number) => void> = [];
+
+  const probe = createFreshnessProbe({
+    fetchRevision: () => {
+      fetches += 1;
+      return new Promise<number>((resolve) => pending.push(resolve));
+    },
+    onChanged: () => { changes += 1; },
+  });
+
+  probe.start();
+  await flush();
+  pending.shift()!(1);
+  await flush();
+
+  const inflight = probe.check();
+  const queued = probe.check();
+  probe.stop();
+  pending.shift()!(2);
+  await Promise.all([inflight, queued]);
+
+  assert.equal(fetches, 2, 'stop 后不应再执行排队的补查');
+  assert.equal(changes, 0, 'stop 后过期回包不得再触发 onChanged');
+});

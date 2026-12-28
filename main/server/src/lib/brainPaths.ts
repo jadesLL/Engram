@@ -69,6 +69,34 @@ export function isNestedVaultPath(rel: string | null | undefined): boolean {
   return normalized.split('/')[0].toLowerCase() === VAULT_DIR_NAME;
 }
 
+/** 同步/原子写/下载残留的临时文件后缀（一律不进目录树、收集箱与多端同步） */
+const TRANSIENT_FILE_SUFFIXES = ['.sync.tmp', '.tmp', '.part', '.crdownload', '.swp'];
+
+/**
+ * 是否是隐藏路径或同步/原子写临时文件。
+ *
+ * 同步流式写盘中途进程异常退出会留下 `*.sync.tmp`；若扫描、收集箱与同步清单只跳过点开头
+ * 项而不拦截临时后缀，半截临时文件会被中枢收录并广播给全部成员，在收集箱里显示为「未提炼」。
+ */
+export function isTransientBrainPath(rel: string | null | undefined): boolean {
+  const normalized = normalizeBrainRel(rel);
+  if (!normalized) return false;
+  const segments = normalized.split('/');
+  for (const segment of segments) {
+    if (segment.startsWith('.')) return true;
+  }
+  const lower = segments[segments.length - 1].toLowerCase();
+  return TRANSIENT_FILE_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+}
+
+/**
+ * 生成同目录的点前缀原子临时路径：即便旧版客户端或外部工具扫描目录，也会按隐藏文件跳过，
+ * 防止半截文件被收录或跨端扩散。
+ */
+export function atomicTempPath(absPath: string, suffix: string): string {
+  return path.join(path.dirname(absPath), `.${path.basename(absPath)}.${suffix}`);
+}
+
 /** 是否收集箱里的转换产物 */
 export function isInboxDerivedPath(rel: string | null | undefined): boolean {
   const normalized = normalizeBrainRel(rel);

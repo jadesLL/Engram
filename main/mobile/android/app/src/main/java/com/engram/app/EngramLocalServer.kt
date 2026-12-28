@@ -749,7 +749,7 @@ class EngramLocalServer private constructor(private val context: Context) {
                 for (i in 0 until rows.length()) {
                     val row = rows.optJSONObject(i) ?: continue
                     val path = row.optString("path")
-                    if (!InboxFiles.contains(path) || path in deleted) continue
+                    if (!InboxFiles.contains(path) || SafePaths.isTransientOrHidden(path) || path in deleted) continue
                     val existing = items[path]
                     if (existing != null) copyHubDisplayFields(existing, row) else items[path] = row
                 }
@@ -1326,7 +1326,7 @@ class EngramLocalServer private constructor(private val context: Context) {
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
             val path = row.optString("path")
-            if (!InboxFiles.contains(path)) continue
+            if (!InboxFiles.contains(path) || SafePaths.isTransientOrHidden(path)) continue
             out += InboxItemStatus(
                 path = path,
                 status = row.optString("status").ifBlank { InboxItemStatus.PENDING },

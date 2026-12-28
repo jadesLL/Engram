@@ -42,6 +42,7 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
     init {
         root.mkdirs()
         seedDirectories()
+        sweepOrphanedTempFiles(root, brain)
         writableDatabase
         scan()
         adoptAllPageAssetsOnce()
@@ -174,8 +175,9 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
         var reused = 0
         db.beginTransaction()
         try {
-            brain.walkTopDown().onEnter { it != trashRoot }.filter { it.isFile }.forEach { file ->
+            brain.walkTopDown().onEnter { it == brain || (it != trashRoot && !it.name.startsWith('.')) }.filter { it.isFile }.forEach { file ->
                 val rel = relative(file)
+                if (SafePaths.isTransientOrHidden(rel)) return@forEach
                 seen.add(rel)
                 val stamp = file.lastModified() to file.length()
                 when {
@@ -203,6 +205,7 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
         } finally {
             db.endTransaction()
         }
+        adoptedSourceCacheKey = null
         // 本轮重新索引过的页面顺手做一次图片归属收编（事务外执行：拷贝文件与写 outbox 都要能看到已提交行）
         for (rel in refreshedPages) adoptPageFile(rel)
         Log.i("EngramStartup", "scan complete: reused=$reused refreshed=$refreshed elapsedMs=${System.currentTimeMillis() - startedAt}")
@@ -295,9 +298,15 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
         catch (error: Exception) { temp.delete(); throw error }
     }
 
-    private fun indexPage(rel: String): JSONObject = indexPageInternal(rel, true)!!
+    private fun invalidateAdoptedSourceCacheIfNeeded(rel: String) {
+        if (rel.replace('\\', '/').startsWith("$DEFAULT_RAW_DIR/")) {
+            adoptedSourceCacheKey = null
+        }
+    }
 
-    private fun indexPageInternal(rel: String, includeResult: Boolean): JSONObject? {
+    private fun indexPage(rel: String, fromSync: Boolean = false): JSONObject = indexPageInternal(rel, true, fromSync)!!
+
+    private fun indexPageInternal(rel: String, includeResult: Boolean, fromSync: Boolean = false): JSONObject? {
         if (InboxFiles.contains(rel)) return indexFileInternal(rel, null, includeResult)
         val file = safe(rel)
         val parsed = parseMarkdown(file.readText())
@@ -313,7 +322,8 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
         if (!fields.containsKey("标题")) { fields["标题"] = title; fields.remove("title"); rewrite = true }
         if (!fields.containsKey("创建日期")) { fields["创建日期"] = created; fields.remove("created"); rewrite = true }
         if (!fields.containsKey("类型")) { fields["类型"] = type; fields.remove("type"); rewrite = true }
-        if (rewrite) atomicWrite(file, renderMarkdown(fields, parsed.body).toByteArray(StandardCharsets.UTF_8))
+        // 同步落盘的页面不回写磁盘，避免修改 frontmatter 造成 SHA-256 漂移并在下次对账触发伪重推
+        if (!fromSync && rewrite) atomicWrite(file, renderMarkdown(fields, parsed.body).toByteArray(StandardCharsets.UTF_8))
         val wordCount = parsed.body.count { it.code in 0x3400..0x9fff } + parsed.body.replace(Regex("[\\u3400-\\u9fff]"), " ").split(Regex("\\s+")).count { it.isNotBlank() }
         writableDatabase.execSQL(
             """INSERT OR REPLACE INTO pages(id,path,title,type,tags,summary,content,created_at,updated_at,deleted,word_count,sync_revision)
@@ -322,6 +332,7 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
         )
         reindex("page", id, "$title ${tags} ${parsed.body}")
         recordScanState(rel, file)
+        invalidateAdoptedSourceCacheIfNeeded(rel)
         return if (includeResult) pageJson(id)!! else null
     }
 
@@ -340,6 +351,7 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
             writableDatabase.execSQL("DELETE FROM search_tokens WHERE ref_type='file' AND ref_id=?", arrayOf(id))
         } else reindex("file", id, "${file.name} $text")
         recordScanState(rel, file)
+        invalidateAdoptedSourceCacheIfNeeded(rel)
         return if (includeResult) fileJson(id)!! else null
     }
 
@@ -478,7 +490,7 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
         val adoption = if (existingId == null) null else adoptForeignAssetRefs(existingId, content)
         val body = adoption?.takeIf { it.adopted > 0 }?.content ?: content
         atomicWrite(safe(path), body.toByteArray())
-        val meta = indexPage(path)
+        val meta = indexPageInternal(path, includeResult = true, fromSync = true)!!
         writableDatabase.execSQL("UPDATE pages SET sync_revision=? WHERE id=?", arrayOf(revision, meta.getString("id")))
         writableDatabase.execSQL("INSERT OR REPLACE INTO page_revisions(path,revision,content,ts) VALUES(?,?,?,?)", arrayOf(path, revision, body, now()))
     }
@@ -518,14 +530,15 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
             // 原始资料改名/换分类：账本按路径存（已提炼标记、证据快照），必须随文件搬家，
             // 否则本机在新路径显示「未提炼」、其他端同步 move 后同样丢标记。
             remapSourcePaths(old, next)
+            invalidateAdoptedSourceCacheIfNeeded(old)
         }
-        if (newTitle != null) {
+        if (!fromSync && newTitle != null) {
             val parsed = parseMarkdown(safe(next).readText())
             parsed.fields["标题"] = title
             parsed.fields["更新日期"] = now()
             atomicWrite(safe(next), renderMarkdown(parsed.fields, parsed.body).toByteArray())
         }
-        val result = indexPage(next)
+        val result = indexPage(next, fromSync)
         if (!fromSync) {
             if (next != old) enqueue("move", next, old)
             if (newTitle != null) enqueue("page", next)
@@ -593,6 +606,7 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
         val source = safe(rel); require(source.exists()) { "文件不存在" }
         val id = newId(); val stored = "$id-${source.name}"; val destination = File(trashRoot, stored)
         Os.rename(source.absolutePath, destination.absolutePath)
+        invalidateAdoptedSourceCacheIfNeeded(rel)
         val entry = JSONObject().put("id", id).put("kind", kind).put("name", source.name).put("originalPath", rel).put("deletedAt", now()).put("size", destination.length()).put("legacy", false)
         writableDatabase.execSQL("INSERT INTO trash(id,kind,original_path,stored_path,deleted_at,size) VALUES(?,?,?,?,?,?)", arrayOf(id, kind, rel, stored, entry.getString("deletedAt"), destination.length()))
         return entry
@@ -957,7 +971,6 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     fun saveInboxStatusCache(items: List<InboxItemStatus>, observedAt: Long = System.currentTimeMillis()) = synchronized(lock) {
-        if (items.isEmpty()) return@synchronized
         val obj = JSONObject()
         for (item in items) {
             obj.put(item.path, JSONObject()
@@ -1021,8 +1034,19 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     fun deleteFile(path: String, fromSync: Boolean = false) = synchronized(lock) {
-        val id = readableDatabase.rawQuery("SELECT id FROM files WHERE path=? AND deleted=0", arrayOf(path)).use { require(it.moveToFirst()) { "文件不存在" }; it.getString(0) }
-        moveToTrash(path, "file"); writableDatabase.execSQL("UPDATE files SET deleted=1 WHERE id=?", arrayOf(id)); writableDatabase.execSQL("DELETE FROM search_tokens WHERE ref_type='file' AND ref_id=?", arrayOf(id)); if (!fromSync) enqueue("delete", path)
+        val id = readableDatabase.rawQuery("SELECT id FROM files WHERE path=? AND deleted=0", arrayOf(path)).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+        val file = safe(path)
+        require(id != null || file.isFile) { "文件不存在" }
+        if (file.exists()) moveToTrash(path, "file")
+        if (id != null) {
+            writableDatabase.execSQL("UPDATE files SET deleted=1 WHERE id=?", arrayOf(id))
+            writableDatabase.execSQL("DELETE FROM search_tokens WHERE ref_type='file' AND ref_id=?", arrayOf(id))
+        }
+        writableDatabase.execSQL("DELETE FROM scan_state WHERE path=?", arrayOf(path))
+        invalidateAdoptedSourceCacheIfNeeded(path)
+        if (!fromSync) enqueue("delete", path)
     }
 
     fun file(path: String): File = safe(path)
@@ -1071,6 +1095,7 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
             if (!from.delete()) error("旧路径无法删除：$oldPath")
         }
         writableDatabase.execSQL("DELETE FROM files WHERE path=?", arrayOf(oldPath))
+        invalidateAdoptedSourceCacheIfNeeded(oldPath)
         indexFile(newPath)
         remapSourcePaths(oldPath, newPath)
     }
@@ -1082,8 +1107,9 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
         }
         val distilled = distilledPaths()
         val out = JSONArray()
-        brain.walkTopDown().filter { it.isFile && !isInTrash(it) }.forEach { file ->
+        brain.walkTopDown().onEnter { it == brain || (!isInTrash(it) && !it.name.startsWith('.')) }.filter { it.isFile && !isInTrash(it) }.forEach { file ->
             val rel = relative(file)
+            if (SafePaths.isTransientOrHidden(rel)) return@forEach
             out.put(JSONObject()
                 .put("kind", if (!InboxFiles.contains(rel) && (file.extension.equals("md", true) || file.extension.equals("markdown", true))) "page" else "file")
                 .put("path", rel)
@@ -1378,7 +1404,11 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
      * 分支同一思路）。
      */
     fun hasPendingOutbox(target: String): Boolean = synchronized(lock) {
-        readableDatabase.rawQuery("SELECT 1 FROM sync_outbox WHERE target=? LIMIT 1", arrayOf(target)).use { it.moveToFirst() }
+        if (target.isBlank()) return@synchronized false
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM sync_outbox WHERE target=? OR old_path=? LIMIT 1",
+            arrayOf(target, target),
+        ).use { it.moveToFirst() }
     }
 
     /**
@@ -1878,5 +1908,31 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
 
         private fun databasePath(context: Context) =
             File(File(context.filesDir, "engram"), "wiki.db").absolutePath
+
+        /** 启动前清理异常退出遗留的临时文件（brain 下 *.sync.tmp / .*.tmp，root 下 sync-*.tmp / upload-*.tmp / snapshot-*.json）。 */
+        internal fun sweepOrphanedTempFiles(root: File, brain: File) {
+            val trashDir = File(brain, ".trash")
+            if (brain.isDirectory) {
+                brain.walkTopDown()
+                    .onEnter { it == brain || (it != trashDir && !it.name.startsWith('.')) }
+                    .filter { it.isFile }
+                    .forEach { file ->
+                        val lower = file.name.lowercase()
+                        if (lower.endsWith(".sync.tmp") || (file.name.startsWith('.') && lower.endsWith(".tmp"))) {
+                            runCatching { file.delete() }
+                        }
+                    }
+            }
+            if (root.isDirectory) {
+                root.listFiles()?.forEach { file ->
+                    if (!file.isFile) return@forEach
+                    val lower = file.name.lowercase()
+                    val isOrphan = (lower.startsWith("sync-") && lower.endsWith(".tmp")) ||
+                        (lower.startsWith("upload-") && lower.endsWith(".tmp")) ||
+                        (lower.startsWith("snapshot-") && lower.endsWith(".json"))
+                    if (isOrphan) runCatching { file.delete() }
+                }
+            }
+        }
     }
 }

@@ -419,14 +419,14 @@ class SyncEngine(
                     // 首次绑定直接按轻量清单逐项对账，避免从游标 0 一次解析数百条内嵌正文的历史 op。
                     // 对账完成后推进到快照水位，再由 converge 补拉其后发生的少量变化。
                     reconcile(preferHub = true, advanceCursor = true)
-                    markReconciled()
+                    if (!hasContentGap()) markReconciled()
                     syncPreferences()
                     converge()
                 } else if (full) {
                     syncPreferences()
                     converge()
                     reconcile()
-                    markReconciled()
+                    if (!hasContentGap()) markReconciled()
                     if (db.outboxCount() > 0) converge()
                 } else if (SyncHealPolicy.due(System.currentTimeMillis(), lastHealAt(), cursor)) {
                     // 周期自愈：先用增量补齐远端最新改动，再核对目录，避免未补拉的本地旧文件在对账里反推覆盖中枢。
@@ -434,7 +434,7 @@ class SyncEngine(
                     converge()
                     syncProgress = "正在核对中枢目录"
                     reconcile()
-                    markReconciled()
+                    if (!hasContentGap()) markReconciled()
                     if (db.outboxCount() > 0) converge()
                 } else {
                     syncPreferences()
@@ -552,7 +552,10 @@ class SyncEngine(
     private fun lastHealAt(): Long = db.setting(healAtSetting)?.toLongOrNull() ?: 0L
 
     /** 记下「刚刚成功做过全量对账」：周期自愈从这里重新计时 */
-    private fun markReconciled() = db.setSetting(healAtSetting, System.currentTimeMillis().toString())
+    private fun markReconciled() {
+        if (hasContentGap()) return
+        db.setSetting(healAtSetting, System.currentTimeMillis().toString())
+    }
 
     private fun checkActive() { if (cancelled || !workAllowed()) throw Cancelled() }
 
@@ -662,7 +665,7 @@ class SyncEngine(
             val local = prefs.value(key)
             val incoming = remote.optJSONObject(key)
             prefs.merge(key, incoming)
-            if (local != null && prefs.wins(local, incoming)) db.enqueue("preference", key)
+            if (local != null && prefs.wins(local, incoming)) db.enqueue("preference", key, triggerSync = false)
         }
     }
 
@@ -717,6 +720,7 @@ class SyncEngine(
                 val prefs = SyncPreferences(db)
                 prefs.value(target)?.let { value ->
                     val ack = postJson("/api/sync/push", JSONObject().put("node_id", nodeId()).put("kind", kind).put("target", target).put("preference", value))
+                    if (pushSkipped(ack)) { recordPushSkipped(item, kind, target); return }
                     prefs.merge(target, ack.optJSONObject("preference"))
                 }
             }
@@ -772,8 +776,45 @@ class SyncEngine(
             "file" -> {
                 val file = db.file(target)
                 if (!file.exists()) { db.ackOutbox(item.getLong("id")); return }
+                val localMtimeBefore = file.lastModified()
+                val localSizeBefore = file.length()
                 val ack = postFile(target, file)
                 if (pushSkipped(ack)) { recordPushSkipped(item, kind, target); return }
+                if (ack.optBoolean("deleted")) {
+                    db.deleteSyncedPath(target)
+                    db.bumpContentRevision()
+                    db.ackOutbox(item.getLong("id"))
+                    db.log(
+                        "info",
+                        "push-deleted-stale",
+                        "文件在中枢已被删除，本次迟到推送已丢弃并删除本端副本",
+                        toJson(mapOf("kind" to SyncOpText.KIND_FILE, "path" to target)),
+                    )
+                    return
+                }
+                if (ack.optBoolean("stale")) {
+                    val staged = tolerateMissing { stageFile(target, ack.optString("hash")) }
+                    if (staged != null) {
+                        try {
+                            val current = db.file(target)
+                            if (current.exists() && current.lastModified() == localMtimeBefore && current.length() == localSizeBefore) {
+                                val remoteMtime = ack.optDouble("mtime", 0.0).toLong()
+                                db.installSyncedFile(target, staged, remoteMtime)
+                                db.bumpContentRevision()
+                            }
+                        } finally {
+                            staged.delete()
+                        }
+                    }
+                    db.ackOutbox(item.getLong("id"))
+                    db.log(
+                        "info",
+                        "push-file-stale",
+                        "中枢上的「$target」更新，本次推送未覆盖并已同步中枢版本",
+                        toJson(mapOf("kind" to SyncOpText.KIND_FILE, "path" to target)),
+                    )
+                    return
+                }
                 recordPush("push-file", SyncOpText.KIND_FILE, target, null, file.length(), ack.optInt("revision"))
             }
             "delete" -> {
@@ -808,7 +849,8 @@ class SyncEngine(
      */
     private fun pushSkipped(ack: JSONObject): Boolean =
         ack.optBoolean("skipped", false) ||
-            (ack.optLong("seq") <= 0L && ack.optInt("revision") <= 0 && !ack.has("merge"))
+            (ack.optLong("seq") <= 0L && ack.optInt("revision") <= 0 && !ack.has("merge") &&
+                !ack.has("preference") && !ack.optBoolean("stale", false) && !ack.optBoolean("deleted", false))
 
     /** 中枢不收这一项：本机内容保留、outbox 出队（留着会被 finally 判成「还有改动」而无限重跑），加一条 warn 可查 */
     private fun recordPushSkipped(item: JSONObject, kind: String, target: String) {
@@ -848,12 +890,13 @@ class SyncEngine(
             val prefs = SyncPreferences(db)
             // 同一路径在一批里只应用最后一条（compact 回放取的是当前内容，不是历史版本）：
             // 补积压时 AIWorks 系统页这类高频改写能占掉大半 op，逐条拉正文纯属重复请求。
-            val replay = batch.map { SyncReplayPolicy.Op(it.optString("kind"), it.optString("target"), it.optString("hash")) }
+            val replay = batch.map {
+                SyncReplayPolicy.Op(it.optString("kind"), it.optString("target"), it.optString("hash"), it.optString("old_path"))
+            }
             val superseded = SyncReplayPolicy.superseded(replay)
-            var offset = 0
-            for (chunk in batch.chunked(MAX_PARALLEL_FETCHES)) {
-                val work = chunk.mapIndexed { localIndex, op ->
-                    val index = offset + localIndex
+            for (chunkIndices in SyncReplayPolicy.chunkIndices(replay, MAX_PARALLEL_FETCHES)) {
+                val work = chunkIndices.map { index ->
+                    val op = batch[index]
                     val kind = op.optString("kind")
                     val target = op.optString("target")
                     val localHash = if (index !in superseded && replay[index].hash.isNotBlank()) localHashOf(kind, target) else ""
@@ -882,12 +925,12 @@ class SyncEngine(
                         }
                         kind == "file" -> {
                             schedulePull()
-                            ChangeWork(op = op, file = fetchExecutor.submit<File?> { tolerateMissing { stageFile(target) } })
+                            val expectedHash = op.optString("hash")
+                            ChangeWork(op = op, file = fetchExecutor.submit<File?> { tolerateMissing { stageFile(target, expectedHash) } })
                         }
                         else -> ChangeWork(op = op)
                     }
                 }
-                offset += chunk.size
                 try {
                     for (item in work) {
                         checkActive()
@@ -927,6 +970,10 @@ class SyncEngine(
                         } catch (e: Cancelled) {
                             throw e
                         } catch (error: Exception) {
+                            // 传输/IO/5xx/鉴权限流等暂时性错误不得推进 sync_cursor，直接抛给退避重试续拉
+                            if (SyncPushErrorPolicy.isRetryablePullError(error)) {
+                                throw error
+                            }
                             // 单条变更应用失败（路径被占用、写盘异常等）不能卡住整轮：记一条、
                             // 推进水位，内容交给下一次全量对账再核（与桌面 client 的 itemFailed 同口径）。
                             // 同时标记"本轮有缺口"：收尾会安排一次补轮（A4），别等到下一次用户操作。
@@ -954,7 +1001,7 @@ class SyncEngine(
         }
         if (gap) {
             reconcile()
-            markReconciled()
+            if (!hasContentGap()) markReconciled()
         }
         return any
     }
@@ -986,7 +1033,11 @@ class SyncEngine(
         if (seq <= cursor) return
         val target = op.optString("target")
         val kind = op.optString("kind")
-        if (!SyncPreferences(db).allowed(kind, target, op.optString("old_path"))) {
+        val oldPath = op.optString("old_path")
+        if ((kind in setOf("page", "file", "move", "delete") &&
+                (SafePaths.isTransientOrHidden(target) || (oldPath.isNotBlank() && SafePaths.isTransientOrHidden(oldPath)))) ||
+            !SyncPreferences(db).allowed(kind, target, oldPath)
+        ) {
             stagedFile?.delete()
             db.setSetting("sync_cursor", seq.toString()); return
         }
@@ -1022,19 +1073,32 @@ class SyncEngine(
                 }
                 val beforeBytes = db.file(target).let { if (it.exists()) it.length() else 0L }
                 val remoteMtime = op.optDouble("mtime", 0.0).toLong()
-                val staged = stagedFile ?: stageFile(target)
+                val staged = stagedFile ?: stageFile(target, op.optString("hash"))
                 val afterBytes = staged.length()
                 try { db.installSyncedFile(target, staged, remoteMtime) } finally { staged.delete() }
                 recordApplied("pull-file", SyncOpText.summarizeFile(target, beforeBytes, afterBytes))
             }
             "delete" -> {
+                if (db.hasPendingOutbox(target)) {
+                    stagedFile?.delete()
+                    val kindLabel = if (!InboxFiles.contains(target) && (target.endsWith(".md", true) || target.endsWith(".markdown", true))) "page" else "file"
+                    recordLocalEditWins(kindLabel, target)
+                    db.setSetting("sync_cursor", seq.toString())
+                    return
+                }
                 val existing = db.file(target)
                 val beforeBytes = if (existing.exists()) existing.length() else 0L
                 db.deleteSyncedPath(target)
                 recordApplied("pull-delete", SyncOpText.summarizeDelete(target, beforeBytes, target.endsWith(".md", true)))
             }
             "move" -> {
-                val oldPath = op.optString("old_path")
+                if (db.hasPendingOutbox(target) || (oldPath.isNotBlank() && db.hasPendingOutbox(oldPath))) {
+                    stagedFile?.delete()
+                    val kindLabel = if (!InboxFiles.contains(target) && (target.endsWith(".md", true) || target.endsWith(".markdown", true))) "page" else "file"
+                    recordLocalEditWins(kindLabel, target)
+                    db.setSetting("sync_cursor", seq.toString())
+                    return
+                }
                 val sourceExisted = runCatching { db.file(oldPath).exists() }.getOrDefault(false)
                 db.moveSyncedPath(oldPath, target, op.optInt("revision"))
                 if (!sourceExisted && !db.file(target).exists()) {
@@ -1172,7 +1236,7 @@ class SyncEngine(
                             if (remoteCount % 25 == 0) syncProgress = "正在核对中枢目录（$remoteCount 项）"
                             inferredCursor = maxOf(inferredCursor, revision.toLong())
                             remotePaths += path
-                            if (!SyncPreferences(db).allowed(kind, path)) continue
+                            if (SafePaths.isTransientOrHidden(path) || !SyncPreferences(db).allowed(kind, path)) continue
                             if (preferHub) db.dropOutboxForTarget(path)
                             // 本机已经把这份改名/改分类（或删掉了）但还没推上去：中枢的旧路径不拉回来，
                             // 否则手机上会同时出现新旧两份，等这一轮 converge() 推完改动自然收敛
@@ -1228,9 +1292,10 @@ class SyncEngine(
                                 } else {
                                     val fetchPath = path
                                     val entryMtime = mtime
+                                    val entryHash = hash
                                     val beforeBytes = if (localFile.exists()) localFile.length() else 0L
                                     schedulePull()
-                                    val future = fetchExecutor.submit<File?> { tolerateMissing { stageFile(fetchPath) } }
+                                    val future = fetchExecutor.submit<File?> { tolerateMissing { stageFile(fetchPath, entryHash) } }
                                     pending += SnapshotWork(
                                         apply = {
                                             val stagedFile = await(future)
@@ -1322,11 +1387,14 @@ class SyncEngine(
         var localCount = 0
         val brainPrefix = db.brain.canonicalPath + File.separator
         val prefs = SyncPreferences(db)
-        db.brain.walkTopDown().filter { it.isFile && !it.canonicalPath.startsWith(brainPrefix + ".trash" + File.separator) }.forEach { file ->
+        db.brain.walkTopDown()
+            .onEnter { it == db.brain || (!it.name.startsWith('.') && it.canonicalPath != brainPrefix + ".trash") }
+            .filter { it.isFile && !it.canonicalPath.startsWith(brainPrefix + ".trash" + File.separator) }
+            .forEach { file ->
             checkActive()
             val path = file.canonicalPath.removePrefix(brainPrefix).replace('\\', '/')
-            // 跳过点目录与点文件（含原子写 .tmp 临时文件），避免把临时文件误推到中枢
-            if (path.split('/').any { it.startsWith('.') }) return@forEach
+            // 跳过点目录、点文件及各类临时文件（.sync.tmp / .tmp / .part / .crdownload / .swp），避免误推到中枢
+            if (SafePaths.isTransientOrHidden(path)) return@forEach
             localCount++
             if (path !in remotePaths) {
                 val kind = if (!InboxFiles.contains(path) && (file.extension.equals("md", true) || file.extension.equals("markdown", true))) "page" else "file"
@@ -1508,27 +1576,37 @@ class SyncEngine(
         }
     }
 
-    private fun stageFile(path: String): File {
+    private fun stageFile(path: String, expectedHash: String = ""): File {
         val staged = File(db.root, "sync-${UUID.randomUUID()}.tmp")
         val maxBytes = if (isInboxFile(path)) Long.MAX_VALUE else MAX_FILE_BYTES
         try {
-            withConnection("GET", "/api/sync/file?path=${encode(path)}") { response ->
+            val actualHash = withConnection("GET", "/api/sync/file?path=${encode(path)}") { response ->
                 val stream = response.body?.byteStream() ?: throw IllegalStateException("中枢未返回文件内容")
                 val declared = response.body?.contentLength() ?: -1L
                 require(declared < 0 || declared <= maxBytes) { "同步文件超过 200 MB 上限" }
+                val digest = MessageDigest.getInstance("SHA-256")
+                var total = 0L
                 stream.use { input ->
                     staged.outputStream().use { output ->
                         val buffer = ByteArray(64 * 1024)
-                        var total = 0L
                         while (true) {
+                            checkActive()
                             val count = input.read(buffer)
                             if (count < 0) break
                             total += count
                             require(total <= maxBytes) { "同步文件超过 200 MB 上限" }
+                            digest.update(buffer, 0, count)
                             output.write(buffer, 0, count)
                         }
                     }
                 }
+                if (declared >= 0L && total != declared) {
+                    throw java.io.IOException("下载文件不完整（预期 $declared 字节，实际 $total 字节）：$path")
+                }
+                digest.digest().joinToString("") { "%02x".format(it) }
+            }
+            if (expectedHash.isNotBlank() && !actualHash.equals(expectedHash, ignoreCase = true)) {
+                throw java.io.IOException("下载文件校验不一致（SHA-256 不匹配）：$path")
             }
             return staged
         } catch (error: Exception) {
@@ -1589,7 +1667,7 @@ class SyncEngine(
     private fun <T> tolerateMissing(block: () -> T): T? = try {
         block()
     } catch (error: Exception) {
-        if (error.message?.contains("404") == true) null else throw error
+        if (SyncPushErrorPolicy.isMissingHttp(error)) null else throw error
     }
 
     /** 取不回来的 op：推进水位并留一条记录，别静默跳过 */
@@ -1608,7 +1686,7 @@ class SyncEngine(
      * 分类开关关着时直接跳过（与其它 op 口径一致）。
      */
     private fun pullMovedTarget(op: JSONObject, target: String) {
-        val isPage = target.endsWith(".md", true) || target.endsWith(".markdown", true)
+        val isPage = !InboxFiles.contains(target) && (target.endsWith(".md", true) || target.endsWith(".markdown", true))
         val kind = if (isPage) "page" else "file"
         if (!SyncPreferences(db).allowed(kind, target)) return
         checkActive()
@@ -1622,16 +1700,18 @@ class SyncEngine(
                 db.writeSyncedPage(target, content, op.optInt("revision"))
                 recordApplied("pull-page", SyncOpText.summarizePage(target, before, content))
             } else {
-                val staged = tolerateMissing { stageFile(target) }
+                val staged = tolerateMissing { stageFile(target, op.optString("hash")) }
                 if (staged == null) { recordMissingAtHub(kind, target); return }
                 val beforeBytes = db.file(target).let { if (it.exists()) it.length() else 0L }
                 val afterBytes = staged.length()
-                try { db.installSyncedFile(target, staged) } finally { staged.delete() }
+                val remoteMtime = op.optDouble("mtime", 0.0).toLong()
+                try { db.installSyncedFile(target, staged, remoteMtime) } finally { staged.delete() }
                 recordApplied("pull-file", SyncOpText.summarizeFile(target, beforeBytes, afterBytes))
             }
         } catch (e: Cancelled) {
             throw e
         } catch (error: Exception) {
+            if (SyncPushErrorPolicy.isRetryablePullError(error)) throw error
             // 补拉失败不该把整轮判失败：记一条并安排下一次全量对账重试
             db.setSetting(healAtSetting, "0")
             db.log(
@@ -2174,7 +2254,7 @@ class SyncEngine(
         val response = opened.response
         if (!response.isSuccessful) {
             val error = response.body?.string()?.take(200).orEmpty()
-            throw IllegalStateException("中枢返回 ${response.code}：$error")
+            throw HttpStatusException(response.code, error)
         }
         block(response)
     } finally {
@@ -2288,6 +2368,7 @@ class SyncEngine(
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("path", path)
+            .addFormDataPart("mtime", file.lastModified().toString())
             .addFormDataPart(
                 "file",
                 path.substringAfterLast('/'),

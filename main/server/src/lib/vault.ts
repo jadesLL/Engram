@@ -2,7 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
 import { BRAIN_DIR, normalizeDir, isPageDir } from '../config.js';
-import { INBOX_DIR, isInboxPath, isNestedVaultPath, VAULT_DIR_NAME } from './brainPaths.js';
+import {
+  atomicTempPath,
+  INBOX_DIR,
+  isInboxPath,
+  isNestedVaultPath,
+  isTransientBrainPath,
+  VAULT_DIR_NAME,
+} from './brainPaths.js';
 import { RAW_SECTION_NAMES } from './rawSections.js';
 import { db, getSetting, newId, now, setSetting } from './db.js';
 import { ftsSegment } from './fts.js';
@@ -85,6 +92,7 @@ export function listTree() {
       if (HIDDEN.has(e.name)) continue;
       const abs = path.join(dir, e.name);
       const rel = toRel(abs);
+      if (isTransientBrainPath(rel)) continue;
       // 收集箱是待纳入资产的暂存区，不是知识库目录树的一部分（入口在图标栏）
       if (isInboxPath(rel)) continue;
       // vault 内嵌套的 brain/ 目录是整库副本（错误恢复/手工复制残留），不进目录树
@@ -179,7 +187,7 @@ function wordCount(text: string): number {
  * brain 内的页面写入与「一键接入」注入外部客户端配置（如 ZCode 的 cli/config.json）共用。
  */
 export function atomicWrite(abs: string, content: string | Buffer): void {
-  const temp = `${abs}.${newId()}.tmp`;
+  const temp = atomicTempPath(abs, `${newId()}.tmp`);
   try {
     fs.writeFileSync(temp, content);
     fs.renameSync(temp, abs);
@@ -525,6 +533,7 @@ export function movePage(oldRel: string, newRel: string, origin: WriteOrigin = '
   if (pagePathTaken(newRel)) throw new PagePathTakenError(newRel);
   fs.mkdirSync(path.dirname(newAbs), { recursive: true });
   fs.renameSync(oldAbs, newAbs);
+  noteAppWrite(oldAbs);
   noteAppWrite(newAbs);
   // deleted = 0：与 reconcileMissingPages 竞态时自愈（对账可能正好在 rename 之后、
   // 本语句之前看到旧路径已消失，把行标成 deleted；这里复位回来）
@@ -562,7 +571,42 @@ export function reconcileMissingPages(): number {
 
 /** 单个路径落删除标记（文件缺失时的兜底：对账、删除 op 找不到文件时调用；不写 updated_at） */
 export function markPageDeleted(relPath: string): void {
-  db.prepare(`UPDATE pages SET deleted = 1 WHERE path = ? AND deleted = 0`).run(relPath);
+  // 记录真实删除时刻：中枢防删页复活以 pages.updated_at 作为 deletedAt，不刷新会沿用旧编辑时刻
+  db.prepare(`UPDATE pages SET deleted = 1, updated_at = ? WHERE path = ? AND deleted = 0`).run(now(), relPath);
+}
+
+/**
+ * 启动清扫同步中断残留的 *.sync.tmp 孤儿临时文件（必须在 initSync 之前调用，确保无在途写入）。
+ * 覆盖历史非点前缀（`<名>.<ts>-<uuid>.sync.tmp`）与新点前缀（`.<名>.<ts>-<uuid>.sync.tmp`）。
+ */
+export function sweepOrphanSyncTempFiles(rootDir: string = BRAIN_DIR): number {
+  let removed = 0;
+  const walk = (dir: string): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === '.trash') continue;
+      const abs = path.join(dir, entry.name);
+      const rel = path.relative(rootDir, abs).split(path.sep).join('/');
+      if (isNestedVaultPath(rel)) continue;
+      if (entry.isDirectory()) {
+        walk(abs);
+      } else if (entry.name.toLowerCase().endsWith('.sync.tmp')) {
+        try {
+          fs.rmSync(abs, { force: true });
+          removed += 1;
+        } catch {
+          /* 单文件清扫失败不阻断启动 */
+        }
+      }
+    }
+  };
+  walk(rootDir);
+  return removed;
 }
 
 /**
@@ -642,6 +686,7 @@ export async function scanVaultPages(): Promise<ScanVaultPagesResult> {
       if (e.name.startsWith('.')) continue;
       const abs = path.join(dir, e.name);
       const rel = toRel(abs);
+      if (isTransientBrainPath(rel)) continue;
       // 收集箱里的 .md（原件或转换产物）不是页面：不建 pages 行、不写 FTS
       if (isInboxPath(rel)) continue;
       // vault 内嵌套的 brain/ 目录：整库副本。绝不能当成页面收录，否则会随同步扩散、越套越深。
@@ -832,4 +877,3 @@ export async function scanVault(): Promise<void> {
   await scanVaultPages();
   await scanVaultDeferred();
 }
-

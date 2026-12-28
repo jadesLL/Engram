@@ -3,7 +3,7 @@ import { preferenceValue, mergePreference, preferenceWins } from './preferences.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline as streamPipeline } from 'node:stream/promises';
 import { FormData as UndiciFormData } from 'undici';
 import { emit } from '../lib/events.js';
@@ -24,7 +24,7 @@ import {
   type SyncLinkStatus,
 } from './link.js';
 import { safeJoin, syncPageFile, movePage, markPageDeleted, PagePathTakenError } from '../lib/vault.js';
-import { classifyBrainEntry, isInboxPath, isNestedVaultPath } from '../lib/brainPaths.js';
+import { atomicTempPath, classifyBrainEntry, isInboxPath, isNestedVaultPath, isTransientBrainPath } from '../lib/brainPaths.js';
 import { isRawPath } from '../lib/rawSections.js';
 import { remapRawSourcePaths } from '../pipeline/rawSourceRemap.js';
 import { moveToTrash } from '../lib/trash.js';
@@ -40,6 +40,7 @@ import {
   collectSessionSnapshot,
   deleteSessionWithTombstone,
   deviceLabel,
+  isSystemSession,
   listSessionTombstones,
   mergeBoardPayload,
   mergeSessionSnapshot,
@@ -607,6 +608,29 @@ function sha256Buf(buf: Buffer): string {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
+const MAX_LOCAL_HASH_CACHE = 5000;
+const localFileHashCache = new Map<string, { mtimeMs: number; size: number; hash: string }>();
+
+/** 带 (mtimeMs, size) 缓存的本端文件哈希：避免周期对账每 15 分钟把全库大附件同步读盘两遍 */
+function cachedLocalFileSha256(absPath: string): string {
+  const st = fs.statSync(absPath);
+  const hit = localFileHashCache.get(absPath);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+    return hit.hash;
+  }
+  const hash = sha256Buf(fs.readFileSync(absPath));
+  if (localFileHashCache.size >= MAX_LOCAL_HASH_CACHE) {
+    const oldest = localFileHashCache.keys().next().value;
+    if (oldest !== undefined) localFileHashCache.delete(oldest);
+  }
+  localFileHashCache.set(absPath, { mtimeMs: st.mtimeMs, size: st.size, hash });
+  return hash;
+}
+
+function yieldEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 function readPageRaw(relPath: string): string | null {
   try {
     const abs = safeJoin(relPath);
@@ -683,9 +707,14 @@ async function postJson(pathname: string, body: unknown): Promise<any> {
 function writeRemotePage(relPath: string, raw: string): void {
   const abs = safeJoin(relPath);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const temp = `${abs}.${Date.now()}.sync.tmp`;
-  fs.writeFileSync(temp, raw);
-  fs.renameSync(temp, abs);
+  const temp = atomicTempPath(abs, `${Date.now()}-${crypto.randomUUID()}.sync.tmp`);
+  try {
+    fs.writeFileSync(temp, raw);
+    fs.renameSync(temp, abs);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
   // 自己写的：文件系统监听据此跳过回声（拉回的页面已经由本函数推过 SSE 了）
   noteAppWrite(abs);
   const meta = syncPageFile(relPath);
@@ -699,9 +728,14 @@ function writeRemotePage(relPath: string, raw: string): void {
 function writeRemoteFile(relPath: string, raw: string): void {
   const abs = safeJoin(relPath);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const temp = `${abs}.${Date.now()}.sync.tmp`;
-  fs.writeFileSync(temp, raw);
-  fs.renameSync(temp, abs);
+  const temp = atomicTempPath(abs, `${Date.now()}-${crypto.randomUUID()}.sync.tmp`);
+  try {
+    fs.writeFileSync(temp, raw);
+    fs.renameSync(temp, abs);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
   // 自己写的：文件系统监听据此跳过回声
   noteAppWrite(abs);
   emit('file-changed', { path: relPath });
@@ -724,23 +758,44 @@ function applyRemotePage(relPath: string, raw: string, revision: number): void {
   setPageSyncRevision(relPath, revision);
 }
 
-async function pullFile(relPath: string, mtimeMs?: number): Promise<number> {
+async function pullFile(relPath: string, mtimeMs?: number, expectedHash?: string): Promise<number> {
   if (!syncAllowed('file', relPath)) return 0;
   const startedAt = Date.now();
   const res = await hubRequest(`/api/sync/file?path=${encodeURIComponent(relPath)}`, {
     headers: authHeaders(),
   });
   if (!res.ok) throw new Error(`拉取文件失败 ${res.status}: ${relPath}`);
+  const declaredLengthHeader = res.headers.get('content-length');
+  const declaredLength = declaredLengthHeader !== null ? Number(declaredLengthHeader) : -1;
   const abs = safeJoin(relPath);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const temp = `${abs}.${Date.now()}.sync.tmp`;
+  const temp = atomicTempPath(abs, `${Date.now()}-${crypto.randomUUID()}.sync.tmp`);
   try {
+    let receivedBytes = 0;
+    let actualHash = '';
     if (isInboxPath(relPath)) {
       if (!res.body) throw new Error(`拉取文件响应没有内容: ${relPath}`);
-      await streamPipeline(Readable.fromWeb(res.body as any), fs.createWriteStream(temp));
+      const hasher = crypto.createHash('sha256');
+      const meter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          receivedBytes += chunk.length;
+          hasher.update(chunk);
+          callback(null, chunk);
+        },
+      });
+      await streamPipeline(Readable.fromWeb(res.body as any), meter, fs.createWriteStream(temp));
+      actualHash = hasher.digest('hex');
     } else {
       const buf = Buffer.from(await res.arrayBuffer());
+      receivedBytes = buf.length;
+      actualHash = sha256Buf(buf);
       fs.writeFileSync(temp, buf);
+    }
+    if (Number.isFinite(declaredLength) && declaredLength >= 0 && receivedBytes !== declaredLength) {
+      throw new Error(`拉取文件被截断（期望 ${declaredLength} B，实际 ${receivedBytes} B）: ${relPath}`);
+    }
+    if (expectedHash && actualHash !== expectedHash) {
+      throw new Error(`拉取文件校验不一致（内容已变化或传输损坏）: ${relPath}`);
     }
     if (!syncAllowed('file', relPath)) { fs.rmSync(temp, { force: true }); return 0; }
     fs.renameSync(temp, abs);
@@ -752,6 +807,10 @@ async function pullFile(relPath: string, mtimeMs?: number): Promise<number> {
         fs.utimesSync(abs, stamp, stamp);
       } catch { /* 时间对齐失败不影响内容正确性 */ }
     }
+    try {
+      const st = fs.statSync(abs);
+      localFileHashCache.set(abs, { mtimeMs: st.mtimeMs, size: st.size, hash: actualHash });
+    } catch { /* ignore */ }
   } catch (error) {
     fs.rmSync(temp, { force: true });
     throw error;
@@ -1047,14 +1106,13 @@ function applyRemoteOp(op: any, source: 'live' | 'replay' = 'live'): void {
 
 async function pullFileIfChanged(relPath: string, remoteHash: string, mtimeMs?: number): Promise<number> {
   try {
-    const buf = fs.readFileSync(safeJoin(relPath));
-    if (remoteHash && sha256Buf(buf) === remoteHash) return 0;
+    if (remoteHash && cachedLocalFileSha256(safeJoin(relPath)) === remoteHash) return 0;
   } catch {
     // 本端没有该文件 → 拉取
   }
   // 旧中枢/旧 oplog 行的 file op 没有 hash：不能像旧实现那样直接 return 0（等于静默丢更新）。
   // 无条件拉一次，由内容比对兜底；失败由调用方记入待补拉队列。
-  return pullFile(relPath, mtimeMs);
+  return pullFile(relPath, mtimeMs, remoteHash || undefined);
 }
 
 /** 推送在途结束后的收尾：应用暂存的同页广播（仅当其版本比 ack 结果新） */
@@ -1190,6 +1248,8 @@ async function pushOne(item: QueueItem): Promise<PushOutcome> {
       const form = new UndiciFormData();
       form.append('path', item.target);
       form.append('node_id', currentNodeId());
+      const localMtime = Math.round(mtimeMsOf(item.target));
+      if (localMtime > 0) form.append('mtime', String(localMtime));
       const abs = safeJoin(item.target);
       const fileBody = isInboxPath(item.target)
         ? await fs.openAsBlob(abs, { type: 'application/octet-stream' })
@@ -1206,9 +1266,36 @@ async function pushOne(item: QueueItem): Promise<PushOutcome> {
       // 本端刚推上去的版本才是中枢最新：之前排队的补拉作废，别再把旧计划拉回来
       pendingFilePulls.delete(item.target);
       // 中枢在回执里带回「新增还是覆盖、体积变化」，本端记录直接复用同一句
-      const ack = (await res.json().catch(() => null)) as { op?: SyncOpSummary } | null;
+      const ack = (await res.json().catch(() => null)) as {
+        op?: SyncOpSummary;
+        skipped?: boolean;
+        deleted?: boolean;
+        stale?: boolean;
+        deduped?: boolean;
+        hash?: string;
+        mtime?: number;
+      } | null;
+      if (ack?.skipped) {
+        return { bytes: 0, merged: false, op: undefined };
+      }
+      if (ack?.deleted) {
+        try { moveToTrash(item.target, 'sync'); } catch { /* 已不存在 */ }
+        emit('file-changed', { path: item.target });
+        lastSyncAt = new Date().toISOString();
+        return { bytes: 0, merged: false, op: undefined };
+      }
+      if (ack?.stale) {
+        // 中枢已持有更新的文件版本：立刻反拉中枢最新版覆盖本端旧副本，确保多端收敛
+        const hubMtime = Number(ack.mtime || 0) || undefined;
+        const hubHash = String(ack.hash || '');
+        await pullFileIfChanged(item.target, hubHash, hubMtime).catch(() => {
+          pendingFilePulls.set(item.target, { hash: hubHash, mtime: hubMtime || 0 });
+        });
+        lastSyncAt = new Date().toISOString();
+        return { bytes: 0, merged: true, op: ack.op };
+      }
       lastSyncAt = new Date().toISOString();
-      return { bytes: fileBody.size, merged: false, op: ack?.op };
+      return { bytes: ack?.deduped ? 0 : fileBody.size, merged: false, op: ack?.deduped ? undefined : ack?.op };
     }
     if (item.kind === 'session') {
       // 删除：本地已经没有快照可推，推的是墓碑标记
@@ -1513,6 +1600,12 @@ async function syncMissedChanges(): Promise<void> {
   }
 }
 
+/**
+ * SSE 长连接静默超时：中枢每 15 秒发送 `: ping\n\n` 心跳，超过 45 秒未收到任何字节
+ * 说明 TCP 已半开（笔记本休眠唤醒 / 切网 / NAT 超时 / 反代断连），主动中断并触发重连补拉。
+ */
+const SSE_IDLE_TIMEOUT_MS = 45_000;
+
 /** 解析 SSE 字节流（事件流断开或出错时返回，重连由 runLoop 负责） */
 async function consumeStream(): Promise<void> {
   // stopClient 可能落在本轮迭代更早的阶段（如 syncMissedChanges 在途请求）：那时 abort
@@ -1538,13 +1631,35 @@ async function consumeStream(): Promise<void> {
     hub: hubUrl(),
     device: deviceName || undefined,
   });
+  let idleTimedOut = false;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdleWatchdog = (): void => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleTimedOut = true;
+      try { streamAbort?.abort(); } catch { /* already aborted */ }
+    }, SSE_IDLE_TIMEOUT_MS);
+    idleTimer.unref?.();
+  };
+  resetIdleWatchdog();
   try {
     // 应用失败（含写盘异常）由回调经共享解析器向外抛：断开本条流，重连后从 cursor 重放
-    await consumeSseStream(res.body, (_event, data) => {
-      if (_event === 'sync-scope-changed') { void reconcile('manual'); return; }
-      if (data && typeof data === 'object') applyRemoteOp(data);
-    });
+    await consumeSseStream(
+      res.body,
+      (_event, data) => {
+        if (_event === 'sync-scope-changed') { void reconcile('manual'); return; }
+        if (data && typeof data === 'object') applyRemoteOp(data);
+      },
+      { onActivity: resetIdleWatchdog },
+    );
+  } catch (error) {
+    if (idleTimedOut && running) {
+      throw new Error(`实时事件流心跳超时（${Math.round(SSE_IDLE_TIMEOUT_MS / 1000)} 秒无响应），准备自动重连`);
+    }
+    throw error;
   } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = null;
     connected = false;
     streamAbort = null;
   }
@@ -1601,7 +1716,9 @@ export async function reconcile(reason: ReconcileReason = 'manual'): Promise<voi
 
     // hub → 本端
     const localPendingPaths = pendingPathGuards();
-    for (const entry of entries) {
+    for (let i = 0; i < entries.length; i += 1) {
+      if (i > 0 && i % 24 === 0) await yieldEventLoop();
+      const entry = entries[i];
       if (!syncAllowed(entry.kind, entry.path)) continue;
       // 本机已经删除 / 改名移走、只是还没推给中枢：中枢清单里的旧路径不能再拉回来，
       // 否则就是「删了又回来」「改名后新旧两份」。这两个集合来自落库的 outbox，重启后仍在。
@@ -1639,7 +1756,7 @@ export async function reconcile(reason: ReconcileReason = 'manual'): Promise<voi
         } else {
           let localHash = '';
           try {
-            localHash = sha256Buf(fs.readFileSync(safeJoin(entry.path)));
+            localHash = cachedLocalFileSha256(safeJoin(entry.path));
           } catch { /* 本端没有 */ }
           if (localHash === entry.hash) {
             pendingFilePulls.delete(entry.path);
@@ -1663,7 +1780,7 @@ export async function reconcile(reason: ReconcileReason = 'manual'): Promise<voi
             const localMtime = mtimeMsOf(entry.path);
             if (hubMtime > 0 && localMtime <= hubMtime) {
               // 中枢那份更新（或同时刻）→ 拉中枢，别把旧内容推回去
-              pulledBytes += await pullFile(entry.path, hubMtime);
+              pulledBytes += await pullFile(entry.path, hubMtime, entry.hash || undefined);
               pendingFilePulls.delete(entry.path);
               pulled++;
               pushSample(pulledSamples, entry.path);
@@ -1674,7 +1791,7 @@ export async function reconcile(reason: ReconcileReason = 'manual'): Promise<voi
             enqueueLocalChange('file', entry.path);
             continue;
           }
-          pulledBytes += await pullFile(entry.path, hubMtime || undefined);
+          pulledBytes += await pullFile(entry.path, hubMtime || undefined, entry.hash || undefined);
           pendingFilePulls.delete(entry.path);
           pulled++;
           pushSample(pulledSamples, entry.path);
@@ -1716,7 +1833,7 @@ export async function reconcile(reason: ReconcileReason = 'manual'): Promise<voi
     let labelsRepaired = 0;
     for (const entry of hubSessions) {
       const id = String(entry.id || '');
-      if (!id || hubTombstoneIds.has(id)) continue;
+      if (!id || hubTombstoneIds.has(id) || isSystemSession(id)) continue;
       try {
         const originNodeId = String(entry.originNodeId || '');
         const originNodeLabel = String(entry.originNodeLabel || '');
@@ -1734,19 +1851,22 @@ export async function reconcile(reason: ReconcileReason = 'manual'): Promise<voi
         const localEntry = localSessions.find((item) => item.id === id);
         const hubUpdatedAt = String(entry.updatedAt || '');
         if (hubUpdatedAt && localEntry && localEntry.updatedAt > hubUpdatedAt) continue;
-        if (sessionFingerprint(id) === String(entry.hash || '')) continue;
+        const beforeFp = sessionFingerprint(id);
+        if (beforeFp === String(entry.hash || '')) continue;
         const detail = await getJson(`/api/sync/session?id=${encodeURIComponent(id)}`);
         const snapshot = detail?.snapshot as SessionSnapshot | undefined;
         if (!snapshot) continue;
         // 清单里没有来源 id 的会话（旧版中枢上「建好但还没产生过变更」的行）：它只可能是中枢那边的
         // ——按中枢记来源，否则成员端会把它当成自己聊出来的，聊天列表里错标「本机」
-        mergeSessionSnapshot(
+        const mergedSession = mergeSessionSnapshot(
           snapshot,
           originNodeId || 'hub',
           originNodeLabel || (originNodeId ? '' : HUB_DEVICE_LABEL),
         );
         pendingSessionPulls.delete(id);
-        sessionsPulled++;
+        if (mergedSession.created || sessionFingerprint(id) !== beforeFp) {
+          sessionsPulled++;
+        }
       } catch (error: any) {
         itemFailed++;
         logEvent('warn', 'reconcile-item-failed', `会话「${entry.title || id}」对账没对上：${error?.message || error}（已跳过，下一轮对账会再试一次）`, {
@@ -1863,7 +1983,9 @@ export async function reconcile(reason: ReconcileReason = 'manual'): Promise<voi
       if (local && preferenceWins(local, remote || null)) enqueueLocalChange('preference', key);
     }
     const localEntries = localSnapshot();
-    for (const entry of localEntries) {
+    for (let i = 0; i < localEntries.length; i += 1) {
+      if (i > 0 && i % 24 === 0) await yieldEventLoop();
+      const entry = localEntries[i];
       if (!syncAllowed(entry.kind, entry.path) || hubTargets.has(entry.path)) continue;
       if (hubStale.has(entry.path)) {
         const hasPending = pendingTargets.has(entry.path)
@@ -1957,9 +2079,9 @@ export async function reconcile(reason: ReconcileReason = 'manual'): Promise<voi
   }
 }
 
-/** 本端 brain 目录全量清单（页面取 raw 文本 hash，文件取字节 hash）；路径经 safeJoin 限定在根目录内 */
-function localSnapshot(): { kind: 'page' | 'file'; path: string; hash: string }[] {
-  const out: { kind: 'page' | 'file'; path: string; hash: string }[] = [];
+/** 本端 brain 目录路径清单（只用于发现「本端有、中枢没有」的补推条目，不再无谓全库读盘算 hash） */
+function localSnapshot(): { kind: 'page' | 'file'; path: string }[] {
+  const out: { kind: 'page' | 'file'; path: string }[] = [];
   function walk(rel: string): void {
     const absDir = safeJoin(rel);
     let entries: fs.Dirent[];
@@ -1971,14 +2093,15 @@ function localSnapshot(): { kind: 'page' | 'file'; path: string; hash: string }[
     for (const e of entries) {
       if (e.name.startsWith('.')) continue;
       const childRel = rel ? `${rel}/${e.name}` : e.name;
+      if (isTransientBrainPath(childRel)) continue;
       // vault 内嵌套的 brain/ 副本不进清单：本端即使残留这份副本，也不该再推给中枢
       if (isNestedVaultPath(childRel)) continue;
       if (e.isDirectory()) {
         walk(childRel);
       } else if (classifyBrainEntry(childRel) === 'page') {
-        out.push({ kind: 'page', path: childRel, hash: sha256Text(fs.readFileSync(safeJoin(childRel), 'utf8')) });
+        out.push({ kind: 'page', path: childRel });
       } else {
-        out.push({ kind: 'file', path: childRel, hash: sha256Buf(fs.readFileSync(safeJoin(childRel))) });
+        out.push({ kind: 'file', path: childRel });
       }
     }
   }

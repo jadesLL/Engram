@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import { api } from '../api';
 import { extractInboxLink } from '../lib/inboxLink';
 import { localRenderer, renderedPageForm } from '../lib/inboxRender';
+import { createCoalescedLoader } from '../lib/coalescedLoader';
 
 /**
  * 收集箱：拖进来的文件先落在这里，属于「待整理 / 待转换」的暂存资产。
@@ -109,20 +110,28 @@ export const useInboxStore = defineStore('inbox', () => {
   /** 收集箱界面默认口径：待整理 + 已转换（转换中的也算在里面，它还没入库） */
   const activeCount = computed(() => activeItems.value.length);
 
-  /** 拉取列表；失败时保留上次结果并把错误交给界面展示 */
-  async function load(): Promise<void> {
-    loading.value = true;
-    try {
+  const loader = createCoalescedLoader({
+    fetch: async () => {
       const { data } = await api.get('/api/inbox/items');
+      return data;
+    },
+    onData: (data) => {
       items.value = data.items || [];
       counts.value = data.counts || counts.value;
       error.value = '';
       loaded.value = true;
-    } catch (err: any) {
+    },
+    onError: (err: any) => {
       error.value = err?.response?.data?.error || err?.message || '收集箱读取失败';
-    } finally {
-      loading.value = false;
-    }
+    },
+    onLoadingChange: (next) => {
+      loading.value = next;
+    },
+  });
+
+  /** 拉取列表（在途合并 + 尾部补跑 + 单调序号防乱序）；失败时保留上次结果并把错误交给界面展示 */
+  function load(): Promise<void> {
+    return loader.load();
   }
 
   /**

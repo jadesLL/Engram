@@ -10,7 +10,7 @@ import { sse } from '../lib/sse.js';
 import { emit } from '../lib/events.js';
 import { requireAuth } from './auth.js';
 import { safeJoin } from '../lib/vault.js';
-import { classifyBrainEntry, isInboxPath, isNestedVaultPath } from '../lib/brainPaths.js';
+import { classifyBrainEntry, isInboxPath, isNestedVaultPath, isTransientBrainPath } from '../lib/brainPaths.js';
 import {
   addNodeSubscriber,
   applyPush,
@@ -18,11 +18,12 @@ import {
   connectedPeerIds,
   readPageRaw,
   removeNodeSubscribers,
-  writeRawFileStream,
+  receiveFileStream,
   sha256,
   cachedFileSha256,
   type PushApplyResult,
   type PushPayload,
+  type ReceiveFileStreamResult,
 } from '../sync/hub.js';
 import {
   createPeer,
@@ -589,8 +590,8 @@ export async function syncRoutes(app: FastifyInstance) {
   /** 成员推送非页面文件（multipart），落盘后发号广播 */
   app.post('/api/sync/file', { preHandler: requireSyncAccess }, async (req, reply) => {
     let relPath = '';
-    let saved = false;
-    let tooLarge = false;
+    let clientMtime = 0;
+    let outcome: ReceiveFileStreamResult | null = null;
     /** 落盘前的旧体积：据此说明这是「新增」还是「覆盖」，以及变大变小 */
     let beforeBytes = 0;
     for await (const part of req.parts({ limits: { fileSize: Infinity, files: 1 } })) {
@@ -600,14 +601,16 @@ export async function syncRoutes(app: FastifyInstance) {
           try {
             beforeBytes = fs.statSync(safeJoin(relPath)).size;
           } catch { /* 中枢还没有这个文件 → 新增 */ }
+        } else if (part.fieldname === 'mtime') {
+          const parsed = Number(part.value ?? 0);
+          if (Number.isFinite(parsed) && parsed > 0) clientMtime = parsed;
         }
       } else if (part.type === 'file' && part.fieldname === 'file') {
         if (!relPath) return reply.code(400).send({ error: '缺少 path 字段' });
         if (!syncAllowed('file', relPath)) { part.file.resume(); continue; }
         try {
           const maxBytes = isInboxPath(relPath) ? Infinity : 200 * 1024 * 1024;
-          saved = await writeRawFileStream(relPath, part.file, maxBytes);
-          if (!saved) tooLarge = true;
+          outcome = await receiveFileStream(relPath, part.file, { maxBytes, clientMtime });
         } catch (error: any) {
           logSyncEvent('error', 'file-rejected', {
             detail: `${peerLabel(req.syncPeer)}推送的文件「${relPath}」落盘失败：${error?.message || error}`,
@@ -620,8 +623,41 @@ export async function syncRoutes(app: FastifyInstance) {
       }
     }
     if (relPath && !syncAllowed('file', relPath)) return { ok: true, skipped: true };
-    if (tooLarge) return reply.code(413).send({ error: '同步文件超过 200 MB 上限' });
-    if (!saved) return reply.code(400).send({ error: '缺少文件' });
+    if (!outcome) return reply.code(400).send({ error: '缺少文件' });
+    if (outcome.status === 'too_large') return reply.code(413).send({ error: '同步文件超过 200 MB 上限' });
+    if (outcome.status === 'rejected') return { ok: true, skipped: true };
+    if (outcome.status === 'unchanged') {
+      // 逐字节相同的文件重推：不写盘、不刷 mtime、不发号、不广播给其他端
+      if (req.syncPeer) touchPeer(req.syncPeer.id);
+      return {
+        ok: true,
+        seq: 0,
+        revision: currentRevision(),
+        deduped: true,
+        hash: outcome.hash,
+        mtime: outcome.mtime,
+        op: summarizeFileChange(relPath, beforeBytes, outcome.bytes),
+      };
+    }
+    if (outcome.status === 'stale') {
+      // 客户端推送了更旧的副本：保留中枢较新版本，回执提示客户端反拉最新内容
+      if (req.syncPeer) touchPeer(req.syncPeer.id);
+      logSyncEvent('info', 'file-push-stale', {
+        detail: `${peerLabel(req.syncPeer)}推送的文件「${relPath}」早于中枢当前版本，已保留中枢最新版`,
+        scope: 'hub',
+        peer: req.syncPeer?.name,
+        data: { path: relPath, clientMtime, hubMtime: outcome.mtime },
+      });
+      return {
+        ok: true,
+        seq: 0,
+        revision: currentRevision(),
+        stale: true,
+        hash: outcome.hash,
+        mtime: outcome.mtime,
+        op: summarizeFileChange(relPath, beforeBytes, outcome.bytes),
+      };
+    }
     const actorId = req.syncPeer?.id || 'owner';
     const result = commitFileChange(relPath, actorId);
     if (req.syncPeer) touchPeer(req.syncPeer.id, { seq: Number(result.seq) || 0 });
@@ -859,6 +895,7 @@ function buildSnapshotEntries(): {
     for (const e of dirents) {
       if (e.name.startsWith('.')) continue;
       const childRel = rel ? `${rel}/${e.name}` : e.name;
+      if (isTransientBrainPath(childRel)) continue;
       // vault 内嵌套的 brain/ 副本不进入同步清单：否则成员会把它当新页面拉下来，越同步越深
       if (isNestedVaultPath(childRel)) continue;
       const childAbs = safeJoin(childRel);

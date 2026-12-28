@@ -36,3 +36,27 @@ test('sse 立即发出响应头与首字节，不等 keepalive', async () => {
   ac.abort();
   await app.close();
 });
+
+test('consumeSseStream 支持 CRLF、多行 data 以及心跳 onActivity 回调', async () => {
+  const { consumeSseStream } = await import('./sseStream.js');
+  const encoder = new TextEncoder();
+  const chunks = [
+    ': ping\r\n\r\n',
+    'event:sync\r\ndata: {"seq":1,\r\ndata: "kind":"page"}\r\n\r\n',
+  ];
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const c of chunks) controller.enqueue(encoder.encode(c));
+      controller.close();
+    },
+  });
+  let activityCount = 0;
+  const received: Array<{ event: string; data: any }> = [];
+  await consumeSseStream(
+    stream,
+    (event, data) => received.push({ event, data }),
+    { onActivity: () => { activityCount += 1; } },
+  );
+  assert.equal(activityCount, 2, '包含心跳在内的每个字节块都应刷新活跃时间');
+  assert.deepEqual(received, [{ event: 'sync', data: { seq: 1, kind: 'page' } }]);
+});

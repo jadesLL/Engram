@@ -48,7 +48,8 @@ class SyncPreferences(private val db: LocalDatabase) {
 
     fun allowed(kind: String, target: String, oldPath: String = ""): Boolean {
         if (kind in setOf("page", "file", "move", "delete")) {
-            if (isNestedVaultPath(target) || (oldPath.isNotBlank() && isNestedVaultPath(oldPath))) return false
+            if (isNestedVaultPath(target) || SafePaths.isTransientOrHidden(target)) return false
+            if (oldPath.isNotBlank() && (isNestedVaultPath(oldPath) || SafePaths.isTransientOrHidden(oldPath))) return false
         }
         val flags = categories()
         return flags.optBoolean(category(kind, target) ?: return false) &&

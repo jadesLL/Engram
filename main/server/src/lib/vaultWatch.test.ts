@@ -173,3 +173,23 @@ test('回收站与图片资产目录不进对账（各有自己的收口）', as
   assert.equal(result.files, 0);
   assert.deepEqual(eventNames(), []);
 });
+
+test('已入库且磁盘指纹未变的页面：全量对账直接跳过，不触发回声事件与同步风暴', async () => {
+  const { syncPageFile } = await import('./vault.js');
+  const { reconcileVaultPaths, seedVaultWatchSnapshot } = await import('./vaultWatch.js');
+
+  const rel = 'Wiki/概念/指纹未变跳过.md';
+  fs.mkdirSync(abs('Wiki/概念'), { recursive: true });
+  fs.writeFileSync(abs(rel), '---\nid: fp-unchanged-1\n标题: 指纹未变跳过\n创建日期: 2026-12-28T00:00:00.000Z\n---\n\n内容\n');
+  // 模拟启动 scanVaultPages 已建好索引（不走 writePage，所以不在 appWrites 里）
+  syncPageFile(rel);
+
+  const seeded = seedVaultWatchSnapshot();
+  assert.ok(seeded >= 1);
+
+  events.length = 0;
+  const result = await reconcileVaultPaths([rel], { deferDeletionMs: 0 });
+  assert.equal(result.skipped, 1, '磁盘 (mtime, size) 与 pages 表一致时必须跳过');
+  assert.equal(result.pages, 0);
+  assert.deepEqual(eventNames(), [], '未变更页面不得触发 page-changed 风暴');
+});

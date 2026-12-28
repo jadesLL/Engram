@@ -41,7 +41,77 @@ let es: EventSource | null = null;
 let disconnectToastShown = false;
 /** 当前这条连接是否已经 open 过：只有断线后的重新 open 才通知订阅者补对账 */
 let openedBefore = false;
+/** 当前订阅生命周期内是否发生过断线/出错：重建新 EventSource 连上后也要通知订阅者对账 */
+let droppedBefore = false;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
+let recoveryListenersBound = false;
 const subscribers = new Set<Subscriber>();
+
+/** 浏览器把 EventSource 永久置为 CLOSED 后的指数退避重连参数：1s → 2s → 4s → 8s → 最大 15s */
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 15_000;
+
+function nextReconnectDelay(attempt: number): number {
+  return Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * Math.pow(2, attempt));
+}
+
+function clearReconnectTimer() {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function scheduleReconnect() {
+  if (!subscribers.size || es || reconnectTimer !== null) return;
+  const delay = nextReconnectDelay(reconnectAttempt);
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (!subscribers.size || es) return;
+    connect();
+  }, delay);
+}
+
+function recoverConnection() {
+  if (es !== null || !subscribers.size) return;
+  // 网络恢复或回到前台时立即重连，不等长退避定时器
+  clearReconnectTimer();
+  reconnectAttempt = 0;
+  connect();
+}
+
+function onOnline() {
+  recoverConnection();
+}
+
+function onVisibilityChange() {
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+  recoverConnection();
+}
+
+function attachRecoveryListeners() {
+  if (recoveryListenersBound) return;
+  recoveryListenersBound = true;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', onOnline);
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+}
+
+function detachRecoveryListeners() {
+  if (!recoveryListenersBound) return;
+  recoveryListenersBound = false;
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('online', onOnline);
+  }
+  if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+  }
+}
 
 function dispatch(type: string, raw: string) {
   let ev: PageEvent;
@@ -62,8 +132,8 @@ function dispatch(type: string, raw: string) {
 
 function connect() {
   if (es) return;
-  openedBefore = false;
-  es = new EventSource('/api/events');
+  const current = new EventSource('/api/events');
+  es = current;
   const handle = (type: string) => (e: MessageEvent) => dispatch(type, e.data);
   // session-changed / board-changed：多端同步把别端的会话或任务看板同步过来时推送
   for (const type of [
@@ -76,21 +146,41 @@ function connect() {
     'board-changed',
     'settings-changed',
   ]) {
-    es.addEventListener(type, handle(type));
+    current.addEventListener(type, handle(type));
   }
-  es.onerror = () => {
-    if (!disconnectToastShown && es && es.readyState === EventSource.CONNECTING) {
+  current.onerror = () => {
+    if (es !== current) return;
+    droppedBefore = true;
+    if (current.readyState === EventSource.CLOSED) {
+      // 非 200（如服务端重启返回 502/503）或连接被浏览器永久关闭后，EventSource 不再自动重连，
+      // 必须主动销毁旧实例并按指数退避重建，避免实时同步永久失联。
+      if (!disconnectToastShown) {
+        disconnectToastShown = true;
+        notify.info('实时同步连接断开，正在自动重连…');
+      }
+      current.close();
+      es = null;
+      scheduleReconnect();
+      return;
+    }
+    if (!disconnectToastShown && current.readyState === EventSource.CONNECTING) {
       disconnectToastShown = true;
       notify.info('实时同步连接断开，正在自动重连…');
     }
   };
-  es.onopen = () => {
+  current.onopen = () => {
+    if (es !== current) return;
+    clearReconnectTimer();
+    reconnectAttempt = 0;
     if (disconnectToastShown) {
       disconnectToastShown = false;
       notify.success('实时同步已恢复');
     }
-    // 断线期间的事件不会补发：重连后让订阅方立刻对一次账（首次连接不需要，组件自己会读）
-    if (openedBefore) {
+    const reconnected = openedBefore || droppedBefore;
+    openedBefore = true;
+    droppedBefore = false;
+    // 断线期间的事件不会补发：重连后让订阅方立刻对一次账（首次正常连接不需要，组件自己会读）
+    if (reconnected) {
       for (const sub of [...subscribers]) {
         try {
           sub.onReconnect?.();
@@ -99,16 +189,19 @@ function connect() {
         }
       }
     }
-    openedBefore = true;
   };
 }
 
 function disconnect() {
+  clearReconnectTimer();
+  detachRecoveryListeners();
+  reconnectAttempt = 0;
   if (es) {
     es.close();
     es = null;
   }
   openedBefore = false;
+  droppedBefore = false;
   disconnectToastShown = false;
 }
 
@@ -128,7 +221,8 @@ export function closePageStream() {
 export function openPageStream(onEvent: PageEventHandler, onReconnect?: () => void): () => void {
   const sub: Subscriber = { onEvent, onReconnect };
   subscribers.add(sub);
-  connect();
+  attachRecoveryListeners();
+  if (!es && reconnectTimer === null) connect();
   let active = true;
   return () => {
     if (!active) return;
