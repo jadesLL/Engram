@@ -19,54 +19,56 @@ const FONT_MONO =
 
 const THEMES = {
   light: {
-    canvas: '#F7F5EF',
-    pane: '#FBFAF6',
-    card: '#FFFDF8',
-    track: '#ECE7D9',
-    border: '#E3DFD2',
-    borderStrong: '#D2CCBA',
-    ink: '#1F1E1B',
-    ink2: '#565247',
-    ink3: '#736E60',
-    clay: '#D97757',
-    clayDeep: '#AD4A27',
-    claySoft: '#F6E9E2',
-    pine: '#33694D',
-    pineSoft: '#E6EFEA',
+    canvas: '#F6F7F9',
+    pane: '#FFFFFF',
+    card: '#FFFFFF',
+    track: '#ECEFF5',
+    border: '#E3E6ED',
+    borderStrong: '#CDD3E0',
+    ink: '#121620',
+    ink2: '#4A5365',
+    ink3: '#636D80',
+    clay: '#00A4FF',
+    clayDeep: '#0065A3',
+    claySoft: '#E5F5FF',
+    pine: '#0F766E',
+    pineSoft: '#E1F4F2',
     concept: '#2E4CB8',
-    conceptSoft: '#E9EFFF',
+    conceptSoft: '#E8ECFF',
     idea: '#A15C07',
-    ideaSoft: '#FBF0DD',
-    slate: '#5A6570',
-    slateSoft: '#ECEFF2',
-    shadowOpacity: '0.07',
-    brandIconBg: '#F4F1E8',
-    brandIconStroke: '#DCD7C8',
+    ideaSoft: '#FEF3C7',
+    slate: '#4A5365',
+    slateSoft: '#ECEFF5',
+    shadowOpacity: '0.06',
+    brandIconBg: '#FFFFFF',
+    brandIconBgBottom: '#EEF6FD',
+    brandIconStroke: 'rgba(0, 94, 173, 0.16)',
   },
   dark: {
-    canvas: '#141413',
-    pane: '#191817',
-    card: '#1D1C1A',
-    track: '#252320',
-    border: '#2B2925',
-    borderStrong: '#3B3830',
-    ink: '#E9E5DA',
-    ink2: '#B3ADA0',
-    ink3: '#837D71',
-    clay: '#E08A6A',
-    clayDeep: '#F0A184',
-    claySoft: '#2E221D',
-    pine: '#7FAE8C',
-    pineSoft: '#1D2922',
-    concept: '#8FA8FF',
-    conceptSoft: '#1D243B',
-    idea: '#E6B463',
-    ideaSoft: '#2D2518',
-    slate: '#9CA8B4',
-    slateSoft: '#23272C',
+    canvas: '#0E1116',
+    pane: '#141922',
+    card: '#171D28',
+    track: '#1F2633',
+    border: '#252C38',
+    borderStrong: '#353F52',
+    ink: '#E9EDF5',
+    ink2: '#A6B0C3',
+    ink3: '#8490A6',
+    clay: '#1CB0FF',
+    clayDeep: '#4AC2FF',
+    claySoft: '#102B40',
+    pine: '#45C4B0',
+    pineSoft: '#162E30',
+    concept: '#4AC2FF',
+    conceptSoft: '#132B42',
+    idea: '#F2C057',
+    ideaSoft: '#30291C',
+    slate: '#A6B0C3',
+    slateSoft: '#212836',
     shadowOpacity: '0.28',
-    brandIconBg: '#1C1B19',
-    brandIconStroke: '#2E2C27',
+    brandIconBg: '#FFFFFF',
+    brandIconBgBottom: '#EEF6FD',
+    brandIconStroke: 'rgba(0, 94, 173, 0.16)',
   },
 };
 
@@ -80,14 +82,24 @@ function esc(str) {
 
 function brandMark(x, y, size, t) {
   const s = size / 100;
+  const uid = `rm-${x}-${y}`;
   return `
   <g transform="translate(${x} ${y}) scale(${s})">
-    <rect x="0" y="0" width="100" height="100" rx="22" fill="${t.brandIconBg}" stroke="${t.brandIconStroke}" stroke-width="2"/>
-    <g transform="translate(50 50)">
-      <ellipse cx="0" cy="0" rx="33" ry="14" fill="none" stroke="${t.clay}" stroke-width="8" transform="rotate(-28)"/>
-      <circle cx="20.8" cy="-19.8" r="5.5" fill="${t.canvas}" stroke="${t.ink}" stroke-width="2.6"/>
-      <circle cx="0" cy="0" r="10" fill="${t.clay}"/>
-    </g>
+    <defs>
+      <linearGradient id="${uid}-plate" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="${t.brandIconBg}"/>
+        <stop offset="1" stop-color="${t.brandIconBgBottom}"/>
+      </linearGradient>
+      <linearGradient id="${uid}-orbit" gradientUnits="userSpaceOnUse" x1="24" y1="76" x2="76" y2="24">
+        <stop offset="0" stop-color="#00A4FF"/>
+        <stop offset="1" stop-color="#006FB8"/>
+      </linearGradient>
+    </defs>
+    <rect x="0" y="0" width="100" height="100" rx="22" fill="url(#${uid}-plate)"/>
+    <rect x="0.8" y="0.8" width="98.4" height="98.4" rx="21.2" fill="none" stroke="${t.brandIconStroke}" stroke-width="1.6"/>
+    <ellipse cx="50" cy="50" rx="36" ry="15.5" fill="none" stroke="url(#${uid}-orbit)" stroke-width="8.5" transform="rotate(-28 50 50)"/>
+    <circle cx="72.695" cy="28.372" r="6" fill="#FFFFFF" stroke="#005082" stroke-width="2.6"/>
+    <circle cx="50" cy="50" r="11" fill="url(#${uid}-orbit)"/>
   </g>`;
 }
 

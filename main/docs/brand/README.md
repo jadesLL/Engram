@@ -2,7 +2,7 @@
 
 本目录下的 `*.svg` / `preview.html` / `brand-preview.png` **全部由 `main/scripts/gen-brand-icons.cjs` 生成，请勿手改**——改了下次生成就被覆盖。要调整图形先改生成器里的几何/配色常量。
 
-在动手之前先看 `brand-preview.png`（两版在所有尺寸、两种界面底色上的实际效果），改完重新生成再看一遍。
+在动手之前先看 `brand-preview.png`（盒装图标与透明标志在所有尺寸、两种界面底色上的实际效果），改完重新生成再看一遍。
 
 ## 唯一来源
 
@@ -37,14 +37,16 @@ node main/scripts/gen-brand-icons.cjs    # 工作目录：main/
 | 文件 | 谁用 |
 | --- | --- |
 | `docs/brand/*` | 人看的品牌资产（README 横幅、预览页、本文档） |
-| `web/public/brand/icon-{light,dark}.svg` | 应用内所有 logo 位（`BrandMark.vue` 按主题选） |
+| `web/public/brand/icon-{light,dark}.svg` | 应用内所有盒装 logo 位（`BrandMark.vue` 固定使用 `icon-light.svg`；两文件视觉一致） |
 | `web/public/brand/mark-{light,dark}.svg` | 欢迎页透明 logo |
 | `web/public/favicon.ico` | 亮色 5 尺寸兜底（老浏览器自动请求 `/favicon.ico`） |
-| `desktop/build/icon.png`、`icon.ico` | exe 与安装包使用的亮色构建图标 |
+| `desktop/build/icon.png`、`icon.ico` | exe 与安装包使用的构建图标（浅底蓝环） |
 | `web/public/brand/icon-{light,dark}.png`、`icon-{light,dark}.ico` | 桌面运行时窗口、托盘与快捷方式图标；构建后随 `web/dist/brand` 一起进入桌面包 |
 | `desktop/build/mark-dark.svg` | 桌面启动页（data: URL 页面，`main.js` 直接读源码内联） |
 | `installer/brand/icon-light.svg` | 安装器 GUI（`installer/ui.html`） |
 | `mobile/android/app/src/main/res/**` | Android 启动图标（含自适应前景）、启动屏 |
+| `harmony/AppScope/resources/base/media/app_icon.png`、`harmony/entry/src/main/resources/base/media/app_icon.png` | 鸿蒙端启动图标（`432×432`） |
+| `docs/brand/engram-agc-icon-1024.png`、`engram-agc-icon-216.png` | AGC 上架图标 |
 
 ## 加新位置时
 
