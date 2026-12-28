@@ -60,7 +60,8 @@ export function createCoalescedLoader<T>(options: CoalescedLoaderOptions<T>): Co
       loadQueued = true;
       return loadInflight;
     }
-    const run = (async () => {
+    let run: Promise<void> | undefined;
+    run = (async () => {
       try {
         do {
           loadQueued = false;

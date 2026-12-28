@@ -14,7 +14,8 @@ export const useAuthStore = defineStore('auth', {
     check(): Promise<void> {
       if (this.checked) return Promise.resolve();
       if (checkInflight) return checkInflight;
-      const run = (async () => {
+      let run: Promise<void> | undefined;
+      run = (async () => {
         try {
           const { data } = await api.get('/api/auth/status');
           this.initialized = Boolean(data?.initialized);
