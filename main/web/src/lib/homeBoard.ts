@@ -643,7 +643,8 @@ export function limitOf(opts: Record<string, unknown> | undefined, fallback: num
 /** 页面的时间戳字段容错：坏值 / 缺省返回 0（排序时自然垫到最后） */
 export function pageTime(page: any, field: 'created_at' | 'updated_at' = 'created_at'): number {
   const raw = page?.[field];
-  const at = raw ? new Date(String(raw)).getTime() : NaN;
+  const cleaned = raw === undefined || raw === null ? '' : String(raw).trim().replace(/^['"]+|['"]+$/g, '');
+  const at = cleaned ? new Date(cleaned).getTime() : NaN;
   return Number.isFinite(at) ? at : 0;
 }
 

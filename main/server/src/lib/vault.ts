@@ -160,6 +160,12 @@ export function normalizeFrontmatter(data: Record<string, any>): Record<string, 
     const value = keys.map((candidate) => data[candidate]).find((candidate) => candidate !== undefined);
     if (value !== undefined) normalized[key] = value;
   }
+  // 清洗被旧客户端二次包裹成 "'2026-...'" 的日期字符串，防止新同步端入库成非法时间戳
+  for (const dateKey of ['created', 'updated']) {
+    if (typeof normalized[dateKey] === 'string') {
+      normalized[dateKey] = normalized[dateKey].trim().replace(/^['"]+|['"]+$/g, '').trim();
+    }
+  }
   if (normalized.tags !== undefined && !Array.isArray(normalized.tags)) {
     normalized.tags = normalized.tags == null || normalized.tags === '' ? [] : [String(normalized.tags)];
   }

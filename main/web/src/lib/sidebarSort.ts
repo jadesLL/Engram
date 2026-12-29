@@ -12,7 +12,8 @@ export function sortSidebarList<T extends { title?: string; name?: string }>(
   const nameOf = (x: T) => x.title || x.name || '';
   const timeOf = (value: unknown): number => {
     if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
-    const time = Date.parse(String(value || ''));
+    const cleaned = String(value || '').trim().replace(/^['"]+|['"]+$/g, '');
+    const time = Date.parse(cleaned);
     return Number.isNaN(time) ? 0 : time;
   };
   switch (mode) {
@@ -25,12 +26,12 @@ export function sortSidebarList<T extends { title?: string; name?: string }>(
         (a, b) => timeOf((b as any).updated_at) - timeOf((a as any).updated_at)
       );
     case 'created-desc':
-      // 旧数据可能没有 created_at（未入索引的原始资料）：回落到 updated_at，
+      // 旧数据可能没有 created_at（或字段损坏不可解析）：回落到 updated_at，
       // 不能排成固定位置，也不能和「更新时间」共用同一个字段
       return sorted.sort(
         (a, b) =>
-          timeOf((b as any).created_at || (b as any).updated_at) -
-          timeOf((a as any).created_at || (a as any).updated_at)
+          (timeOf((b as any).created_at) || timeOf((b as any).updated_at)) -
+          (timeOf((a as any).created_at) || timeOf((a as any).updated_at))
       );
     default:
       return sorted;

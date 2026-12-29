@@ -25,6 +25,8 @@ test('行时间：缺值/坏值给空串，不显示 NaN 或负数', () => {
   assert.equal(relativeTimeText('不是时间', NOW), '');
   // 时钟偏差导致「未来时间」：按刚刚处理，不出现负数的「-3分钟前」
   assert.equal(relativeTimeText(ago(-10 * 60_000), NOW), '刚刚');
+  // 兼容残留 YAML 单引号的时间戳
+  assert.equal(relativeTimeText(`'${ago(5 * 60_000)}'`, NOW), '5分钟前');
 });
 
 test('最近更新时间：取最新一条，ISO 与数字时间戳都能吃', () => {

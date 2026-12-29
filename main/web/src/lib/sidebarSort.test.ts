@@ -42,6 +42,22 @@ test('没有 created_at 的旧数据回落到 updated_at，不落到固定位置
   );
 });
 
+test('创建时间：残留 YAML 单引号/双引号的时间戳与损坏 created_at 都能正确排序', () => {
+  const list = [
+    { name: '十一月双引号', created_at: '"2026-11-17T04:51:27.839Z"', updated_at: '2026-11-17T04:51:27.839Z' },
+    { name: '十二月单引号', created_at: "'2026-12-29T16:50:54.717Z'", updated_at: "'2026-12-29T16:50:54.717Z'" },
+    { name: '坏创建回落更新', created_at: 'invalid-date', updated_at: '2026-12-20T08:00:00.000Z' },
+  ];
+  assert.deepEqual(
+    sortSidebarList(list, 'created-desc').map((x) => x.name),
+    ['十二月单引号', '坏创建回落更新', '十一月双引号']
+  );
+  assert.deepEqual(
+    sortSidebarList(list, 'updated-desc').map((x) => x.name),
+    ['十二月单引号', '坏创建回落更新', '十一月双引号']
+  );
+});
+
 test('名称排序保持原口径（zh-CN 升/降序）', () => {
   const list = [{ title: '苹果' }, { title: '香蕉' }, { title: '橙子' }];
   assert.deepEqual(

@@ -6,7 +6,8 @@
  */
 export function relativeTimeText(iso?: string | null, now: number = Date.now()): string {
   if (!iso) return '';
-  const at = new Date(iso).getTime();
+  const cleaned = String(iso).trim().replace(/^['"]+|['"]+$/g, '');
+  const at = new Date(cleaned).getTime();
   if (!Number.isFinite(at)) return '';
   const diff = now - at;
   // 未来时间（时钟偏差/同步回来的时间戳）统一按「刚刚」处理，不显示负数
@@ -29,7 +30,9 @@ export function latestUpdatedAt(items: Array<{ updated_at?: string | number | nu
   for (const item of items || []) {
     const raw = item?.updated_at;
     if (raw === undefined || raw === null || raw === '') continue;
-    const at = typeof raw === 'number' ? raw : new Date(raw).getTime();
+    const at = typeof raw === 'number'
+      ? raw
+      : new Date(String(raw).trim().replace(/^['"]+|['"]+$/g, '')).getTime();
     if (Number.isFinite(at) && at > best) best = at;
   }
   return best ? new Date(best).toISOString() : '';
