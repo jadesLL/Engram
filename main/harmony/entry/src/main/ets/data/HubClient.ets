@@ -557,12 +557,12 @@ export class HubClient {
     return JSON.parse(text) as FilePreviewPayload;
   }
 
-  async uploadInbox(name: string, content: string): Promise<string> {
+  async uploadInbox(name: string, content: string, connectTimeout: number = 15000): Promise<string> {
     const encoder = new util.TextEncoder();
     const data = encoder.encodeInto(content);
     const fields = new Map<string, string>();
     fields.set('dir', '');
-    const text = await this.rawMultipart('/api/inbox/upload', name, data.buffer as ArrayBuffer, fields);
+    const text = await this.rawMultipart('/api/inbox/upload', name, data.buffer as ArrayBuffer, fields, connectTimeout);
     return text;
   }
 
@@ -1141,8 +1141,11 @@ export interface FileMetaLite {
   ext: string;
   size: number;
   updated_at: string;
+  created_at?: string;
   /** 原始资料 Markdown 对应的页面 id（中枢 /api/files/list 会给） */
   pageId?: string;
+  legacy?: boolean;
+  distilled?: boolean;
 }
 
 export interface FilePreviewPayload {

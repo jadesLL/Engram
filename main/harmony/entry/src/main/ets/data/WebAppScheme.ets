@@ -12,6 +12,7 @@ import { SyncService } from './SyncService';
 import { SyncLog } from './SyncLog';
 import { normalizeHubUrl, parseInviteLink } from './AppLinks';
 import { FileMeta, PageDetail, PageMeta, InboxCounts, InboxItem, TrashRestoreResult } from './Models';
+import { inboxCapabilityOfExt, inboxCategoryOfExt, inboxHintOfCapability } from './InboxStatusMerge';
 
 /**
  * 把同一份 web 构建跑在 ArkWeb 里：自定义 scheme `engram://app/...`
@@ -59,12 +60,34 @@ interface SettingsPayload {
   settings: SettingsValues;
 }
 
+interface JobPayloadPath {
+  path: string;
+}
+
 interface JobItem {
-  id: string;
+  id: number;
+  kind: string;
+  status: string;
+  stage: string;
+  progress: number;
+  payload: JobPayloadPath;
+}
+
+interface JobsQueueState {
+  running: boolean;
 }
 
 interface JobsPayload {
-  jobs: JobItem[];
+  active: JobItem[];
+  recent: JobItem[];
+  queue: JobsQueueState;
+}
+
+interface EmptyEvidencePayload {
+  pageId: string;
+  pagePath: string;
+  sources: Object[];
+  contributions: Object[];
 }
 
 interface RevisionPayload {
@@ -915,6 +938,27 @@ export class WebAppScheme {
     if (method === 'GET' && path === '/api/inbox/items') {
       return WebAppScheme.json(200, await this.inboxPayload());
     }
+    if (method === 'DELETE' && path === '/api/inbox/items') {
+      const body = bodyText.trim() === '' ? ({} as InboxDeleteBody) : JSON.parse(bodyText) as InboxDeleteBody;
+      const rel = body.path === undefined ? '' : String(body.path);
+      if (rel === '') {
+        const payload: ErrorPayload = { error: '缺少要删除的路径' };
+        return WebAppScheme.json(400, payload);
+      }
+      if (Repo.session.mode === 'local' || (Repo.session.isMember() && LocalStore.instance.fileExists(rel))) {
+        await LocalStore.instance.deleteInboxFile(rel);
+        if (Repo.session.isMember()) await LocalStore.instance.enqueue('delete', rel);
+        this.scheduleSync();
+        AppStorage.setOrCreate('dataVersion', Date.now());
+        const payload: OkPayload = { ok: true };
+        return WebAppScheme.json(200, payload);
+      }
+      if (WebAppScheme.proxyToHub(path)) {
+        return await this.proxyJson(method, path, search, bodyText);
+      }
+      const payload: ErrorPayload = { error: '文件不存在' };
+      return WebAppScheme.json(404, payload);
+    }
 
     if (WebAppScheme.proxyToHub(path)) {
       return await this.proxyJson(method, path, search, bodyText);
@@ -950,8 +994,7 @@ export class WebAppScheme {
       return WebAppScheme.json(200, payload);
     }
     if (method === 'GET' && path === '/api/jobs') {
-      const payload: JobsPayload = { jobs: [] };
-      return WebAppScheme.json(200, payload);
+      return WebAppScheme.json(200, await this.localJobsPayload());
     }
     if (method === 'GET' && path === '/api/events/state') {
       // 网页每 3 秒用它对一次内容版本号：同步落地 / 全量扫描后要变，
@@ -978,23 +1021,6 @@ export class WebAppScheme {
     if (method === 'GET' && path === '/api/search') {
       const q = query.get('q') === null ? '' : (query.get('q') as string);
       return WebAppScheme.json(200, await WebAppScheme.searchPayload(q));
-    }
-    if (method === 'GET' && path === '/api/inbox/items') {
-      return WebAppScheme.json(200, await this.inboxPayload());
-    }
-    if (method === 'DELETE' && path === '/api/inbox/items') {
-      const body = bodyText.trim() === '' ? ({} as InboxDeleteBody) : JSON.parse(bodyText) as InboxDeleteBody;
-      const rel = body.path === undefined ? '' : String(body.path);
-      if (rel === '') {
-        const payload: ErrorPayload = { error: '缺少要删除的路径' };
-        return WebAppScheme.json(400, payload);
-      }
-      await LocalStore.instance.deleteInboxFile(rel);
-      if (Repo.session.isMember()) await LocalStore.instance.enqueue('delete', rel);
-      this.scheduleSync();
-      AppStorage.setOrCreate('dataVersion', Date.now());
-      const payload: OkPayload = { ok: true };
-      return WebAppScheme.json(200, payload);
     }
     if (method === 'POST' && (path === '/api/inbox/convert' || path === '/api/inbox/adopt' ||
       path === '/api/inbox/agent-task' || path === '/api/inbox/fetch-url')) {
@@ -1163,8 +1189,27 @@ export class WebAppScheme {
       return WebAppScheme.json(200, WebAppScheme.related(id));
     }
     if (method === 'GET' && path.startsWith('/api/pages/') && path.endsWith('/evidence')) {
-      const payload: ErrorPayload = { error: '本机模式暂无证据账本' };
-      return WebAppScheme.json(404, payload);
+      if (Repo.isHub()) {
+        return await this.proxyJson(method, path, search, bodyText);
+      }
+      const id = path.substring('/api/pages/'.length, path.length - '/evidence'.length);
+      const detail = await LocalStore.instance.pageById(id);
+      if (detail === null) {
+        const payload: ErrorPayload = { error: '页面不存在' };
+        return WebAppScheme.json(404, payload);
+      }
+      const saved = await LocalStore.instance.evidence(detail.meta.path);
+      if (saved !== '' && saved !== '{}') {
+        const reply: ReplyBody = { status: 200, text: saved, mime: 'application/json' };
+        return reply;
+      }
+      const empty: EmptyEvidencePayload = {
+        pageId: id,
+        pagePath: detail.meta.path,
+        sources: [],
+        contributions: []
+      };
+      return WebAppScheme.json(200, empty);
     }
     if (method === 'GET' && path.startsWith('/api/pages/')) {
       const id = path.substring('/api/pages/'.length);
@@ -1535,7 +1580,8 @@ export class WebAppScheme {
     return path.startsWith('/api/assistant/') || path.startsWith('/api/agent-console/') ||
       path.startsWith('/api/tasks/') || path.startsWith('/api/customer-research') ||
       path.startsWith('/api/sync/') || path === '/api/graph' ||
-      path === '/api/settings' || path === '/api/ideas' ||
+      path === '/api/settings' || path === '/api/ideas' || path.startsWith('/api/ideas/') ||
+      path === '/api/jobs' || path.startsWith('/api/jobs/') ||
       path === '/api/trash' || path.startsWith('/api/trash/') ||
       path.startsWith('/api/update/') || path.startsWith('/api/assets/') ||
       path.startsWith('/api/inbox/') || path.startsWith('/api/files/') ||
@@ -1830,7 +1876,17 @@ export class WebAppScheme {
     const items = data.items;
     for (const item of items) {
       if (item.status === undefined || item.status === '') item.status = 'pending';
-      if (item.capability === undefined) item.capability = WebAppScheme.capabilityOf(item.ext);
+      if (item.category === undefined || item.category === '') {
+        item.category = inboxCategoryOfExt(item.ext);
+      }
+      if (item.capability === undefined || item.capability === null || item.capability === '') {
+        item.capability = inboxCapabilityOfExt(item.ext, item.video !== undefined && item.video !== null);
+      }
+      if (item.hint === undefined) {
+        item.hint = inboxHintOfCapability(item.capability);
+      }
+      if (item.derivedPath === '') item.derivedPath = null;
+      if (item.adoptedPath === '') item.adoptedPath = null;
       if (item.mtime === undefined) {
         const parsed = Date.parse(item.updated_at);
         item.mtime = Number.isNaN(parsed) ? Date.now() : parsed;
@@ -1845,8 +1901,43 @@ export class WebAppScheme {
     return payload;
   }
 
-  private static capabilityOf(ext: string): string {
-    return 'unsupported';
+  /**
+   * 本机/成员模式的 /api/jobs 桩：按同步轮带下来的灵感提炼队列状态输出
+   * （对齐 Android EngramLocalServer /api/jobs），供侧栏渲染「提炼中 / 提炼失败」徽标。
+   */
+  private async localJobsPayload(): Promise<JobsPayload> {
+    const active: JobItem[] = [];
+    const recent: JobItem[] = [];
+    let nextId = 1;
+    const emit = async (settingKey: string, status: string, into: JobItem[]): Promise<void> => {
+      const raw = await LocalStore.instance.setting(settingKey);
+      if (raw === '') return;
+      try {
+        const parsed = JSON.parse(raw) as string[];
+        if (!Array.isArray(parsed)) return;
+        for (const p of parsed) {
+          if (typeof p !== 'string' || p.trim() === '') continue;
+          into.push({
+            id: nextId,
+            kind: 'idea_distill',
+            status: status,
+            stage: status === 'failed' ? '提炼失败' : '提炼中',
+            progress: 0,
+            payload: { path: p }
+          });
+          nextId += 1;
+        }
+      } catch (e) {
+        // 坏 JSON 忽略
+      }
+    };
+    await emit('sync_idea_distill_pending', 'running', active);
+    await emit('sync_idea_distill_failed', 'failed', recent);
+    return {
+      active: active,
+      recent: recent,
+      queue: { running: active.length > 0 }
+    };
   }
 
   /** 本机图谱：从页面正文的 [[双链]] 现算节点与边（死链画成 dead: 节点） */

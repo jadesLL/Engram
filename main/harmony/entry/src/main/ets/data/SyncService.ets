@@ -66,6 +66,21 @@ interface ChangeResult {
   changed: number;
 }
 
+interface SyncDistilledPayload {
+  paths?: string[];
+  pending?: string[];
+  failed?: string[];
+}
+
+interface SyncEvidencePayload {
+  snapshot?: Object | null;
+}
+
+const LEDGER_MARKS_INTERVAL_MS: number = 5 * 60 * 1000;
+const LEDGER_MARKS_AT_SETTING: string = 'sync_ledger_marks_at';
+const IDEA_DISTILL_PENDING_SETTING: string = 'sync_idea_distill_pending';
+const IDEA_DISTILL_FAILED_SETTING: string = 'sync_idea_distill_failed';
+
 /** SHA-256 的空内容摘要；0 字节文件不能交给 cryptoFramework 的 md.update（会报 update failed）。 */
 const EMPTY_SHA256: string = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
@@ -88,6 +103,7 @@ export class SyncService {
   private static lastAttemptAt: number = 0;
   private static lastSuccessAt: number = 0;
   private static timer: number = -1;
+  private static marksEndpointMissing: boolean = false;
 
   /**
    * 前台常驻时每分钟补一轮增量：手机不会一直切前后台，远端改动只靠「回前台」触发
@@ -251,7 +267,8 @@ export class SyncService {
       if (!forceFull && backfillDone === '1' && cursor > 0 && !healDue) {
         const incremental = await SyncService.pullChanges(hub, cursor, categories, report);
         if (incremental !== null) {
-          await SyncService.finish(incremental.cursor, '已增量对齐', incremental.changed);
+          const markChanges = await SyncService.refreshLedgerMarksSafe(hub, categories, false, report);
+          await SyncService.finish(incremental.cursor, '已增量对齐', incremental.changed + markChanges);
           completed = true;
           return;
         }
@@ -300,6 +317,10 @@ export class SyncService {
         }
         try {
           if (await SyncService.pullEntry(hub, entry, report)) applied += 1;
+          if (entry.distilled === true && !(await SyncService.local.evidenceDistilled(entry.path))) {
+            await SyncService.pullEvidenceOrMark(hub, entry.path);
+            applied += 1;
+          }
         } catch (entryError) {
           if (entryError instanceof Error && SyncService.isMissing(entryError)) {
             SyncLog.add('info', 'reconcile-missing', '中枢已无此内容，跳过：' + entry.path, 'none');
@@ -347,8 +368,9 @@ export class SyncService {
       if (pendingAfterPull > 0) {
         await SyncService.pushOutbox(hub, categories, report);
       }
+      const markChanges = await SyncService.refreshLedgerMarksSafe(hub, categories, true, report);
       await SyncService.finish(snapshot.cursor,
-        '已对齐 ' + snapshot.entries.length.toString() + ' 项', applied + backfilled);
+        '已对齐 ' + snapshot.entries.length.toString() + ' 项', applied + backfilled + markChanges);
       if (report !== undefined) report('同步完成：' + snapshot.entries.length.toString() + ' 项');
       completed = true;
     } catch (error) {
@@ -383,6 +405,146 @@ export class SyncService {
     SyncLog.add('info', changed > 0 ? 'pull-applied' : 'sync-check',
       changed > 0 ? ('本轮同步完成：' + changed.toString() + ' 项变化') : '已是最新',
       changed > 0 ? 'changed' : 'none');
+  }
+
+  /**
+   * 对齐中枢「已提炼」标记与灵感提炼队列状态（对齐 Android SyncEngine.refreshLedgerMarks）。
+   * 失败时不回滚已落盘的文件/页面同步游标，只记警告并在下轮重试。
+   */
+  private static async refreshLedgerMarksSafe(
+    hub: HubClient,
+    categories: Record<string, boolean>,
+    force: boolean,
+    report?: ProgressReporter
+  ): Promise<number> {
+    try {
+      return await SyncService.refreshLedgerMarks(hub, categories, force, report);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      SyncLog.add('warn', 'ledger-marks-failed', '核对已提炼标记失败：' + msg, 'failed');
+      return 0;
+    }
+  }
+
+  private static async refreshLedgerMarks(
+    hub: HubClient,
+    categories: Record<string, boolean>,
+    force: boolean,
+    report?: ProgressReporter
+  ): Promise<number> {
+    const now = Date.now();
+    const lastText = await SyncService.local.setting(LEDGER_MARKS_AT_SETTING);
+    const last = lastText === '' ? 0 : Number(lastText);
+    if (!force && !Number.isNaN(last) && now - last < LEDGER_MARKS_INTERVAL_MS) return 0;
+
+    if (report !== undefined) report('正在核对已提炼标记…');
+    let text = '';
+    try {
+      text = await hub.json(http.RequestMethod.GET, '/api/sync/distilled');
+    } catch (error) {
+      if (error instanceof HubError && error.status === 404) {
+        if (!SyncService.marksEndpointMissing) {
+          SyncService.marksEndpointMissing = true;
+          SyncLog.add('info', 'ledger-marks-unsupported',
+            '中枢还没有「已提炼标记」接口，标记将在下次全量对账时补齐', 'none');
+        }
+        await SyncService.local.setSetting(LEDGER_MARKS_AT_SETTING, now.toString());
+        return 0;
+      }
+      throw new Error(error instanceof Error ? error.message : String(error));
+    }
+
+    await SyncService.local.setSetting(LEDGER_MARKS_AT_SETTING, now.toString());
+    const payload = JSON.parse(text) as SyncDistilledPayload;
+    let changes = 0;
+    if (await SyncService.saveIdeaDistillStatus(payload, categories)) {
+      changes += 1;
+    }
+
+    const rawPaths = payload.paths;
+    if (!Array.isArray(rawPaths)) return changes;
+    const hubSet = new Set<string>();
+    for (const p of rawPaths) {
+      if (typeof p === 'string' && p.trim() !== '') hubSet.add(p.trim());
+    }
+    const localSet = await SyncService.local.distilledPaths();
+    // 防护（A5）：中枢返回空清单而本机有标记时不清空，避免中枢瞬时异常导致整片已提炼变未提炼
+    if (hubSet.size === 0 && localSet.size > 0) {
+      SyncLog.add('warn', 'ledger-marks-guard',
+        '中枢返回空的已提炼清单，本机有 ' + localSet.size.toString() + ' 项标记：本轮跳过取消', 'none');
+      return changes;
+    }
+
+    const toAdd: string[] = [];
+    hubSet.forEach((p: string): void => {
+      if (!localSet.has(p)) toAdd.push(p);
+    });
+    const toClear: string[] = [];
+    localSet.forEach((p: string): void => {
+      if (!hubSet.has(p)) toClear.push(p);
+    });
+    if (toAdd.length === 0 && toClear.length === 0) return changes;
+
+    let added = 0;
+    for (const path of toAdd) {
+      if (!SyncService.syncAllowed(categories, 'file', path)) continue;
+      await SyncService.pullEvidenceOrMark(hub, path);
+      added += 1;
+    }
+    let cleared = 0;
+    for (const path of toClear) {
+      if (!SyncService.syncAllowed(categories, 'file', path)) continue;
+      await SyncService.local.markDistilled(path, false);
+      cleared += 1;
+    }
+    if (added > 0 || cleared > 0) {
+      SyncLog.add('info', 'ledger-marks',
+        '已提炼标记已对齐：新增 ' + added.toString() + ' 项、取消 ' + cleared.toString() + ' 项', 'changed');
+    }
+    return changes + added + cleared;
+  }
+
+  private static async pullEvidenceOrMark(hub: HubClient, path: string): Promise<void> {
+    try {
+      const text = await hub.json(http.RequestMethod.GET,
+        '/api/sync/evidence?path=' + encodeURIComponent(path));
+      const payload = JSON.parse(text) as SyncEvidencePayload;
+      if (payload.snapshot !== undefined && payload.snapshot !== null) {
+        await SyncService.local.saveEvidence(path, JSON.stringify(payload.snapshot), true);
+        return;
+      }
+    } catch (e) {
+      // 拉账本失败时仍补上标记，不假装有账本正文
+    }
+    await SyncService.local.markDistilled(path, true);
+  }
+
+  private static async saveIdeaDistillStatus(
+    payload: SyncDistilledPayload,
+    categories: Record<string, boolean>
+  ): Promise<boolean> {
+    const filterList = (items: string[] | undefined): string => {
+      if (!Array.isArray(items)) return '[]';
+      const out: string[] = [];
+      for (const p of items) {
+        if (typeof p === 'string' && p.trim() !== '' && SyncService.syncAllowed(categories, 'file', p)) {
+          out.push(p);
+        }
+      }
+      return JSON.stringify(out);
+    };
+    const pendingJson = filterList(payload.pending);
+    const failedJson = filterList(payload.failed);
+    let changed = false;
+    if (await SyncService.local.setting(IDEA_DISTILL_PENDING_SETTING) !== pendingJson) {
+      await SyncService.local.setSetting(IDEA_DISTILL_PENDING_SETTING, pendingJson);
+      changed = true;
+    }
+    if (await SyncService.local.setting(IDEA_DISTILL_FAILED_SETTING) !== failedJson) {
+      await SyncService.local.setSetting(IDEA_DISTILL_FAILED_SETTING, failedJson);
+      changed = true;
+    }
+    return changed;
   }
 
   /**

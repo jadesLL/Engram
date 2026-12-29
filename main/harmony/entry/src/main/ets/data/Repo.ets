@@ -1,7 +1,14 @@
 import { http } from '@kit.NetworkKit';
 import { HubClient, FileMetaLite, FilePreviewPayload, PageSaveResult } from './HubClient';
-import { LocalStore } from './LocalStore';
+import { LocalStore, isTransientOrHiddenPath } from './LocalStore';
 import { Session } from './Session';
+import { SyncLog } from './SyncLog';
+import {
+  InboxItemStatus,
+  INBOX_STATUS_PENDING,
+  isInboxOriginalPath,
+  mergeInboxStatuses
+} from './InboxStatusMerge';
 import {
   AssetParent, FileMeta, InboxAdoptResult, InboxAgentTaskResult, InboxConvertResult, InboxCounts, InboxDerived,
   InboxItem, InboxListPayload, LocalStats, PageAssetsPayload, PageDetail, PageMeta, SearchHit, TreeNode
@@ -24,6 +31,8 @@ interface StatsPayload {
   pages: PageMeta[];
   files: FileMeta[];
 }
+
+const INBOX_STATUS_WARN_INTERVAL_MS: number = 10 * 60 * 1000;
 
 /**
  * 数据门面：local / member 读本机库，hub 直连中枢。
@@ -220,7 +229,11 @@ export class Repo {
             seen.add(f.path);
             out.push({
               id: f.id === undefined ? f.path : f.id, path: f.path, name: f.name, ext: f.ext, size: f.size,
-              updated_at: f.updated_at, pageId: f.pageId
+              updated_at: f.updated_at,
+              created_at: f.created_at !== undefined && f.created_at !== '' ? f.created_at : f.updated_at,
+              pageId: f.pageId,
+              legacy: f.legacy === true,
+              distilled: f.distilled === true
             });
           }
         } catch (e) {
@@ -244,33 +257,148 @@ export class Repo {
     return { kind: kind, ext: ext, text: '' };
   }
 
-  /** 成员/中枢模式优先合并中枢列表与本机待同步收件；离线平滑回退本机收集箱。 */
+  /**
+   * 收集箱条目列表：本机原件离线也可见；中枢/成员模式用
+   * 「中枢成功响应 > 本地持久化缓存 > 本地磁盘推导」合并状态，任何情况下产物存在都不回退成待整理。
+   */
   static async inboxList(): Promise<InboxListPayload> {
     const localItems = await Repo.local.inboxItems();
-    if (Repo.session.mode === 'hub' || Repo.session.mode === 'member') {
-      try {
-        const payload = await Repo.hub().inboxItems(4500);
-        const hubItems = Repo.mapHubInbox(payload.items);
-        const seen = new Set<string>();
-        for (const item of hubItems) seen.add(item.path);
-        // 把刚在离线/本机落袋、尚未同步到中枢的本地条目置顶合并，避免分享后在收集箱里「看不见」
-        const merged: InboxItem[] = [];
-        for (const local of localItems) {
-          if (!seen.has(local.path)) {
-            merged.push(local);
-            seen.add(local.path);
-          }
-        }
-        for (const remote of hubItems) merged.push(remote);
-        const counts = merged.length === hubItems.length && payload.counts !== undefined
-          ? payload.counts : Repo.countInbox(merged);
-        return { items: merged, counts: counts };
-      } catch (e) {
-        // 中枢不可达时回退本机收集箱（含刚通过系统分享离线暂存的内容），不再整页报错
-        return { items: localItems, counts: Repo.countInbox(localItems) };
+    const deleted = new Set<string>();
+    if (Repo.session.isMember()) {
+      const outbox = await Repo.local.allPendingOutbox();
+      for (const row of outbox) {
+        if (row.kind === 'delete' && row.target !== '') deleted.add(row.target);
       }
     }
-    return { items: localItems, counts: Repo.countInbox(localItems) };
+
+    let hubRows: InboxItem[] | null = null;
+    let hubStatuses: InboxItemStatus[] | null = null;
+    if (Repo.session.mode === 'hub' || Repo.session.mode === 'member') {
+      try {
+        const payload = await Repo.hub().inboxItems(8000);
+        const mapped = Repo.mapHubInbox(payload.items);
+        hubRows = mapped;
+        const observedAt = Date.now();
+        hubStatuses = Repo.parseHubInboxStatuses(mapped, observedAt);
+        // 只有中枢成功响应才覆盖缓存：失败时保留上次已知状态（离线不回退）
+        await Repo.local.saveInboxStatusCache(hubStatuses, observedAt);
+      } catch (e) {
+        await Repo.logInboxStatusFallback(e instanceof Error ? e.message : String(e));
+      }
+    }
+
+    const itemsByPath = new Map<string, InboxItem>();
+    const localStatuses: InboxItemStatus[] = [];
+    for (const local of localItems) {
+      if (deleted.has(local.path)) continue;
+      itemsByPath.set(local.path, local);
+      localStatuses.push(Repo.statusOfLocalInboxItem(local));
+    }
+
+    const cached = await Repo.local.inboxStatusCache();
+    const mergedStatuses = mergeInboxStatuses(localStatuses, cached, hubStatuses);
+
+    if (hubRows !== null) {
+      for (const remote of hubRows) {
+        if (!isInboxOriginalPath(remote.path) || isTransientOrHiddenPath(remote.path) || deleted.has(remote.path)) {
+          continue;
+        }
+        const existing = itemsByPath.get(remote.path);
+        if (existing !== undefined) {
+          Repo.copyHubDisplayFields(existing, remote);
+        } else {
+          itemsByPath.set(remote.path, remote);
+        }
+      }
+    }
+
+    const sorted: InboxItem[] = [];
+    itemsByPath.forEach((item: InboxItem, path: string): void => {
+      const st = mergedStatuses.get(path);
+      if (st !== undefined) {
+        item.status = st.status;
+        item.derivedPath = st.derivedPath;
+        item.adoptedPath = st.adoptedPath;
+        item.error = st.error;
+      }
+      sorted.push(item);
+    });
+    sorted.sort((a: InboxItem, b: InboxItem): number => {
+      const am = a.mtime === undefined ? 0 : a.mtime;
+      const bm = b.mtime === undefined ? 0 : b.mtime;
+      if (bm !== am) return bm - am;
+      return b.updated_at.localeCompare(a.updated_at);
+    });
+    return { items: sorted, counts: Repo.countInbox(sorted) };
+  }
+
+  private static parseHubInboxStatuses(rows: InboxItem[], observedAt: number): InboxItemStatus[] {
+    const out: InboxItemStatus[] = [];
+    for (const row of rows) {
+      if (!isInboxOriginalPath(row.path) || isTransientOrHiddenPath(row.path)) continue;
+      const derived = row.derivedPath !== undefined && row.derivedPath !== null && row.derivedPath !== ''
+        ? row.derivedPath : null;
+      const adopted = row.adoptedPath !== undefined && row.adoptedPath !== null && row.adoptedPath !== ''
+        ? row.adoptedPath : null;
+      out.push({
+        path: row.path,
+        status: row.status !== undefined && row.status !== '' ? row.status : INBOX_STATUS_PENDING,
+        derivedPath: derived,
+        adoptedPath: adopted,
+        error: row.error === undefined ? '' : row.error,
+        updatedAt: observedAt,
+        artifactOnDisk: false
+      });
+    }
+    return out;
+  }
+
+  private static statusOfLocalInboxItem(item: InboxItem): InboxItemStatus {
+    const derived = item.derivedPath !== undefined && item.derivedPath !== null && item.derivedPath !== ''
+      ? item.derivedPath : null;
+    const adopted = item.adoptedPath !== undefined && item.adoptedPath !== null && item.adoptedPath !== ''
+      ? item.adoptedPath : null;
+    return {
+      path: item.path,
+      status: item.status !== undefined && item.status !== '' ? item.status : INBOX_STATUS_PENDING,
+      derivedPath: derived,
+      adoptedPath: adopted,
+      error: item.error === undefined ? '' : item.error,
+      updatedAt: 0,
+      artifactOnDisk: derived !== null || adopted !== null
+    };
+  }
+
+  private static copyHubDisplayFields(local: InboxItem, hub: InboxItem): void {
+    if (hub.capability !== undefined && hub.capability !== null && hub.capability !== '') {
+      local.capability = hub.capability;
+    }
+    if (hub.hint !== undefined) local.hint = hub.hint;
+    if (hub.error !== undefined && hub.error !== '') local.error = hub.error;
+    if (hub.jobId !== undefined && hub.jobId !== null) local.jobId = hub.jobId;
+    if (hub.assistantSessionId !== undefined && hub.assistantSessionId !== null) {
+      local.assistantSessionId = hub.assistantSessionId;
+    }
+    if (hub.video !== undefined && hub.video !== null) {
+      local.video = { platform: hub.video.platform, title: hub.video.title, link: hub.video.link };
+    }
+    if (hub.mtime !== undefined && hub.mtime > 0) local.mtime = hub.mtime;
+    if (hub.updated_at !== '') local.updated_at = hub.updated_at;
+    if (hub.name !== '') local.name = hub.name;
+    if (hub.rel !== '') local.rel = hub.rel;
+    if (hub.ext !== '') local.ext = hub.ext;
+    if (hub.size >= 0) local.size = hub.size;
+    if (hub.category !== undefined && hub.category !== '') local.category = hub.category;
+  }
+
+  private static async logInboxStatusFallback(reason: string): Promise<void> {
+    const now = Date.now();
+    const lastText = await Repo.local.setting('sync_inbox_status_warn_at');
+    const last = lastText === '' ? 0 : Number(lastText);
+    if (!Number.isNaN(last) && now - last < INBOX_STATUS_WARN_INTERVAL_MS) return;
+    await Repo.local.setSetting('sync_inbox_status_warn_at', now.toString());
+    SyncLog.add('warn', 'inbox-status-fallback',
+      '收集箱状态读取中枢失败：' + reason + '（显示上次已知状态）', 'none');
   }
 
   static async inbox(): Promise<InboxItem[]> {
@@ -293,8 +421,10 @@ export class Repo {
         mtime: item.mtime === undefined ? 0 : item.mtime,
         category: item.category === undefined ? '' : item.category,
         status: item.status === undefined ? 'pending' : item.status,
-        derivedPath: item.derivedPath === undefined || item.derivedPath === null ? '' : item.derivedPath,
-        adoptedPath: item.adoptedPath === undefined || item.adoptedPath === null ? '' : item.adoptedPath,
+        derivedPath: item.derivedPath === undefined || item.derivedPath === null || item.derivedPath === ''
+          ? null : item.derivedPath,
+        adoptedPath: item.adoptedPath === undefined || item.adoptedPath === null || item.adoptedPath === ''
+          ? null : item.adoptedPath,
         hint: item.hint === undefined ? '' : item.hint,
         error: item.error === undefined ? '' : item.error
       };
