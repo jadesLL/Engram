@@ -174,7 +174,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import Vditor from 'vditor';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
-import { vditorPreviewOptions } from '../lib/vditorPreview';
+import { vditorPreviewOptions, waitForVditorMathRender } from '../lib/vditorPreview';
 import { applyImageWidths } from '../lib/imageWidth';
 import {
   decorateCitationsIn,
@@ -734,6 +734,8 @@ async function loadFile() {
         data.text,
         vditorPreviewOptions(document.documentElement.classList.contains('dark')),
       );
+      // 等 Vditor 异步 mathRender 完成后再做角标等后处理，避免公式内 `[1]` 被提前改写
+      if (mdEl.value) await waitForVditorMathRender(mdEl.value);
       // 图片宽度写在 URL fragment（`#w=`）里，Vditor 只认 src；渲染后补一次 inline width
       if (mdEl.value) applyImageWidths(mdEl.value);
       // Vditor 直出原生 table：宽表会连整个预览区一起撑宽（触屏上正文被推出视野，只能整页横拖）

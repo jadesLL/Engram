@@ -94,6 +94,8 @@ export function decorateCitationsIn(root: HTMLElement, titles: Map<number, strin
     acceptNode(node) {
       const parent = (node as Text).parentElement;
       if (!parent || SKIP_TAGS.has(parent.tagName)) return NodeFilter.FILTER_REJECT;
+      // 数学公式（未渲染的 .language-math 与 KaTeX 产出的 .katex）里的 [1] 不当引用角标
+      if (parent.closest('.language-math, .katex')) return NodeFilter.FILTER_REJECT;
       if (!node.nodeValue?.includes('[')) return NodeFilter.FILTER_REJECT;
       return citationPattern().test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
     },
@@ -257,5 +259,4 @@ export function handleCitationEvent(
   pulse(back ?? current ?? hits[0]);
   return true;
 }
-
 
