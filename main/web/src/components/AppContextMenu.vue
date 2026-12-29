@@ -30,6 +30,7 @@
         >
           <button
             class="context-menu-button"
+            :class="{ active: item.active }"
             type="button"
             role="menuitem"
             :data-menu-id="item.id"
@@ -41,10 +42,22 @@
             @pointerdown.prevent
             @click="activate(item)"
           >
-            <Icon v-if="item.icon" :name="item.icon" :size="15" />
+            <Icon
+              v-if="item.icon"
+              :name="item.icon"
+              :size="15"
+              :class="{ 'context-menu-leading-active': item.active }"
+            />
             <span class="context-menu-label">{{ item.label }}</span>
             <span v-if="item.hint" class="context-menu-hint">{{ item.hint }}</span>
             <kbd v-else-if="item.shortcut" class="context-menu-shortcut">{{ item.shortcut }}</kbd>
+            <Icon
+              v-else-if="item.trailingIcon"
+              :name="item.trailingIcon"
+              :size="14"
+              class="context-menu-trailing"
+              :class="{ active: item.active }"
+            />
             <Icon
               v-if="item.children?.length"
               name="chevron-right"
@@ -149,7 +162,7 @@ async function activate(item: ContextMenuItem) {
       ?.focus();
     return;
   }
-  closeContextMenu();
+  if (!item.keepOpen) closeContextMenu();
   try {
     await item.action?.();
   } catch (error) {
@@ -333,6 +346,21 @@ onBeforeUnmount(() => {
   outline: 0;
   background: var(--bg-hover);
   color: var(--text);
+}
+
+.context-menu-button.active {
+  color: var(--text);
+}
+
+.context-menu-leading-active,
+.context-menu-trailing.active {
+  color: var(--sidebar-accent, var(--accent));
+}
+
+.context-menu-trailing {
+  grid-column: -2 / -1;
+  justify-self: end;
+  color: var(--text-faint);
 }
 
 .context-menu-button:disabled {
