@@ -462,7 +462,12 @@ import { documentTitleParts } from '../lib/documentTitle';
 import { headingFoldRanges } from '../lib/readingFold';
 import { BP_COMPACT, BP_MOBILE, BP_WIDE } from '../lib/layoutBreakpoints';
 import { registerBackHandler } from '../lib/androidBack';
-import { vditorPreviewOptions } from '../lib/vditorPreview';
+import {
+  ensureVditorKatexStyle,
+  isVditorSpecialCodeBlock,
+  vditorPreviewOptions,
+  waitForVditorMathRender,
+} from '../lib/vditorPreview';
 import { promoteSourceCitations } from '../lib/sourceCitationDom';
 import type { PageExportMeta } from '../lib/pageExport';
 import { exportPageImage, exportPagePdf } from '../lib/pageExportCapture';
@@ -1291,6 +1296,7 @@ async function renderMarkdown() {
     renderCache.delete(cacheKey);
     renderCache.set(cacheKey, cached); // LRU 命中刷新
     host.innerHTML = cached.html;
+    if (host.querySelector('.language-math, .katex')) ensureVditorKatexStyle();
     outline.value = cached.outline;
     currentHeading.value = cached.outline[0]?.id || '';
     metrics.value = cached.metrics;
@@ -1326,7 +1332,7 @@ async function renderMarkdown() {
      * 旧逻辑无条件等满 20×100ms，普通笔记/报告每切一次就白等 2s 才落地正文
      * （用户报障「刚切过去是白屏，过一会才出现文字」）。 */
     const hasPendingCodeBlock = Array.from(next.querySelectorAll<HTMLElement>('pre code')).some(
-      (block) => !block.classList.contains('hljs'),
+      (block) => !block.classList.contains('hljs') && !isVditorSpecialCodeBlock(block),
     );
     if (hasPendingCodeBlock) {
       for (let i = 0; i < 20; i++) {
@@ -1336,7 +1342,7 @@ async function renderMarkdown() {
         if (highlightElement) {
           next.querySelectorAll('pre code').forEach((el) => {
             const block = el as HTMLElement;
-            if (block.classList.contains('hljs')) return;
+            if (block.classList.contains('hljs') || isVditorSpecialCodeBlock(block)) return;
             try {
               highlightElement(block);
             } catch {
@@ -1348,6 +1354,11 @@ async function renderMarkdown() {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
+    if (version !== renderVersion) return;
+    // Vditor.preview 内的 mathRender 是异步脚本回调：必须等 KaTeX 渲染完成再入缓存与上屏，
+    // 否则缓存里固化的是未渲染的原始 LaTeX 代码，再次进入阅读模式就会整页公式变代码。
+    await waitForVditorMathRender(next);
+    if (version !== renderVersion) return;
     // textContent 而非 innerText：纯遍历无布局开销，15 万字页面省数百毫秒，计数结果一致
     metrics.value = readingMetrics(`${props.title}\n${next.textContent}`);
     // 小页也进缓存（主题切换会重跑整页渲染，见 renderCache 注释）
@@ -2557,13 +2568,28 @@ onBeforeUnmount(() => {
   text-align: center;
 }
 .reading-content :deep(.katex-display),
-.reading-content :deep(.language-math) {
+.reading-content :deep(div.language-math) {
   max-width: 100%;
   overflow-x: auto;
+  overflow-y: hidden;
+}
+.reading-content :deep(div.language-math) {
+  margin: 1.15em 0;
+}
+.reading-content :deep(.katex-display) {
+  margin: 0.25em 0;
+  padding: 0.2em 0;
 }
 .reading-content :deep(svg) {
   max-width: 100%;
   height: auto;
+}
+/* KaTeX 用 <svg> 画根号（\sqrt）、大括号与伸缩箭头，依赖 katex.min.css 的 height: inherit 与
+   无上限宽度（根号 svg 宽达 400em）；上方给通用插图/图表的 svg 约束会把根号压成高度 0 而消失，
+   这里还原给 KaTeX */
+.reading-content :deep(.katex svg) {
+  max-width: none;
+  height: inherit;
 }
 .reading-outline {
   position: sticky;

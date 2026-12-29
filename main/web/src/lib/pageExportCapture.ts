@@ -1,4 +1,4 @@
-import { vditorPreviewOptions } from './vditorPreview';
+import { vditorPreviewOptions, waitForVditorMathRender } from './vditorPreview';
 import { applyImageWidths } from './imageWidth';
 import { wikiLinksToMarkdown } from './wikiLinks';
 import { stripTrailingEmptyTableRows } from './markdownTableCleanup';
@@ -181,6 +181,7 @@ async function prepareSheet(meta: PageExportMeta): Promise<PreparedSheet> {
     // Vditor 是编辑器链路上最重的一块：点导出时才按需加载，别把它挂在编辑页首屏
     const { default: Vditor } = await import('vditor');
     await Vditor.preview(host, source, vditorPreviewOptions(false));
+    await waitForVditorMathRender(host);
     applyImageWidths(host);
     cleanRenderedHtml(host);
     /* 导出稿是静态纸面：出处块直接展开成字段表，不出现折叠控件 */
