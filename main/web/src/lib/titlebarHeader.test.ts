@@ -79,8 +79,16 @@ test('标头高度与自绘窗口控制按钮：CSS / 反缩放 / Electron 接�
   assert.match(css, /html\.desktop-frame \{ --win-titlebar-h: 46px; \}/, 'CSS 标题栏高度不是 46px');
   assert.match(css, /calc\(46px \* var\(--ui-zoom-inverse/, '反缩放没有按 46px 计算');
   assert.match(css, /\.win-titlebar\.has-win-controls\s*\{[^}]*padding-right:\s*0;/, '启用自绘按钮时未清除右侧预留空白');
-  assert.match(css, /\.win-ctrl-btn\s*\{[^}]*width:\s*46px;[^}]*border-radius:\s*0;/s, '自绘窗口按钮缺少 46px 宽或直角矩形样式');
-  assert.match(css, /\.win-ctrl-btn\.win-ctrl-close:hover\s*\{[^}]*background:\s*#c42b1c;/, '关闭按钮缺少红色悬停态');
+  assert.match(
+    css,
+    /\.win-ctrl-btn\s*\{[^}]*width:\s*32px;[^}]*height:\s*28px;[^}]*border-radius:\s*7px;/s,
+    '自绘窗口按钮缺少 32×28 圆角瓷片样式',
+  );
+  assert.match(
+    css,
+    /\.win-ctrl-btn\.win-ctrl-close:hover\s*\{[^}]*background:\s*var\(--danger-soft\);[^}]*color:\s*var\(--danger\);/s,
+    '关闭按钮缺少柔红悬停态',
+  );
 
   const desktopMain = readMain('desktop/main.js');
   assert.match(desktopMain, /titleBarStyle:\s*'hidden'/, 'Electron 主窗口未设置 titleBarStyle: hidden');

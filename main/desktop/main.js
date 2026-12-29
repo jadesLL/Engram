@@ -326,33 +326,34 @@ const SPLASH_STYLE = `
   .detail { margin: 4px 0; font-size: 13px; color: #8a93a6; text-align: center; word-break: break-all; }
   .detail code { font-family: Consolas, monospace; font-size: 12px; color: #aab4c8; }
   .splash-win-ctrls {
-    position: fixed; top: 0; right: 0; height: 46px; display: flex; z-index: 10;
+    position: fixed; top: 0; right: 0; height: 46px; padding: 0 9px;
+    display: flex; align-items: center; gap: 4px; z-index: 10;
     -webkit-app-region: no-drag;
   }
   .splash-win-btn {
-    width: 46px; height: 46px; border: 0; padding: 0; background: transparent;
-    color: #e6e9f0; display: flex; align-items: center; justify-content: center;
+    width: 32px; height: 28px; border: 1px solid transparent; border-radius: 7px; padding: 0;
+    background: transparent; color: #a6b0c3; display: flex; align-items: center; justify-content: center;
     cursor: pointer; -webkit-app-region: no-drag;
-    transition: background 0.12s ease, color 0.12s ease;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
   }
-  .splash-win-btn:hover { background: rgba(255, 255, 255, 0.09); }
-  .splash-win-btn:active { background: rgba(255, 255, 255, 0.15); }
-  .splash-win-close:hover { background: #c42b1c; color: #ffffff; }
-  .splash-win-close:active { background: #b02517; color: #ffffff; }
+  .splash-win-btn:hover { background: rgba(233, 237, 245, 0.06); border-color: #252c38; color: #e9edf5; }
+  .splash-win-btn:active { background: rgba(233, 237, 245, 0.11); border-color: #353f52; transform: scale(0.95); }
+  .splash-win-close:hover { background: rgba(251, 113, 133, 0.16); border-color: rgba(251, 113, 133, 0.3); color: #fb7185; }
+  .splash-win-close:active { background: #fb7185; border-color: #fb7185; color: #0e1116; }
 `;
 
 function splashWindowControlsHtml() {
   return (
     '<div class="splash-win-ctrls">' +
     '<button class="splash-win-btn" id="splash-win-min" type="button" aria-label="最小化">' +
-    '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">' +
-    '<path d="M1 5.5h8" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>' +
+    '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true">' +
+    '<path d="M3.25 7.25h7.5"/></svg></button>' +
     '<button class="splash-win-btn" id="splash-win-max" type="button" aria-label="最大化">' +
-    '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">' +
-    '<rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>' +
+    '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="2.75" y="2.75" width="8.5" height="8.5" rx="2.1"/></svg></button>' +
     '<button class="splash-win-btn splash-win-close" id="splash-win-close" type="button" aria-label="关闭">' +
-    '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">' +
-    '<path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.1"/></svg></button>' +
+    '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.48" stroke-linecap="round" aria-hidden="true">' +
+    '<path d="M3.6 3.6l6.8 6.8M10.4 3.6l-6.8 6.8"/></svg></button>' +
     '</div>' +
     '<script>(function(){var b=window.wikiDesktop;if(!b)return;' +
     'var min=document.getElementById("splash-win-min"),max=document.getElementById("splash-win-max"),cls=document.getElementById("splash-win-close");' +
