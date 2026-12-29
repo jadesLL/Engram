@@ -12,10 +12,17 @@
     @keydown.esc="onEsc"
   >
     <header ref="toolbarEl" class="reading-toolbar">
-      <button class="reading-tool back" type="button" v-tooltip="'返回编辑（Esc）'" @click="closeReading">
-        <Icon name="chevron-left" :size="17" />
-        <span class="back-label">返回编辑</span>
+      <button
+        class="reading-tool back mode-switch-btn"
+        type="button"
+        aria-label="切换到编辑模式"
+        v-tooltip="'切换到编辑模式（Esc）'"
+        @click="closeReading"
+      >
+        <Icon name="pencil" :size="15" />
+        <span class="back-label">进入编辑</span>
       </button>
+      <span class="reading-mode-sep" aria-hidden="true"></span>
 
       <BackTrailMenu v-if="canGoBack" :trail="trail ?? []" @select="emit('go-back-to', $event)">
         <template #default="{ open }">
@@ -411,18 +418,18 @@
       </RelatedMenu>
     </div>
 
-    <!-- 手机档右下「编辑」主按钮：贴安全区、位于底部导航上方，点击退回编辑（与顶栏「返回编辑」同一动作）。
-         桌面档不渲染：宽屏用顶部「返回编辑」即可，多一个悬浮按钮只会压正文。 -->
+    <!-- 手机档右下「进入编辑」主按钮：贴安全区、位于底部导航上方，点击进入编辑（与顶栏「进入编辑」同一动作）。
+         桌面档不渲染：宽屏用顶部「进入编辑」即可，多一个悬浮按钮只会压正文。 -->
     <button
       v-if="narrowReader"
       class="reading-edit-fab"
       :class="{ 'is-hidden': readingFabHidden }"
       type="button"
-      aria-label="编辑这一页"
+      aria-label="切换到编辑模式"
       @click="closeReading"
     >
       <Icon name="pencil" :size="18" />
-      <span>编辑</span>
+      <span>进入编辑</span>
     </button>
   </section>
 </template>
@@ -1715,6 +1722,38 @@ onBeforeUnmount(() => {
 .reading-tool:active {
   background: var(--control-bg-pressed);
 }
+/* 独立模式切换主按钮（阅读 → 编辑）：高对比实心胶囊 + 分隔线独立成区，
+   与编辑态顶栏最左「阅读模式」同位同形，桌面与移动端均一眼可辨 */
+.reading-tool.back {
+  padding: 0 13px;
+  gap: 6px;
+  border-color: transparent;
+  background: var(--action-solid);
+  color: var(--on-action-solid);
+  font-size: var(--font-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  transition: background-color var(--motion-fast) var(--ease-standard),
+    transform var(--motion-fast) var(--ease-enter);
+}
+.reading-tool.back:hover {
+  border-color: transparent;
+  background: var(--action-solid-hover);
+  color: var(--on-action-solid);
+  transform: translateY(-0.5px);
+}
+.reading-tool.back:active {
+  background: var(--action-solid-pressed);
+  color: var(--on-action-solid);
+  transform: scale(var(--press-scale));
+}
+.reading-mode-sep {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+}
 /* 双链跳转后的返回入口：跟随工具栏，与「返回编辑」区分开图标与文案 */
 .back-page {
   border-color: var(--control-border);
@@ -2963,17 +3002,17 @@ onBeforeUnmount(() => {
     gap: 7px 8px;
     padding: 8px 10px;
   }
-  /* 手机档的「返回编辑」必须带文案并提一档强调：只给一个 36×34 的无标签箭头，
-     读者认不出这是唯一的退出入口（对照编辑态那个带文案的「沉浸阅读」入口） */
+  /* 手机档的「进入编辑」延续桌面高对比实心主按钮，图标 + 清晰文字一眼可辨 */
   .back {
     order: 1;
     width: auto;
     padding: 0 12px;
-    border-color: var(--control-border);
-    background: var(--control-bg);
-    color: var(--text);
+    border-color: transparent;
+    background: var(--action-solid);
+    color: var(--on-action-solid);
     font-weight: 600;
   }
+  .reading-mode-sep { display: none; }
   .outline-tool { order: 2; padding: 0 12px; }
   .theme-tool {
     order: 3;

@@ -30,12 +30,13 @@ test('收纳顺序：低频先进面板，标题/加粗/斜体/引用/列表/链
   const editor = readSrc('components/MarkdownEditor.vue');
   const order = editor.match(/const TOOLBAR_COLLAPSE_ORDER = \[([\s\S]*?)\];/);
   assert.ok(order, '缺 TOOLBAR_COLLAPSE_ORDER');
-  for (const type of ['strike', 'check', 'ordered-list', 'table', 'code', 'inline-code', 'undo', 'redo', 'engram-outline', 'reading', 'engram-fullscreen', 'edit-mode', 'wikilink', 'engram-ai']) {
+  for (const type of ['strike', 'check', 'ordered-list', 'table', 'code', 'inline-code', 'undo', 'redo', 'engram-outline', 'engram-fullscreen', 'edit-mode', 'wikilink', 'engram-ai']) {
     assert.match(order[1], new RegExp("'" + type + "'"), '收纳顺序缺 ' + type);
   }
   for (const keep of ['headings', 'bold', 'italic', 'quote', "'list'", "'link'"]) {
     assert.doesNotMatch(order[1], new RegExp("'" + keep.replace(/'/g, '') + "'"), keep + ' 是主写作入口，不该被收纳');
   }
+  assert.doesNotMatch(editor, /readingToolbarItem/, '阅读模式切换已独立到编辑顶栏，不再藏在格式工具栏里');
 });
 
 test('桌面工具栏单行不换行，溢出可见（下拉面板不能被裁）', () => {

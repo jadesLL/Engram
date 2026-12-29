@@ -60,7 +60,7 @@
         </template>
       </ReadingPreview>
 
-      <!-- 顶部条：Wiki / 分区 / 标题 面包屑 + 常驻保存状态。
+      <!-- 顶部条：独立「阅读模式」主按钮 + 面包屑 + 常驻保存状态。
            窄正文（抽屉 dock / 文件树展开）时低频项收进右侧 ⋯ 菜单，顶栏尺寸与文案不变 -->
       <div
         v-show="!app.readingMode && !pageError"
@@ -68,6 +68,17 @@
         :class="`topbar-${topbarMenuMode}`"
         data-tip-chrome
       >
+        <button
+          class="topbar-mode-switch"
+          type="button"
+          aria-label="切换到阅读模式"
+          v-tooltip="'切换到阅读模式'"
+          @click="enterReading"
+        >
+          <Icon name="book-open" :size="14" />
+          <span>阅读模式</span>
+        </button>
+        <span class="topbar-mode-sep" aria-hidden="true"></span>
         <nav class="crumb">
           <template v-for="(d, i) in crumbDirs" :key="i">
             <span v-if="i" class="crumb-sep">/</span>
@@ -354,7 +365,6 @@
           @save="save(true)"
           @open-wikilink="openWikilink"
           @mode-change="(m: 'ir' | 'sv') => app.setEditorMode(m)"
-          @enter-reading="enterReading"
           @toggle-fullscreen="toggleFullscreen"
           @toggle-outline="toggleOutline"
           @outline-change="onOutlineChange"
@@ -2376,10 +2386,48 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 8px 0 14px;
+  padding: 0 8px 0 6px;
   border-radius: var(--radius);
   font-size: var(--font-sm);
   color: var(--text-faint);
+}
+/* 独立模式切换主按钮（编辑 → 阅读）：从格式工具栏抽离到顶栏最左，与阅读态「进入编辑」同位同形，
+   图标 + 清晰文字，桌面与移动端均常驻可见，不随宽度收进 ⋯ 菜单 */
+.topbar-mode-switch {
+  flex: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: var(--action-solid);
+  color: var(--on-action-solid);
+  font: inherit;
+  font-size: var(--font-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard),
+    transform var(--motion-fast) var(--ease-enter);
+}
+.topbar-mode-switch:hover {
+  background: var(--action-solid-hover);
+  transform: translateY(-0.5px);
+}
+.topbar-mode-switch:active {
+  background: var(--action-solid-pressed);
+  transform: scale(var(--press-scale));
+}
+.topbar-mode-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  background: var(--border);
 }
 .crumb {
   display: flex;
@@ -2634,7 +2682,7 @@ button.save-state.dirty:hover { color: var(--accent-text); }
   .autosave-toggle em { display: none; }
   .topbar-back span { display: none; }
   /* 窄屏悬浮条贴边：18px 外边距在手机上太浪费 */
-  .editor-topbar { left: 10px; right: 10px; padding: 0 6px 0 10px; }
+  .editor-topbar { left: 10px; right: 10px; padding: 0 6px; }
   .statusbar { left: 10px; }
 }
 
@@ -3201,9 +3249,11 @@ button.save-state.dirty:hover { color: var(--accent-text); }
 
 
 @media (max-width: 768px) {
-  .editor-topbar { height: 40px; padding: 0 6px 0 10px; left: 10px; right: 10px; }
+  .editor-topbar { height: 40px; padding: 0 6px; gap: 8px; left: 10px; right: 10px; }
+  .topbar-mode-switch { padding: 0 10px; }
+  .topbar-mode-sep { display: none; }
   /*
-   * 手机顶栏空间只够三样东西：标题、宽度、保存态。面包屑的目录段（Wiki / 实体 / 项目…）
+   * 手机顶栏空间留给：独立「阅读模式」主按钮、标题、保存态与 ⋯。面包屑的目录段（Wiki / 实体 / 项目…）
    * 在手机上全是省略号，既读不出来又挤掉标题——只留当前标题（2026-09-29 巡检）。
    * 「已保存」也不再允许折行（旧版被挤成「已保 / 存」两行）。
    */
@@ -3426,5 +3476,14 @@ button.save-state.dirty:hover { color: var(--accent-text); }
 
   /* 欢迎页：手机上大问候收一档 */
   .welcome-greeting { font-size: 24px; }
+}
+
+/* 触屏设备：保持 40px 顶栏高度不侵占正文，同时用伪元素把「阅读模式」热区扩到 ≥44px */
+@media (hover: none) and (pointer: coarse) {
+  .topbar-mode-switch::after {
+    content: '';
+    position: absolute;
+    inset: -8px -4px;
+  }
 }
 </style>
