@@ -1,11 +1,11 @@
 /**
- * 安卓端「退到后台后还能再同步 10 分钟」的界面模型（纯逻辑，单测覆盖）。
+ * 移动端「退到后台后还能再同步 10 分钟」的界面模型（纯逻辑，单测覆盖）。
  *
- * 原生侧（mobile/android/.../SyncEngine + SyncGraceService）在退到后台时给一轮同步一个有上限的
- * 宽限窗口，用前台服务（dataSync 类型）+ 唤醒锁保活；一轮收敛、到点或回到前台立即停止。
- * 窗口内要两枚运行时权限——通知（前台服务通知，Android 13+）与电池优化豁免（Doze / 厂商省电会
- * 冻结后台进程）。两枚都由原生在每次回到前台时主动申请，这里只把 `/api/sync/status` 的
- * `background` 字段翻译成可读文案。
+ * 原生侧在退到后台时给一轮同步一个有上限的宽限窗口：安卓用前台服务（dataSync 类型）+ 唤醒锁，
+ * 鸿蒙用 dataTransfer 长时任务保活；一轮收敛、到点或回到前台立即停止。安卓窗口内要两枚运行时
+ * 权限——通知（前台服务通知，Android 13+）与电池优化豁免（Doze / 厂商省电会冻结后台进程），
+ * 由原生在每次回到前台时主动申请；鸿蒙用系统长时任务通知，不额外要运行时权限。这里只把
+ * `/api/sync/status` 的 `background` 字段翻译成可读文案。
  *
  * 桌面 / Docker 端没有这个字段（也没有后台同步这个概念）：`backgroundSyncView` 返回 null，
  * 界面整块隐藏（与 biometric / systemInsets 同一套降级口径）。
@@ -22,7 +22,7 @@ export interface BackgroundSyncPermissionsState {
 }
 
 export interface BackgroundSyncState {
-  /** 只有 Android 本地端会报 true；桌面 / Docker 无此字段 */
+  /** 只有安卓 / 鸿蒙本地端会报 true；桌面 / Docker 无此字段 */
   supported?: boolean;
   /** 已绑定中枢且同步开着（没绑定时窗口不会开，卡片只作说明） */
   enabled?: boolean;

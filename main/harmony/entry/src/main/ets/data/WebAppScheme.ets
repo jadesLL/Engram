@@ -8,7 +8,7 @@ import { LocalStore } from './LocalStore';
 import { Session } from './Session';
 import { Prefs } from './Prefs';
 import { HubClient, HubError } from './HubClient';
-import { SyncService } from './SyncService';
+import { SyncService, SyncBackgroundState } from './SyncService';
 import { SyncLog } from './SyncLog';
 import { normalizeHubUrl, parseInviteLink } from './AppLinks';
 import { FileMeta, PageDetail, PageMeta, InboxCounts, InboxItem, TrashRestoreResult } from './Models';
@@ -273,6 +273,7 @@ interface SyncStatusBody {
   lastSyncAt: string;
   lastError: string;
   categories: Record<string, boolean>;
+  background: SyncBackgroundState;
 }
 
 interface SyncJoinBody {
@@ -2025,6 +2026,8 @@ export class WebAppScheme {
   /** 本机写入落盘后合并成一轮推送：网页保存/上传/删除不该等下一次回前台才同步。 */
   private scheduleSync(): void {
     if (Repo.session.mode !== 'member') return;
+    // 3 秒防抖还没到就切到后台时，Native 侧也要知道还有待推工作（否则不会申请后台宽限）
+    SyncService.markPendingWork();
     if (this.syncTimer >= 0) clearTimeout(this.syncTimer);
     this.syncTimer = setTimeout((): void => {
       this.syncTimer = -1;
@@ -2070,7 +2073,8 @@ export class WebAppScheme {
     running: state === 'syncing',
     lastSyncAt: lastSyncAt,
     lastError: state === 'error' ? detail : '',
-    categories: await SyncService.syncCategories()
+    categories: await SyncService.syncCategories(),
+    background: SyncService.backgroundState()
   };
   return payload;
 }
