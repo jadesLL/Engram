@@ -48,10 +48,19 @@
       <span id="win-titlebar-slot" class="win-titlebar-slot"></span>
     </template>
     <span v-else class="win-titlebar-spacer"></span>
-    <span v-if="hasWindowControls" class="win-titlebar-controls">
+    <span v-if="hasWindowControls" class="win-titlebar-controls" :class="{ 'has-sep': !isLoginPage }">
       <button class="win-ctrl-btn" type="button" aria-label="最小化" @click="minimizeWindow">
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <path d="M1 5.5h8" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges" />
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 14 14"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.45"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <path d="M3.25 7.25h7.5" />
         </svg>
       </button>
       <button
@@ -60,31 +69,47 @@
         :aria-label="isMaximized ? '向下还原' : '最大化'"
         @click="toggleMaximizeWindow"
       >
-        <svg v-if="isMaximized" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <path
-            d="M2.5 2.5V1.5h6v6h-1M1.5 2.5h6v6h-6z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1"
-            shape-rendering="crispEdges"
-          />
+        <svg
+          v-if="isMaximized"
+          width="14"
+          height="14"
+          viewBox="0 0 14 14"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.45"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="2.25" y="4.25" width="7.25" height="7.25" rx="1.7" />
+          <path d="M4.75 4.25V3.75a1.5 1.5 0 0 1 1.5-1.5h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-.75" />
         </svg>
-        <svg v-else width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <rect
-            x="1.5"
-            y="1.5"
-            width="7"
-            height="7"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1"
-            shape-rendering="crispEdges"
-          />
+        <svg
+          v-else
+          width="14"
+          height="14"
+          viewBox="0 0 14 14"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.45"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="2.75" y="2.75" width="8.5" height="8.5" rx="2.1" />
         </svg>
       </button>
       <button class="win-ctrl-btn win-ctrl-close" type="button" aria-label="关闭" @click="closeWindow">
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.1" />
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 14 14"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.48"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <path d="M3.6 3.6l6.8 6.8M10.4 3.6l-6.8 6.8" />
         </svg>
       </button>
     </span>

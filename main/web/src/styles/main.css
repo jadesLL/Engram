@@ -477,46 +477,72 @@ html.desktop-frame.ui-zoomed .win-titlebar {
 .win-titlebar.has-win-controls {
   padding-right: 0;
 }
+/* 居中圆角瓷片（方案 B）：与标题栏 24–28px 控件韵律对齐，悬停浮现 1px 发丝细框 */
 .win-titlebar-controls {
   display: flex;
-  align-items: stretch;
-  align-self: stretch;
+  align-items: center;
+  gap: 4px;
   flex: none;
   margin-left: 4px;
+  padding: 0 9px 0 0;
+  position: relative;
   -webkit-app-region: no-drag;
 }
+.win-titlebar-controls.has-sep {
+  padding-left: 11px;
+}
+.win-titlebar-controls.has-sep::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 1px;
+  height: 16px;
+  transform: translateY(-50%);
+  background: var(--border);
+}
 .win-ctrl-btn {
-  width: 46px;
-  height: 100%;
+  width: 32px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 0;
-  border-radius: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
-  color: var(--text);
+  color: var(--text-secondary);
   cursor: pointer;
   -webkit-app-region: no-drag;
-  transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+  transition:
+    background var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    transform var(--motion-fast) var(--ease-standard);
 }
 .win-ctrl-btn:hover {
-  background: var(--bg-hover);
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--text);
 }
 .win-ctrl-btn:active {
   background: var(--control-bg-pressed);
+  border-color: var(--border-strong);
+  transform: scale(0.95);
 }
 .win-ctrl-btn.win-ctrl-close:hover {
-  background: #c42b1c;
-  color: #ffffff;
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+  color: var(--danger);
 }
 .win-ctrl-btn.win-ctrl-close:active {
-  background: #b02517;
-  color: #ffffff;
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-action-solid);
 }
 .win-ctrl-btn:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline-offset: 1px;
 }
 .win-titlebar svg { flex-shrink: 0; }
 
@@ -1171,6 +1197,9 @@ html.kb-open .content {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  .win-ctrl-btn:active {
+    transform: none;
   }
 }
 
