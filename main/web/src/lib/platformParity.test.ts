@@ -270,6 +270,20 @@ test('鸿蒙原始资料分档：section=doc 合并根目录历史文档，与�
   assert.match(listFiles, /this\.isRawRootFile\(f\.path\)/, '文档分类没有按根目录历史文件口径筛选');
   assert.match(listFiles, /f\.legacy = true/, '根目录历史资料没有 legacy 标记');
   assert.match(local, /private isRawRootFile\(rel: string\): boolean/, '缺少根目录历史文件判定');
+  assert.match(listFiles, /this\.sortFilesDesc\(/, '原始资料列表合并后未按更新时间倒序对齐服务端');
+});
+
+test('鸿蒙 Markdown 解析：同时剥离 YAML 单引号与双引号，并清洗老库残留的带引号时间', () => {
+  const local = readMain('harmony/entry/src/main/ets/data/LocalStore.ets');
+  const strip = braceBody(local, 'private stripYamlQuotes(raw: string): string');
+  assert.match(strip, /startsWith\('"'\)\s*&&\s*trimmed\.endsWith\('"'\)/, '缺少双引号剥离');
+  assert.match(strip, /startsWith\("'"\)\s*&&\s*trimmed\.endsWith\("'"\)/, '缺少单引号剥离：gray-matter 单引号时间戳会变 NaN 导致按创建时间排序沉底');
+  const parse = braceBody(local, 'private parseMarkdown(text: string): ParsedPage');
+  assert.match(parse, /this\.stripYamlQuotes\(/, 'parseMarkdown 未复用 stripYamlQuotes');
+  const cleanDate = braceBody(local, 'private cleanDateValue(raw: string): string');
+  assert.match(cleanDate, /this\.stripYamlQuotes\(/, 'cleanDateValue 未循环剥离嵌套引号');
+  const init = braceBody(local, 'private async initInternal(context: common.Context): Promise<void>');
+  assert.match(init, /await this\.repairQuotedPageFields\(\);/, '启动初始化未清洗旧库里带单引号的时间字段');
 });
 
 test('鸿蒙同步内容：状态返回 categories、config 能保存，同步引擎按分类过滤', () => {

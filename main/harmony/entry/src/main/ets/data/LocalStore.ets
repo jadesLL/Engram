@@ -52,6 +52,15 @@ interface InboxStatusCacheRow {
   updatedAt: number;
 }
 
+interface QuotedPageRow {
+  path: string;
+  title: string;
+  type: string;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 const INBOX_STATUS_CACHE_KEY: string = 'sync_inbox_status';
 
 const RAW_ROOT: string = '原始资料';
@@ -124,6 +133,9 @@ export class LocalStore {
     };
     this.store = await relationalStore.getRdbStore(context, config);
     await this.createSchema();
+    // 升级自旧版时，历史同步落库的页面可能带着 YAML 单引号时间戳（如 '2026-...'），
+    // 仅靠 scan_state 不会重扫未改动的磁盘文件，启动前先做一次幂等清洗。
+    await this.repairQuotedPageFields();
     // 扫描不再阻塞启动：已有索引直接进应用，后台增量补齐；首次启动由调用方先扫一次。
     this.ready = true;
   }
@@ -1196,19 +1208,20 @@ export class LocalStore {
     const file = this.brain + '/' + path;
     if (!fs.accessSync(this.dirName(file))) fs.mkdirSync(this.dirName(file), true);
     this.atomicWrite(file, content);
+    const stat = fs.statSync(file);
     const parsed = this.parseMarkdown(content);
-    const id = parsed.fields.get('id');
-    const title = parsed.fields.get('标题') ?? parsed.fields.get('title') ?? this.baseName(path);
-    const type = parsed.fields.get('类型') ?? parsed.fields.get('type') ?? (path.startsWith('Wiki/概念/') ? 'concept' : 'note');
+    const id = this.firstField(parsed.fields, ['id']);
+    const title = this.firstField(parsed.fields, ['标题', 'title']) || this.baseName(path);
+    const type = this.firstField(parsed.fields, ['类型', 'type']) || (path.startsWith('Wiki/概念/') ? 'concept' : 'note');
     const tags = this.normalizeTags(parsed.fields.get('标签') ?? parsed.fields.get('tags') ?? '[]');
-    const summary = parsed.fields.get('摘要') ?? parsed.fields.get('summary') ?? '';
-    const created = parsed.fields.get('创建日期') ?? parsed.fields.get('created') ?? new Date().toISOString();
-    const updated = parsed.fields.get('更新日期') ?? parsed.fields.get('updated') ?? new Date().toISOString();
-    await this.indexPage(path, id === undefined || id === '' ? util.generateRandomUUID(true) : id,
+    const summary = this.firstField(parsed.fields, ['摘要', 'summary']);
+    const updated = this.cleanDateValue(this.firstField(parsed.fields, ['更新日期', 'updated'])) ||
+      new Date(stat.mtime * 1000).toISOString();
+    const created = this.cleanDateValue(this.firstField(parsed.fields, ['创建日期', 'created'])) || updated;
+    await this.indexPage(path, id === '' ? util.generateRandomUUID(true) : id,
       title, type, tags, summary,
       parsed.body, created, updated, this.countWords(parsed.body), revision);
     this.invalidateAdoptedSourceCacheIfNeeded(path);
-    const stat = fs.statSync(file);
     await this.saveScanStamp({ rel: path, mtime: stat.mtime, size: stat.size });
   }
 
@@ -1224,17 +1237,19 @@ export class LocalStore {
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [oldPath]);
     const lower = newPath.toLowerCase();
     const isPage = !newPath.startsWith('收集箱/') && (lower.endsWith('.md') || lower.endsWith('.markdown'));
+    const stat = fs.statSync(dest);
     if (isPage) {
       const raw = this.readText(dest);
       const parsed = this.parseMarkdown(raw);
-      const id = parsed.fields.get('id');
-      const title = parsed.fields.get('标题') ?? parsed.fields.get('title') ?? this.baseName(newPath);
-      const type = parsed.fields.get('类型') ?? parsed.fields.get('type') ?? (newPath.startsWith('Wiki/概念/') ? 'concept' : 'note');
+      const id = this.firstField(parsed.fields, ['id']);
+      const title = this.firstField(parsed.fields, ['标题', 'title']) || this.baseName(newPath);
+      const type = this.firstField(parsed.fields, ['类型', 'type']) || (newPath.startsWith('Wiki/概念/') ? 'concept' : 'note');
       const tags = this.normalizeTags(parsed.fields.get('标签') ?? parsed.fields.get('tags') ?? '[]');
-      const summary = parsed.fields.get('摘要') ?? parsed.fields.get('summary') ?? '';
-      const created = parsed.fields.get('创建日期') ?? parsed.fields.get('created') ?? new Date().toISOString();
-      const updated = parsed.fields.get('更新日期') ?? parsed.fields.get('updated') ?? new Date().toISOString();
-      await this.indexPage(newPath, id === undefined || id === '' ? util.generateRandomUUID(true) : id,
+      const summary = this.firstField(parsed.fields, ['摘要', 'summary']);
+      const updated = this.cleanDateValue(this.firstField(parsed.fields, ['更新日期', 'updated'])) ||
+        new Date(stat.mtime * 1000).toISOString();
+      const created = this.cleanDateValue(this.firstField(parsed.fields, ['创建日期', 'created'])) || updated;
+      await this.indexPage(newPath, id === '' ? util.generateRandomUUID(true) : id,
         title, type, tags, summary, parsed.body, created, updated, this.countWords(parsed.body), revision);
     } else {
       await this.indexFile(newPath, '');
@@ -1242,7 +1257,6 @@ export class LocalStore {
     await this.remapSourcePaths(oldPath, newPath);
     this.invalidateAdoptedSourceCacheIfNeeded(oldPath);
     this.invalidateAdoptedSourceCacheIfNeeded(newPath);
-    const stat = fs.statSync(dest);
     await this.saveScanStamp({ rel: newPath, mtime: stat.mtime, size: stat.size });
     return true;
   }
@@ -1320,16 +1334,26 @@ export class LocalStore {
       out.push(f);
     }
     if (target === undefined || target === '') {
-      return out.filter((f: FileMeta): boolean => f.path.startsWith('原始资料/'));
+      return this.sortFilesDesc(out.filter((f: FileMeta): boolean => f.path.startsWith('原始资料/')));
     }
     const targetPrefix = target + '/';
-    return out.filter((f: FileMeta): boolean => {
+    const filtered = out.filter((f: FileMeta): boolean => {
       if (f.path.startsWith(targetPrefix)) return true;
       if (includeLegacyDocs && this.isRawRootFile(f.path)) {
         f.legacy = true;
         return true;
       }
       return false;
+    });
+    return this.sortFilesDesc(filtered);
+  }
+
+  /** 与服务端 /api/files/list 对齐：默认按更新时间倒序返回，避免非侧栏调用方拿到混合顺序。 */
+  private sortFilesDesc(list: FileMeta[]): FileMeta[] {
+    return list.sort((a: FileMeta, b: FileMeta): number => {
+      const diff = this.parseTimeMs(b.updated_at) - this.parseTimeMs(a.updated_at);
+      if (diff !== 0) return diff;
+      return b.updated_at.localeCompare(a.updated_at);
     });
   }
 
@@ -1887,15 +1911,16 @@ export class LocalStore {
     const abs = this.brain + '/' + rel;
     const parsed = this.parseMarkdown(this.readText(abs));
     const fields = parsed.fields;
-    let id = fields.get('id') ?? '';
+    let id = this.firstField(fields, ['id']);
     const fileTitle = this.baseName(rel);
-    let title = fields.get('标题') ?? fields.get('title') ?? fileTitle;
+    let title = this.firstField(fields, ['标题', 'title']) || fileTitle;
     if (title.trim() === '') title = fileTitle;
-    let type = fields.get('类型') ?? fields.get('type') ?? (rel.startsWith('Wiki/概念/') ? 'concept' : 'note');
+    let type = this.firstField(fields, ['类型', 'type']) || (rel.startsWith('Wiki/概念/') ? 'concept' : 'note');
     const tags = this.normalizeTags(fields.get('标签') ?? fields.get('tags') ?? '[]');
-    let created = fields.get('创建日期') ?? fields.get('created') ?? new Date().toISOString();
     const stat = fs.statSync(abs);
-    let updated = fields.get('更新日期') ?? fields.get('updated') ?? new Date(stat.mtime * 1000).toISOString();
+    let updated = this.cleanDateValue(this.firstField(fields, ['更新日期', 'updated'])) ||
+      new Date(stat.mtime * 1000).toISOString();
+    let created = this.cleanDateValue(this.firstField(fields, ['创建日期', 'created'])) || updated;
     const existing = await this.requireStore().querySql(
       'SELECT sync_revision FROM pages WHERE path=?', [rel]);
     let revision = 0;
@@ -1912,8 +1937,66 @@ export class LocalStore {
       this.atomicWrite(abs, this.renderMarkdown(fields, parsed.body));
     }
     const words = this.countWords(parsed.body);
-    await this.indexPage(rel, id, title, type, tags, fields.get('摘要') ?? fields.get('summary') ?? '',
+    await this.indexPage(rel, id, title, type, tags, this.firstField(fields, ['摘要', 'summary']),
       parsed.body, created, updated, words, revision);
+  }
+
+  /**
+   * 幂等清洗旧版入库时未剥离 YAML 单引号/双引号的页面元数据：
+   * 服务端 gray-matter 写出的 `创建日期: '2026-...'` 此前会带着首尾单引号入库，
+   * 导致 Date.parse 返回 NaN、按创建时间/更新时间排序全部沉底。
+   */
+  private async repairQuotedPageFields(): Promise<void> {
+    const q1 = "'%";
+    const q2 = "%'";
+    const q3 = '"%';
+    const q4 = '%"';
+    const rows: QuotedPageRow[] = [];
+    const rs = await this.requireStore().querySql(
+      `SELECT path,title,type,summary,created_at,updated_at FROM pages
+       WHERE deleted=0 AND (
+         created_at LIKE ? OR created_at LIKE ? OR created_at LIKE ? OR created_at LIKE ? OR
+         updated_at LIKE ? OR updated_at LIKE ? OR updated_at LIKE ? OR updated_at LIKE ? OR
+         title LIKE ? OR title LIKE ? OR summary LIKE ? OR summary LIKE ?
+       )`,
+      [q1, q2, q3, q4, q1, q2, q3, q4, q1, q3, q1, q3]);
+    while (rs.goToNextRow()) {
+      rows.push({
+        path: rs.getString(0),
+        title: rs.getString(1),
+        type: rs.getString(2),
+        summary: rs.getString(3),
+        createdAt: rs.getString(4),
+        updatedAt: rs.getString(5)
+      });
+    }
+    rs.close();
+    if (rows.length === 0) return;
+    let repaired = 0;
+    for (const row of rows) {
+      const abs = this.brain + '/' + row.path;
+      if (this.absPathExists(abs)) {
+        try {
+          await this.indexPageFile(row.path, true);
+          repaired += 1;
+          continue;
+        } catch (e) {
+          // 磁盘读取失败时退回原地清洗数据库列
+        }
+      }
+      const cleanTitle = this.stripYamlQuotes(row.title) || row.title;
+      const cleanType = this.stripYamlQuotes(row.type) || row.type;
+      const cleanSummary = this.stripYamlQuotes(row.summary);
+      const cleanUpdated = this.cleanDateValue(row.updatedAt);
+      const cleanCreated = this.cleanDateValue(row.createdAt) || cleanUpdated;
+      await this.requireStore().executeSql(
+        'UPDATE pages SET title=?,type=?,summary=?,created_at=?,updated_at=? WHERE path=?',
+        [cleanTitle, cleanType, cleanSummary, cleanCreated, cleanUpdated, row.path]);
+      repaired += 1;
+    }
+    if (repaired > 0) {
+      console.info('[engram] repaired quoted page fields: ' + repaired.toString());
+    }
   }
 
   // ------------------------------------------------------------------
@@ -1921,25 +2004,71 @@ export class LocalStore {
   // ------------------------------------------------------------------
 
   private parseMarkdown(text: string): ParsedPage {
-    const result: ParsedPage = { fields: new Map<string, string>(), body: text.trim() };
-    if (!text.startsWith('---')) return result;
-    const first = text.indexOf('\n');
+    const normalized = text.replace(/\r\n/g, '\n');
+    const result: ParsedPage = { fields: new Map<string, string>(), body: normalized.trim() };
+    if (!normalized.startsWith('---')) return result;
+    const first = normalized.indexOf('\n');
     if (first < 0) return result;
-    const close = text.indexOf('\n---', first);
+    const close = normalized.indexOf('\n---', first);
     if (close < 0) return result;
-    const header = text.substring(first + 1, close);
-    const bodyStart = text.indexOf('\n', close + 1);
-    result.body = (bodyStart < 0 ? '' : text.substring(bodyStart + 1)).trim();
+    const header = normalized.substring(first + 1, close);
+    const bodyStart = normalized.indexOf('\n', close + 1);
+    result.body = (bodyStart < 0 ? '' : normalized.substring(bodyStart + 1)).trim();
     const lines = header.split('\n');
     for (const line of lines) {
+      // 跳过缩进子行（YAML 块列表如 `  - https://...`）与注释行，避免子行里的 `:` 污染顶层字段
+      if (line.length === 0 || line.startsWith(' ') || line.startsWith('\t') || line.startsWith('#')) {
+        continue;
+      }
       const idx = line.indexOf(':');
       if (idx <= 0) continue;
       const key = line.substring(0, idx).trim();
-      let value = line.substring(idx + 1).trim();
-      if (value.startsWith('"') && value.endsWith('"')) value = value.substring(1, value.length - 1);
+      const value = this.stripYamlQuotes(line.substring(idx + 1));
       result.fields.set(key, value);
     }
     return result;
+  }
+
+  /** 剥离 YAML 标量首尾双引号或单引号（服务端 gray-matter 写 ISO 日期默认用单引号）。 */
+  private stripYamlQuotes(raw: string): string {
+    const trimmed = raw.trim();
+    if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+      return trimmed.substring(1, trimmed.length - 1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    }
+    if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+      return trimmed.substring(1, trimmed.length - 1).replace(/''/g, "'");
+    }
+    return trimmed;
+  }
+
+  /**
+   * 清洗时间戳字段：循环剥离嵌套单/双引号。
+   * 旧版鸿蒙未剥单引号，回写 frontmatter 时会把 `'2026-...'` 再包一层双引号成 `"'2026-...'"`，
+   * 单次剥引号会残留内层单引号，必须循环剥净。
+   */
+  private cleanDateValue(raw: string): string {
+    let cur = raw.trim();
+    for (let i = 0; i < 4; i++) {
+      const next = this.stripYamlQuotes(cur);
+      if (next === cur) break;
+      cur = next;
+    }
+    return cur.replace(/^['"]+|['"]+$/g, '').trim();
+  }
+
+  private firstField(fields: Map<string, string>, keys: string[]): string {
+    for (const key of keys) {
+      const value = fields.get(key);
+      if (value !== undefined && value.trim() !== '') return value.trim();
+    }
+    return '';
+  }
+
+  private parseTimeMs(raw: string): number {
+    const cleaned = this.cleanDateValue(raw);
+    if (cleaned === '') return 0;
+    const ms = Date.parse(cleaned);
+    return Number.isNaN(ms) ? 0 : ms;
   }
 
   private renderMarkdown(fields: Map<string, string>, body: string): string {

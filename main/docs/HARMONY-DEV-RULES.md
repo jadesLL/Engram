@@ -98,6 +98,7 @@ AGC **只收 `.app`（App Pack）**，上传单个 `.hap` 会报「您上传的�
 - ArkTS `http` 在 `expectDataType: ARRAY_BUFFER` 下遇到 0 字节成功响应时，`result` 不是 `ArrayBuffer` 而是空串/空值：二进制下载要把空响应转成 `new ArrayBuffer(0)`（见 `HubClient.binary`），否则远端空文件会报「下载响应不是二进制」。
 - 网页层自建路由的响应必须对齐桌面契约：`POST /api/pages` 要返回 `{ meta }`（同 `savePage`），返回裸 `meta` 会让网页的 `data.meta.id` 取不到值——页面实际已创建，但界面停在首页不进编辑器。
 - 本机模式不显示同步状态小灰点；主题切换、布局切换后要复验挖孔、底栏、侧栏。
+- YAML frontmatter 的单引号必须一并剥离：服务端 `gray-matter` 写出的 ISO 时间戳默认包单引号（如 `创建日期: '2026-12-29T16:50:54.717Z'`），`LocalStore.parseMarkdown()` 若只剥双引号，会把带单引号的时间原样入库，导致 `Date.parse` 返回 `NaN`、新文档在「按创建时间/更新时间排序」时全部沉到列表底部；同时 `initInternal()` 需保留幂等的 `repairQuotedPageFields()` 清洗历史脏行。
 
 ## 7. 验收与提交
 
