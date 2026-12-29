@@ -36,11 +36,14 @@ export interface FileMeta {
   ext: string;
   size: number;
   updated_at: string;
+  created_at?: string;
   section?: string;
   /** 原始资料里的 Markdown 对应页面 id：有值时网页直接进编辑器而不是只读预览 */
   pageId?: string;
   /** 二级分类上线前留在 原始资料/ 根目录的历史资料：归入「文档」分组展示，磁盘不动 */
   legacy?: boolean;
+  /** 是否已在中枢提炼进知识库（对齐 server /api/files/list 与 Android LocalDatabase.files） */
+  distilled?: boolean;
 }
 
 export interface SearchHit {
@@ -103,7 +106,7 @@ export interface InboxItem {
   adoptedPath?: string | null;
   hint?: string;
   error?: string;
-  jobId?: string | null;
+  jobId?: string | number | null;
   assistantSessionId?: string | null;
   video?: InboxVideo | null;
 }

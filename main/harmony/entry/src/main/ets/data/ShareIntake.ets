@@ -48,6 +48,15 @@ export interface ShareIngestOptions {
   forceSaveAsNote?: boolean;
 }
 
+interface ShareUploadSavedEntry {
+  path?: string;
+  name?: string;
+}
+
+interface ShareUploadPayload {
+  saved?: ShareUploadSavedEntry[];
+}
+
 /** 单条分享项的落袋结果回执。 */
 export interface ShareIntakeOutcomeItem {
   name: string;
@@ -464,9 +473,20 @@ export class ShareIntake {
     const primaryUrl = analysis.primary !== null ? analysis.primary.url : item.uri;
     const markdown = buildCleanNoteMarkdown(title, item.text, primaryUrl);
 
-    if (Session.instance.mode === 'hub' && Session.instance.authed) {
+    if (ShareIntake.canUseHub()) {
       try {
-        const rel = await Repo.saveInboxText(title, markdown);
+        const filename = title.endsWith('.md') ? title : (title + '.md');
+        const replyText = await Repo.hub().uploadInbox(filename, markdown, 4500);
+        let rel = '收集箱/' + filename;
+        try {
+          const parsed = JSON.parse(replyText) as ShareUploadPayload;
+          if (parsed.saved !== undefined && Array.isArray(parsed.saved) && parsed.saved.length > 0) {
+            const first = parsed.saved[0];
+            if (first.path !== undefined && first.path !== '') rel = first.path;
+          }
+        } catch (parseErr) {
+          // 保留默认相对路径
+        }
         const name = rel.substring(rel.lastIndexOf('/') + 1);
         return {
           name: name,
@@ -477,14 +497,20 @@ export class ShareIntake {
           offlineQueued: false
         };
       } catch (e) {
+        const reason = e instanceof Error ? e.message : '中枢暂不可达';
+        hilog.info(DOMAIN, TAG, 'uploadInbox text fallback to local: %{public}s', reason);
         const rel = await LocalStore.instance.saveInboxText(title, markdown);
+        const queued = Session.instance.isMember();
+        if (queued) {
+          await LocalStore.instance.enqueue('file', rel);
+        }
         return {
           name: rel.substring(rel.lastIndexOf('/') + 1),
           path: rel,
           badge: '离线暂存',
-          detail: '中枢暂不可达，已暂存到本机收集箱',
+          detail: queued ? '中枢暂不可达，已暂存本机并将自动同步' : '中枢暂不可达，已暂存到本机收集箱',
           ok: true,
-          offlineQueued: true
+          offlineQueued: queued
         };
       }
     }

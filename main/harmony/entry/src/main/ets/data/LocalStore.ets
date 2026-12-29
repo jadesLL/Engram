@@ -4,6 +4,16 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { FileMeta, InboxItem, LocalStats, PageAsset, PageDetail, PageLinkRow, PageMeta, SearchHit, SyncLocalEntry, SyncLogRow, SyncOutboxItem, TrashRestoreResult, TrashRow, TreeNode } from './Models';
 import { parseVideoPlaceholder } from './ShareLinks';
+import {
+  InboxItemStatus,
+  INBOX_STATUS_ADOPTED,
+  INBOX_STATUS_CONVERTED,
+  INBOX_STATUS_PENDING,
+  inboxCapabilityOfExt,
+  inboxCategoryOfExt,
+  inboxHintOfCapability,
+  inboxStemKey
+} from './InboxStatusMerge';
 
 interface ParsedPage {
   fields: Map<string, string>;
@@ -25,6 +35,24 @@ interface WalkEntry {
   mtime: number;
   size: number;
 }
+
+interface InboxFileEntry {
+  name: string;
+  abs: string;
+  rel: string;
+  mtime: number;
+}
+
+interface InboxStatusCacheRow {
+  path: string;
+  status: string;
+  derivedPath: string | null;
+  adoptedPath: string | null;
+  error: string;
+  updatedAt: number;
+}
+
+const INBOX_STATUS_CACHE_KEY: string = 'sync_inbox_status';
 
 const RAW_ROOT: string = '原始资料';
 const DEFAULT_RAW_DIR: string = '原始资料/文档';
@@ -64,6 +92,8 @@ export class LocalStore {
   private context: common.Context | null = null;
   private ready: boolean = false;
   private initPromise: Promise<void> | null = null;
+  private adoptedSourceCacheKey: string = '';
+  private adoptedSourceCacheValue: Map<string, InboxFileEntry> = new Map<string, InboxFileEntry>();
   root: string = '';
   brain: string = '';
 
@@ -193,6 +223,8 @@ export class LocalStore {
     await db.executeSql(`CREATE TABLE IF NOT EXISTS page_revisions(
       path TEXT NOT NULL,revision INTEGER NOT NULL,content TEXT NOT NULL,ts TEXT NOT NULL,
       PRIMARY KEY(path,revision))`);
+    await db.executeSql(`CREATE TABLE IF NOT EXISTS evidence_snapshots(
+      path TEXT PRIMARY KEY,payload TEXT NOT NULL,distilled INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL)`);
     await db.executeSql(`CREATE TABLE IF NOT EXISTS file_extractions(
       path TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at TEXT NOT NULL)`);
     await db.executeSql(`CREATE TABLE IF NOT EXISTS sync_log(
@@ -449,7 +481,10 @@ export class LocalStore {
       new Date().toISOString(), wordCount, rev);
     if (newPath !== rel) {
       await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
+      await this.remapSourcePaths(rel, newPath);
     }
+    this.invalidateAdoptedSourceCacheIfNeeded(rel);
+    this.invalidateAdoptedSourceCacheIfNeeded(newPath);
     const savedStat = fs.statSync(this.brain + '/' + newPath);
     await this.saveScanStamp({ rel: newPath, mtime: savedStat.mtime, size: savedStat.size });
     const saved = await this.pageByPath(newPath);
@@ -470,6 +505,7 @@ export class LocalStore {
     this.moveFile(this.brain + '/' + rel, this.brain + '/' + newPath);
     await this.requireStore().executeSql('DELETE FROM pages WHERE path=?', [rel]);
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
+    await this.remapSourcePaths(rel, newPath);
     await this.indexPage(newPath, id, detail.meta.title, detail.meta.type,
       JSON.stringify(detail.meta.tags), detail.meta.summary, detail.content,
       detail.meta.created_at, new Date().toISOString(), detail.meta.word_count,
@@ -504,11 +540,8 @@ export class LocalStore {
     // 原始资料里的 md 同时会有 files 行：一起清，避免侧栏按文件口径又列出来
     await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [rel]);
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [rel]);
-    try {
-      await this.requireStore().executeSql('DELETE FROM file_extractions WHERE path=?', [rel]);
-    } catch (e) {
-      // 旧库没有该表时忽略
-    }
+    await this.purgePathLedger(rel);
+    this.invalidateAdoptedSourceCacheIfNeeded(rel);
   }
 
   async rawPage(path: string): Promise<string> {
@@ -550,13 +583,15 @@ export class LocalStore {
     this.moveFile(this.brain, backupOld);
     fs.mkdirSync(this.brain);
     this.copyTree(brainIn, this.brain);
-    for (const table of ['pages', 'files', 'scan_state', 'sync_outbox']) {
+    for (const table of ['pages', 'files', 'scan_state', 'sync_outbox', 'evidence_snapshots']) {
       try {
         await this.requireStore().executeSql('DELETE FROM ' + table);
       } catch (e) {
         // 表不存在时忽略
       }
     }
+    this.adoptedSourceCacheKey = '';
+    this.adoptedSourceCacheValue = new Map<string, InboxFileEntry>();
     await this.scanAll();
     try {
       fs.rmdirSync(backupOld);
@@ -707,11 +742,8 @@ export class LocalStore {
     }
     await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [clean]);
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [clean]);
-    try {
-      await this.requireStore().executeSql('DELETE FROM file_extractions WHERE path=?', [clean]);
-    } catch (e) {
-      // 旧库没有该表时忽略
-    }
+    await this.purgePathLedger(clean);
+    this.invalidateAdoptedSourceCacheIfNeeded(clean);
   }
 
   private async recordTrash(kind: string, originalPath: string, storedPath: string, size: number): Promise<void> {
@@ -866,9 +898,11 @@ export class LocalStore {
     }
     this.seedDirectories();
     for (const table of ['pages', 'files', 'search_tokens', 'trash', 'sync_outbox',
-      'page_revisions', 'file_extractions', 'scan_state']) {
+      'page_revisions', 'evidence_snapshots', 'file_extractions', 'scan_state']) {
       await this.requireStore().executeSql('DELETE FROM ' + table);
     }
+    this.adoptedSourceCacheKey = '';
+    this.adoptedSourceCacheValue = new Map<string, InboxFileEntry>();
     return count;
   }
 
@@ -884,7 +918,7 @@ export class LocalStore {
     if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
     await this.requireStore().executeSql(
       `DELETE FROM search_tokens WHERE ref_id IN (SELECT id FROM pages WHERE path LIKE 'AIWorks/log/%')`);
-    for (const table of ['pages', 'files', 'file_extractions', 'page_revisions', 'scan_state']) {
+    for (const table of ['pages', 'files', 'evidence_snapshots', 'file_extractions', 'page_revisions', 'scan_state']) {
       await this.requireStore().executeSql(`DELETE FROM ${table} WHERE path LIKE 'AIWorks/log/%'`);
     }
     return count;
@@ -1004,6 +1038,100 @@ export class LocalStore {
     await this.requireStore().executeSql('DELETE FROM pages WHERE path=?', [path]);
     await this.requireStore().executeSql('DELETE FROM files WHERE path=?', [path]);
     await this.requireStore().executeSql('DELETE FROM scan_state WHERE path=?', [path]);
+    await this.purgePathLedger(path);
+    this.invalidateAdoptedSourceCacheIfNeeded(path);
+  }
+
+  // ------------------------------------------------------------------
+  // 证据账本与已提炼标记（对齐 Android LocalDatabase evidence_snapshots）
+  // ------------------------------------------------------------------
+
+  async evidenceDistilled(path: string): Promise<boolean> {
+    if (path === '') return false;
+    const rs = await this.requireStore().querySql(
+      'SELECT distilled FROM evidence_snapshots WHERE path=?', [path]);
+    let ok = false;
+    if (rs.goToFirstRow()) ok = rs.getLong(0) === 1;
+    rs.close();
+    return ok;
+  }
+
+  async saveEvidence(path: string, payloadJson: string, distilled: boolean = true): Promise<void> {
+    if (path === '') return;
+    const values: relationalStore.ValuesBucket = {
+      'path': path,
+      'payload': payloadJson,
+      'distilled': distilled ? 1 : 0,
+      'updated_at': new Date().toISOString()
+    };
+    await this.requireStore().insert('evidence_snapshots', values,
+      relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+  }
+
+  async evidence(path: string): Promise<string> {
+    if (path === '') return '';
+    const rs = await this.requireStore().querySql(
+      'SELECT payload FROM evidence_snapshots WHERE path=?', [path]);
+    let payload = '';
+    if (rs.goToFirstRow()) payload = rs.getString(0);
+    rs.close();
+    return payload;
+  }
+
+  async distilledPaths(): Promise<Set<string>> {
+    const out = new Set<string>();
+    const rs = await this.requireStore().querySql(
+      'SELECT path FROM evidence_snapshots WHERE distilled=1');
+    while (rs.goToNextRow()) {
+      const p = rs.getString(0);
+      if (p !== '') out.add(p);
+    }
+    rs.close();
+    return out;
+  }
+
+  /** 只改已提炼标记，不抹掉已有账本正文（同 Android LocalDatabase.markDistilled）。 */
+  async markDistilled(path: string, distilled: boolean): Promise<void> {
+    if (path === '') return;
+    const now = new Date().toISOString();
+    await this.requireStore().executeSql(
+      'INSERT OR IGNORE INTO evidence_snapshots(path,payload,distilled,updated_at) VALUES(?,?,0,?)',
+      [path, '{}', now]);
+    await this.requireStore().executeSql(
+      'UPDATE evidence_snapshots SET distilled=?, updated_at=? WHERE path=?',
+      [distilled ? 1 : 0, now, path]);
+  }
+
+  private async purgePathLedger(path: string): Promise<void> {
+    if (path === '') return;
+    for (const table of ['evidence_snapshots', 'file_extractions', 'page_revisions']) {
+      try {
+        await this.requireStore().executeSql('DELETE FROM ' + table + ' WHERE path=?', [path]);
+      } catch (e) {
+        // 旧库缺表时忽略
+      }
+    }
+  }
+
+  async remapSourcePaths(oldPath: string, newPath: string): Promise<void> {
+    if (oldPath === '' || newPath === '' || oldPath === newPath) return;
+    for (const table of ['evidence_snapshots', 'file_extractions', 'page_revisions']) {
+      try {
+        await this.requireStore().executeSql(
+          'UPDATE OR IGNORE ' + table + ' SET path=? WHERE path=?', [newPath, oldPath]);
+        await this.requireStore().executeSql(
+          'DELETE FROM ' + table + ' WHERE path=?', [oldPath]);
+      } catch (e) {
+        // 旧库缺表时忽略
+      }
+    }
+  }
+
+  private invalidateAdoptedSourceCacheIfNeeded(path: string): void {
+    if (path.startsWith('原始资料/文档/')) {
+      this.adoptedSourceCacheKey = '';
+      this.adoptedSourceCacheValue = new Map<string, InboxFileEntry>();
+    }
   }
 
   fileExists(rel: string): boolean {
@@ -1059,6 +1187,7 @@ export class LocalStore {
     const path = this.brain + '/' + rel;
     this.atomicWriteBytes(path, data);
     await this.indexFile(rel, '');
+    this.invalidateAdoptedSourceCacheIfNeeded(rel);
     const stat = fs.statSync(path);
     await this.saveScanStamp({ rel: rel, mtime: stat.mtime, size: stat.size });
   }
@@ -1078,6 +1207,7 @@ export class LocalStore {
     await this.indexPage(path, id === undefined || id === '' ? util.generateRandomUUID(true) : id,
       title, type, tags, summary,
       parsed.body, created, updated, this.countWords(parsed.body), revision);
+    this.invalidateAdoptedSourceCacheIfNeeded(path);
     const stat = fs.statSync(file);
     await this.saveScanStamp({ rel: path, mtime: stat.mtime, size: stat.size });
   }
@@ -1109,6 +1239,9 @@ export class LocalStore {
     } else {
       await this.indexFile(newPath, '');
     }
+    await this.remapSourcePaths(oldPath, newPath);
+    this.invalidateAdoptedSourceCacheIfNeeded(oldPath);
+    this.invalidateAdoptedSourceCacheIfNeeded(newPath);
     const stat = fs.statSync(dest);
     await this.saveScanStamp({ rel: newPath, mtime: stat.mtime, size: stat.size });
     return true;
@@ -1143,22 +1276,28 @@ export class LocalStore {
       else return [];
     }
     const all = await this.allFiles();
+    const distilled = await this.distilledPaths();
     // 原始资料里的 Markdown 在本地被索引成 pages（知识库页面视角），但 web 的原始资料页
     // 按文件口径渲染；合并回来，和中枢 /api/files/list 的统计保持一致。
     // 同一路径可能同时有 files 行与 pages 行，必须按 path 去重，否则侧栏会出现两份同名资料；
     // 同时把页面 id 挂到 pageId，网页点资料才能直接进编辑器而不是只读预览。
     const pageIds = new Map<string, string>();
+    const pageCreated = new Map<string, string>();
     const pageFiles: FileMeta[] = [];
     if (target === undefined || target === '' || target.startsWith('原始资料')) {
       const rs = await this.requireStore().querySql(
-        `SELECT id,path,updated_at FROM pages WHERE deleted=0 AND path LIKE '原始资料/%'`);
+        `SELECT id,path,created_at,updated_at FROM pages WHERE deleted=0 AND path LIKE '原始资料/%'`);
       while (rs.goToNextRow()) {
         const id = rs.getString(0);
         const path = rs.getString(1);
+        const createdAt = rs.getString(2);
+        const updatedAt = rs.getString(3);
         pageIds.set(path, id);
+        if (createdAt !== '') pageCreated.set(path, createdAt);
         pageFiles.push({
           id: id, path: path, name: this.baseName(path), ext: this.extName(path),
-          size: 0, updated_at: rs.getString(2)
+          size: 0, updated_at: updatedAt, created_at: createdAt !== '' ? createdAt : updatedAt,
+          distilled: distilled.has(path)
         });
       }
       rs.close();
@@ -1171,6 +1310,13 @@ export class LocalStore {
       seen.add(f.path);
       const pid = pageIds.get(f.path);
       if (pid !== undefined) f.pageId = pid;
+      const created = pageCreated.get(f.path);
+      if (created !== undefined && created !== '') {
+        f.created_at = created;
+      } else if (f.created_at === undefined || f.created_at === '') {
+        f.created_at = f.updated_at;
+      }
+      f.distilled = distilled.has(f.path);
       out.push(f);
     }
     if (target === undefined || target === '') {
@@ -1251,10 +1397,31 @@ export class LocalStore {
     }
   }
 
-  async inboxItems(): Promise<InboxItem[]> {    const root = this.brain + '/收集箱';
+  async inboxItems(): Promise<InboxItem[]> {
+    const root = this.brain + '/收集箱';
     const out: InboxItem[] = [];
     this.collectInbox(root, '收集箱', out, 0);
-    out.sort((a: InboxItem, b: InboxItem): number => b.updated_at.localeCompare(a.updated_at));
+    const statuses = this.deriveInboxStatuses(out);
+    for (const item of out) {
+      const st = statuses.get(item.path);
+      if (st !== undefined) {
+        item.status = st.status;
+        item.derivedPath = st.derivedPath;
+        item.adoptedPath = st.adoptedPath;
+        item.error = st.error;
+      } else {
+        item.status = INBOX_STATUS_PENDING;
+        item.derivedPath = null;
+        item.adoptedPath = null;
+        item.error = '';
+      }
+    }
+    out.sort((a: InboxItem, b: InboxItem): number => {
+      const am = a.mtime === undefined ? 0 : a.mtime;
+      const bm = b.mtime === undefined ? 0 : b.mtime;
+      if (bm !== am) return bm - am;
+      return b.updated_at.localeCompare(a.updated_at);
+    });
     return out;
   }
 
@@ -1282,6 +1449,7 @@ export class LocalStore {
         this.collectInbox(abs, rel, out, depth + 1);
       } else {
         const ext = this.extName(name);
+        let videoInfo: boolean = false;
         const item: InboxItem = {
           path: rel,
           name: name,
@@ -1290,17 +1458,206 @@ export class LocalStore {
           ext: ext,
           updated_at: new Date(stat.mtime * 1000).toISOString(),
           mtime: stat.mtime * 1000,
-          kind: this.kindOfExt(ext)
+          kind: this.kindOfExt(ext),
+          category: inboxCategoryOfExt(ext),
+          status: INBOX_STATUS_PENDING,
+          derivedPath: null,
+          adoptedPath: null,
+          error: '',
+          jobId: null,
+          assistantSessionId: null
         };
         if (ext === 'md' || ext === 'markdown') {
           const video = parseVideoPlaceholder(this.readTextPreview(abs, 4096));
           if (video !== null) {
+            videoInfo = true;
             item.video = { platform: video.platform, title: video.title, link: video.link };
           }
         }
+        const cap = inboxCapabilityOfExt(ext, videoInfo);
+        item.capability = cap;
+        item.hint = inboxHintOfCapability(cap);
         out.push(item);
       }
     }
+  }
+
+  /**
+   * 本地磁盘状态推导（对齐 Android LocalDatabase.inboxStatusesInternal 与 server inboxDerived.ts）：
+   *  - 扫描 收集箱/转换结果/ 下的 md frontmatter「来源」→ derivedPath；
+   *  - 扫描 原始资料/文档/ 下的 md 按同名 stem 与 frontmatter「来源」反查 → adoptedPath；
+   *  - 有入库副本 → adopted；只有转换产物 → converted；都没有 → pending。
+   */
+  private deriveInboxStatuses(originals: InboxItem[]): Map<string, InboxItemStatus> {
+    const derivedBySource = new Map<string, InboxFileEntry>();
+    const derivedDir = this.brain + '/收集箱/转换结果';
+    const derivedEntries = this.listMarkdownEntries(derivedDir, '收集箱/转换结果');
+    for (const candidate of derivedEntries) {
+      const source = this.frontmatterSource(candidate.abs);
+      if (source === '') continue;
+      const current = derivedBySource.get(source);
+      if (current === undefined || candidate.mtime > current.mtime ||
+        (candidate.mtime === current.mtime && candidate.name > current.name)) {
+        derivedBySource.set(source, candidate);
+      }
+    }
+
+    const docDir = this.brain + '/原始资料/文档';
+    const docEntries = this.listMarkdownEntries(docDir, '原始资料/文档');
+    const adoptedByStem = new Map<string, InboxFileEntry[]>();
+    for (const candidate of docEntries) {
+      const stem = inboxStemKey(this.baseName(candidate.name));
+      const list = adoptedByStem.get(stem);
+      if (list !== undefined) list.push(candidate);
+      else adoptedByStem.set(stem, [candidate]);
+    }
+    let adoptedBySource: Map<string, InboxFileEntry> | null = null;
+
+    const out = new Map<string, InboxItemStatus>();
+    for (const original of originals) {
+      const rel = original.path;
+      const product = derivedBySource.get(rel);
+      const derivedPath = product !== undefined ? ('收集箱/转换结果/' + product.name) : null;
+      let adoptedCopy: InboxFileEntry | null = null;
+      if (product !== undefined) {
+        adoptedCopy = this.adoptedCopyFor(adoptedByStem, inboxStemKey(this.baseName(product.name)), rel);
+      }
+      if (adoptedCopy === null) {
+        if (adoptedBySource === null) {
+          adoptedBySource = this.adoptedSourceIndex(docDir, docEntries);
+        }
+        const fallback = adoptedBySource.get(rel);
+        if (fallback !== undefined) adoptedCopy = fallback;
+      }
+      const adoptedPath = adoptedCopy !== null ? adoptedCopy.rel : null;
+      const status = adoptedPath !== null
+        ? INBOX_STATUS_ADOPTED
+        : (derivedPath !== null ? INBOX_STATUS_CONVERTED : INBOX_STATUS_PENDING);
+      out.set(rel, {
+        path: rel,
+        status: status,
+        derivedPath: derivedPath,
+        adoptedPath: adoptedPath,
+        error: '',
+        updatedAt: 0,
+        artifactOnDisk: derivedPath !== null || adoptedPath !== null
+      });
+    }
+    return out;
+  }
+
+  private listMarkdownEntries(absDir: string, relDir: string): InboxFileEntry[] {
+    const out: InboxFileEntry[] = [];
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(absDir);
+    } catch (e) {
+      return out;
+    }
+    for (const name of names) {
+      if (name.startsWith('.')) continue;
+      const ext = this.extName(name);
+      if (ext !== 'md' && ext !== 'markdown') continue;
+      const abs = absDir + '/' + name;
+      try {
+        const stat = fs.statSync(abs);
+        if (!stat.isFile()) continue;
+        out.push({ name: name, abs: abs, rel: relDir + '/' + name, mtime: stat.mtime });
+      } catch (e) {
+        // 单文件读取失败跳过
+      }
+    }
+    return out;
+  }
+
+  private adoptedCopyFor(
+    copies: Map<string, InboxFileEntry[]>,
+    stem: string,
+    source: string
+  ): InboxFileEntry | null {
+    const list = copies.get(stem);
+    if (list === undefined || list.length === 0) return null;
+    const sorted = list.slice().sort((a: InboxFileEntry, b: InboxFileEntry): number =>
+      a.name.localeCompare(b.name));
+    for (const candidate of sorted) {
+      if (this.frontmatterSource(candidate.abs) === source) return candidate;
+    }
+    return null;
+  }
+
+  private adoptedSourceIndex(docDir: string, entries: InboxFileEntry[]): Map<string, InboxFileEntry> {
+    let dirMtime = 0;
+    try {
+      dirMtime = fs.statSync(docDir).mtime;
+    } catch (e) {
+      dirMtime = 0;
+    }
+    const key = dirMtime.toString() + ':' + entries.length.toString();
+    if (this.adoptedSourceCacheKey === key) return this.adoptedSourceCacheValue;
+    const built = new Map<string, InboxFileEntry>();
+    const sorted = entries.slice().sort((a: InboxFileEntry, b: InboxFileEntry): number =>
+      a.name.localeCompare(b.name));
+    for (const candidate of sorted) {
+      const source = this.frontmatterSource(candidate.abs);
+      if (!source.startsWith('收集箱/')) continue;
+      if (!built.has(source)) built.set(source, candidate);
+    }
+    this.adoptedSourceCacheKey = key;
+    this.adoptedSourceCacheValue = built;
+    return built;
+  }
+
+  private frontmatterSource(absPath: string): string {
+    const raw = this.readTextPreview(absPath, 4096);
+    if (raw === '' || !raw.startsWith('---')) return '';
+    const normalized = raw.replace(/\r\n/g, '\n');
+    const parsed = this.parseMarkdown(normalized);
+    const value = parsed.fields.get('来源') ?? parsed.fields.get('source') ?? '';
+    return value.trim();
+  }
+
+  /** 中枢收集箱状态的持久化缓存（settings 键 sync_inbox_status）：离线或瞬断时防降级。 */
+  async inboxStatusCache(): Promise<InboxItemStatus[]> {
+    const raw = await this.setting(INBOX_STATUS_CACHE_KEY);
+    if (raw === '') return [];
+    try {
+      const parsed = JSON.parse(raw) as InboxStatusCacheRow[];
+      if (!Array.isArray(parsed)) return [];
+      const out: InboxItemStatus[] = [];
+      for (const row of parsed) {
+        if (row === null || row === undefined || typeof row.path !== 'string' || row.path === '') continue;
+        const st = typeof row.status === 'string' && row.status !== '' ? row.status : INBOX_STATUS_PENDING;
+        const derived = typeof row.derivedPath === 'string' && row.derivedPath !== '' ? row.derivedPath : null;
+        const adopted = typeof row.adoptedPath === 'string' && row.adoptedPath !== '' ? row.adoptedPath : null;
+        out.push({
+          path: row.path,
+          status: st,
+          derivedPath: derived,
+          adoptedPath: adopted,
+          error: typeof row.error === 'string' ? row.error : '',
+          updatedAt: typeof row.updatedAt === 'number' ? row.updatedAt : 0,
+          artifactOnDisk: false
+        });
+      }
+      return out;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async saveInboxStatusCache(items: InboxItemStatus[], observedAt: number = Date.now()): Promise<void> {
+    const rows: InboxStatusCacheRow[] = [];
+    for (const item of items) {
+      rows.push({
+        path: item.path,
+        status: item.status,
+        derivedPath: item.derivedPath,
+        adoptedPath: item.adoptedPath,
+        error: item.error,
+        updatedAt: item.updatedAt > 0 ? item.updatedAt : observedAt
+      });
+    }
+    await this.setSetting(INBOX_STATUS_CACHE_KEY, JSON.stringify(rows));
   }
 
   async saveInboxText(name: string, content: string): Promise<string> {
@@ -1334,7 +1691,7 @@ export class LocalStore {
     if (fileRs.goToFirstRow()) files = fileRs.getLong(0);
     fileRs.close();
     const inboxRs = await this.requireStore().querySql(
-      "SELECT COUNT(*) FROM files WHERE deleted=0 AND path LIKE '收集箱/%'");
+      "SELECT COUNT(*) FROM files WHERE deleted=0 AND path LIKE '收集箱/%' AND path NOT LIKE '收集箱/转换结果/%'");
     let inbox = 0;
     if (inboxRs.goToFirstRow()) inbox = inboxRs.getLong(0);
     inboxRs.close();
