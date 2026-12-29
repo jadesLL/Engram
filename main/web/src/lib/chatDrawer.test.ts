@@ -25,35 +25,35 @@ const RAIL = CONTENT_RAIL_INSET;
 
 test('悬浮宽度上限 = min(窗口 70%, 给正文保底后的余量)', () => {
   assert.equal(FULL_SNAP_RATIO, 0.7);
-  // 1440 的 70% 是 1008，但扣掉图标栏与 420 正文后只剩 936
-  assert.equal(dockMaxWidth(1440, RAIL), 936);
-  // 窄窗口里正文保底优先：860 时卡片最多 356，正文 420
-  assert.equal(dockMaxWidth(860, RAIL), 356);
-  assert.equal(dockContentRoom(860, RAIL, 356), MIN_CONTENT_WITH_DOCK);
+  // 1440 的 70% 是 1008，但扣掉 52px 无缝图标栏与 420 正文后只剩 948
+  assert.equal(dockMaxWidth(1440, RAIL), 948);
+  // 窄窗口里正文保底优先：860 时卡片最多 368，正文 420
+  assert.equal(dockMaxWidth(860, RAIL), 368);
+  assert.equal(dockContentRoom(860, RAIL, 368), MIN_CONTENT_WITH_DOCK);
   // 上限永远不低于最小宽度
   assert.equal(dockMaxWidth(400, RAIL), MIN_DRAWER_WIDTH);
   assert.equal(dockMaxWidth(Number.NaN, RAIL), MIN_DRAWER_WIDTH);
 });
 
 test('dockMaxWidth 把知识库栏占位也算进去：三栏并排时卡片不能再吃掉正文', () => {
-  // 1440 窗口 + 280 侧栏：上限 648，正文仍有 420
+  // 1440 窗口 + 280 侧栏 + 52px 无缝左轨：上限 668，正文仍有 420
   const withSidebar = 280 + CONTENT_SIDEBAR_INSET;
-  assert.equal(dockMaxWidth(1440, withSidebar), 648);
-  assert.equal(dockContentRoom(1440, withSidebar, 648), MIN_CONTENT_WITH_DOCK);
+  assert.equal(dockMaxWidth(1440, withSidebar), 668);
+  assert.equal(dockContentRoom(1440, withSidebar, 668), MIN_CONTENT_WITH_DOCK);
 });
 
 test('clampDrawerWidth 收敛到 [320, 上限] 并取整', () => {
   assert.equal(clampDrawerWidth(461.4, 1440, RAIL), 461);
   assert.equal(clampDrawerWidth(100, 1440, RAIL), MIN_DRAWER_WIDTH);
-  assert.equal(clampDrawerWidth(2000, 1440, RAIL), 936);
+  assert.equal(clampDrawerWidth(2000, 1440, RAIL), 948);
   assert.equal(clampDrawerWidth(Number.NaN, 1440, RAIL), MIN_DRAWER_WIDTH);
 });
 
 test('默认宽度跟随窗口，且落在 360–520 与上限之内', () => {
   assert.equal(defaultDrawerWidth(1440, RAIL), 461);
   assert.equal(defaultDrawerWidth(2560, RAIL), 520);
-  // 860（桌面最小窗口）：默认 360 会超上限，让到 356，正文保住 420
-  assert.equal(defaultDrawerWidth(860, RAIL), 356);
+  // 860（桌面最小窗口）：扣掉 52px 无缝左轨后上限 368，默认 360 放得下，正文保住 ≥420
+  assert.equal(defaultDrawerWidth(860, RAIL), 360);
   assert.equal(defaultDrawerWidth(800, RAIL), MIN_DRAWER_WIDTH);
   // 窗口很窄时上限（70% / 正文保底）优先，不会越过满窗线
   assert.equal(defaultDrawerWidth(420, RAIL), MIN_DRAWER_WIDTH);
@@ -70,7 +70,7 @@ test('preferredDrawerWidth 只受 70% 约束，用来判断三栏放不放得下
 
 test('resolveDockWidth：有偏好用偏好，没有就跟随窗口', () => {
   assert.equal(resolveDockWidth(1440, 600, RAIL), 600);
-  assert.equal(resolveDockWidth(1440, 2000, RAIL), 936);
+  assert.equal(resolveDockWidth(1440, 2000, RAIL), 948);
   assert.equal(resolveDockWidth(1440, null, RAIL), defaultDrawerWidth(1440, RAIL));
   assert.equal(resolveDockWidth(1440, undefined, RAIL), defaultDrawerWidth(1440, RAIL));
   assert.equal(resolveDockWidth(1440, Number.NaN, RAIL), defaultDrawerWidth(1440, RAIL));

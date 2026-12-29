@@ -21,7 +21,7 @@
       'tabletop': tabletop,
       'tabletop-editor': tabletopEditorOpen,
     }"
-    :style="{ '--sidebar-width': sidebarWidth + 'px', '--chat-w': app.chatDockWidth + 'px', '--agent-preview-w': workspacePreviewOn ? AGENT_PREVIEW_W + 'px' : '0px' }"
+    :style="{ '--sidebar-width': sidebarWidth + 'px', '--fold-sidebar-w': foldSidebarWidth + 'px', '--chat-w': app.chatDockWidth + 'px', '--agent-preview-w': workspacePreviewOn ? AGENT_PREVIEW_W + 'px' : '0px' }"
   >
     <!-- 窄图标导航栏：提示一律贴按钮右侧（图标栏只有一列按钮，上/下都会压住相邻图标） -->
     <nav class="rail" aria-label="主导航">
@@ -126,9 +126,18 @@
             <ChatSessionPanel variant="sidebar" @new-session="newWorkspaceSession" />
           </template>
         </Sidebar>
+        <!-- 折叠屏 / 平板（medium）无接缝侧盖的右缘拖宽手柄：手指顺手一拉即可展宽至全屏 -->
+        <div
+          v-if="sizeClass === 'medium' && !app.sidebarFull"
+          class="fold-resizer"
+          role="separator"
+          aria-label="拖动调整目录宽度"
+          aria-orientation="vertical"
+          @pointerdown="startFoldResize"
+        />
       </aside>
     </transition>
-    <!-- 拖动分隔条：桌面端 232–420px，且不超过窗口宽度的 40%（满窗时目录已铺满，分隔条让位） -->
+    <!-- 拖动分隔条：桌面端 232–640px，且不超过窗口宽度的 60%（满窗时目录已铺满，分隔条让位） -->
     <div
       v-if="app.sidebarOpen && !sidebarOverlay && !app.sidebarFull"
       class="resizer"
@@ -565,8 +574,9 @@ async function pollJobs() {
 
 /* ===== 侧栏宽度拖拽 ===== */
 const MIN_SIDEBAR = 232;
-const MAX_SIDEBAR = 420;
-const DEFAULT_SIDEBAR = 280;
+const MAX_SIDEBAR = 640;
+const DEFAULT_SIDEBAR = 320;
+const MIN_FOLD_SIDEBAR = 320;
 const viewportWidth = ref(window.innerWidth);
 /*
  * 设备矩阵（2026-11 安卓改版）：按 lib/windowSizeClass 的 600 / 840 三档给壳层换骨架，
@@ -598,22 +608,22 @@ const tabletopEditorOpen = computed(() =>
   tabletop.value && route.path.startsWith('/page/') && !app.readingMode
 );
 /**
- * medium 双栏（2026-11 安卓改版）：目录抽屉打开时不再全屏遮罩，改成「常驻窄栏 + 内容并排」；
- * 关闭时回到单栏（rail 保持）。满窗目录（sidebar-full）仍独占正文。
+ * 折叠屏展开 / 平板（medium 600–839）：改用紧贴左轨的 0px 无缝大宽侧盖（默认 420–520px，
+ * 右缘可拖宽至满屏，正文不重排也不被压扁），不再启用旧的 280–340px 窄双栏挤压。
  */
-/**
- * medium 双栏的宽度门槛：600–719 只比手机宽一点，再切一条 280px 常驻栏后正文只剩 240px，
- * 两边都不好用；这段仍然走抽屉（抽屉展开后能盖住大部分屏幕），≥720 才并排。
- * 720 是「双栏最小可用宽度」而不是新的窗口尺寸档，不改 windowSizeClass 的 600/840。
- */
-const MEDIUM_TWO_PANE_MIN = 720;
-const mediumTwoPane = computed(() =>
-  sizeClass.value === 'medium'
-  && viewportWidth.value >= MEDIUM_TWO_PANE_MIN
-  && app.sidebarOpen
-  && !app.sidebarFull
-  && !tabletop.value
+const mediumTwoPane = computed(() => false);
+
+const foldSidebarMax = computed(() =>
+  Math.max(MIN_FOLD_SIDEBAR, viewportWidth.value - 52)
 );
+const foldSidebarDefault = computed(() =>
+  Math.min(foldSidebarMax.value, Math.max(420, Math.min(520, Math.floor(viewportWidth.value * 0.68))))
+);
+const customFoldWidth = ref<number | null>(null);
+const foldSidebarWidth = computed(() => {
+  const base = customFoldWidth.value ?? foldSidebarDefault.value;
+  return Math.min(foldSidebarMax.value, Math.max(MIN_FOLD_SIDEBAR, base));
+});
 
 /** 尺寸等级 / 桌面姿态变了：收掉浮层面板与未完成的下拉手势，避免跨形态留下无入口的浮层 */
 watch(tabletop, (on) => {
@@ -627,7 +637,7 @@ const chatDockOpen = computed(() =>
   app.chatDrawerOpen && app.chatDrawerMode === 'dock' && !sidebarOverlay.value
 );
 const sidebarMaxWidth = computed(() =>
-  Math.max(MIN_SIDEBAR, Math.min(MAX_SIDEBAR, Math.floor(viewportWidth.value * 0.4)))
+  Math.max(MIN_SIDEBAR, Math.min(MAX_SIDEBAR, Math.floor(viewportWidth.value * 0.6)))
 );
 
 function clampSidebarWidth(width: number) {
@@ -946,6 +956,29 @@ function startResize(e: MouseEvent) {
   window.addEventListener('mouseup', up);
   document.body.style.userSelect = 'none';
   document.body.style.cursor = 'col-resize';
+}
+
+function startFoldResize(e: PointerEvent) {
+  if (sizeClass.value !== 'medium' || app.sidebarFull) return;
+  e.preventDefault();
+  const target = e.currentTarget as HTMLElement | null;
+  target?.setPointerCapture?.(e.pointerId);
+  const startX = e.clientX;
+  const startW = foldSidebarWidth.value;
+  sidebarResizing.value = true;
+  const onMove = (ev: PointerEvent) => {
+    const next = Math.round(startW + (ev.clientX - startX));
+    customFoldWidth.value = Math.min(foldSidebarMax.value, Math.max(MIN_FOLD_SIDEBAR, next));
+  };
+  const onUp = () => {
+    sidebarResizing.value = false;
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
 }
 
 function resetSidebarWidth() {
@@ -1877,23 +1910,24 @@ onUnmounted(() => {
 }
 
 /*
- * 2026-11-17：图标栏从「一根拉满高度的玻璃条」改成上下两枚胶囊。
- * 原来 nav 组和底部动作之间只靠一个 flex spacer 撑开，中段空得像是断了一截；
- * 拆成两枚独立卡片后，空白变成有意的分组间隔：上面是导航，下面是全局动作与设置。
- * 外层的 .rail 只负责定位与贴边，玻璃材质落在 .rail-cluster 上。
+ * 无缝一体左轨（2026-12 方案 B）：
+ * 贴左通顶通底（52px），与右侧目录栏 0px 无缝连接，中间仅留 1px 发丝分隔线；
+ * 上下仍保留 rail-cluster-nav / rail-cluster-tools 语义分组。
  */
 .rail {
   position: absolute;
-  /* 安卓边到边：整条图标栏让开状态栏/导航栏（--safe-* 桌面端恒为 0，观感不变） */
-  top: calc(8px + var(--safe-top));
-  bottom: calc(8px + var(--safe-bottom));
-  left: calc(8px + var(--safe-left));
-  width: 44px;
+  top: var(--safe-top);
+  bottom: var(--safe-bottom);
+  left: var(--safe-left);
+  width: 52px;
+  padding: 10px 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  background: var(--sidebar-rail-material);
+  border-right: 1px solid var(--sidebar-glass-border);
   z-index: var(--z-chrome);
 }
 
@@ -1903,13 +1937,11 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 8px 5px;
-  border: 1px solid var(--sidebar-glass-border);
-  border-radius: 18px;
-  background: var(--sidebar-rail-material);
-  box-shadow: var(--sidebar-glass-shadow);
-  backdrop-filter: saturate(150%) blur(28px);
-  -webkit-backdrop-filter: saturate(150%) blur(28px);
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 /* 导航胶囊不参与拉伸；窗口很矮时由它自己收（按钮仍由触屏热区兜底） */
@@ -2043,25 +2075,53 @@ onUnmounted(() => {
 
 .sidebar {
   position: absolute;
-  top: calc(8px + var(--safe-top));
-  bottom: calc(8px + var(--safe-bottom));
-  left: calc(60px + var(--safe-left));
+  top: var(--safe-top);
+  bottom: var(--safe-bottom);
+  left: calc(52px + var(--safe-left));
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--sidebar-glass-border);
-  border-radius: 18px;
+  border: 0;
+  border-right: 1px solid var(--sidebar-glass-border);
+  border-radius: 0;
   background: var(--sidebar-material);
-  box-shadow: var(--sidebar-glass-shadow);
-  backdrop-filter: saturate(150%) blur(28px);
-  -webkit-backdrop-filter: saturate(150%) blur(28px);
+  box-shadow: none;
   z-index: var(--z-sidebar);
+}
+
+.fold-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: var(--z-resizer);
+}
+
+.fold-resizer::after {
+  content: '';
+  width: 4px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background var(--motion-fast) var(--ease-standard), height var(--motion-fast) var(--ease-standard);
+}
+
+.fold-resizer:hover::after,
+.fold-resizer:active::after {
+  height: 64px;
+  background: var(--sidebar-accent);
 }
 
 .resizer {
   position: absolute;
-  top: 18px;
-  bottom: 18px;
-  left: calc(60px + var(--sidebar-width) - 4px);
+  top: var(--safe-top);
+  bottom: var(--safe-bottom);
+  left: calc(52px + var(--sidebar-width) - 4px);
   width: 8px;
   cursor: col-resize;
   background: transparent;
@@ -2100,7 +2160,7 @@ onUnmounted(() => {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding-left: 64px;
+  padding-left: calc(52px + var(--safe-left));
   /*
    * 上下各让开系统栏：安卓边到边后 WebView 顶边就是屏幕顶边，正文不能顶到状态栏/导航栏
    * 底下（视图自己的 absolute 顶栏也挂在 .content 内，会一并被抬到状态栏下方）。
@@ -2159,7 +2219,7 @@ onUnmounted(() => {
 }
 
 .layout.sidebar-open .content {
-  padding-left: calc(var(--sidebar-width) + 72px);
+  padding-left: calc(var(--sidebar-width) + 52px + var(--safe-left));
 }
 
 /*
@@ -2175,7 +2235,7 @@ onUnmounted(() => {
     display: none;
   }
   .layout.settings-open:not(.agent-workspace) .content {
-    padding-left: 64px;
+    padding-left: calc(52px + var(--safe-left));
   }
 }
 
@@ -2210,8 +2270,8 @@ onUnmounted(() => {
   position: absolute;
   top: var(--safe-top);
   bottom: var(--safe-bottom);
-  left: calc(64px + var(--safe-left));
-  width: calc(100% - 64px - var(--safe-left)) !important;
+  left: calc(52px + var(--safe-left));
+  width: calc(100% - 52px - var(--safe-left)) !important;
   max-width: none !important;
   border-color: transparent;
   border-radius: 0;
@@ -2484,14 +2544,18 @@ html.kb-open .new-fab { display: none; }
 @media (max-width: 768px) {
   .rail { display: none; }
 
+  /* 直板手机（compact <600px）：微信式全屏直出目录页，铺满底栏之上全部宽度（无窄抽屉与右侧浪费） */
   .sidebar {
     position: fixed;
-    top: calc(8px + var(--safe-top));
-    bottom: calc(64px + var(--safe-bottom));
-    left: calc(8px + var(--safe-left));
-    width: calc(100vw - 16px) !important;
-    max-width: 320px;
-    box-shadow: var(--sidebar-mobile-shadow);
+    top: var(--safe-top);
+    bottom: calc(52px + var(--safe-bottom));
+    left: var(--safe-left);
+    right: var(--safe-right);
+    width: auto !important;
+    max-width: none !important;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
     z-index: var(--z-sidebar);
   }
 
@@ -2502,15 +2566,13 @@ html.kb-open .new-fab { display: none; }
   .mask {
     position: fixed;
     inset: 0;
-    display: block;
-    background: rgba(15, 15, 15, 0.26);
-    backdrop-filter: blur(3px);
-    -webkit-backdrop-filter: blur(3px);
+    display: none;
+    background: var(--mask);
     z-index: var(--z-mask);
   }
 
   .content {
-    padding-bottom: calc(64px + var(--safe-bottom));
+    padding-bottom: calc(52px + var(--safe-bottom));
     padding-left: 0;
   }
 
@@ -2520,14 +2582,14 @@ html.kb-open .new-fab { display: none; }
     padding-left: 0;
   }
 
-  /* 手机满窗目录：compact 档没有 rail，不能像桌面那样从 64px 起步（左侧会空出一条），
-     同时底栏在满窗下必须让位——否则会盖住目录最下面几行，且「收回」只剩一个入口。 */
+  /* 手机满窗目录（兼容兜底）：直板机默认即全屏，满窗下同样铺满并隐藏底栏 */
   .layout.size-compact.sidebar-full .sidebar {
-    top: calc(8px + var(--safe-top));
-    bottom: calc(8px + var(--safe-bottom));
-    left: calc(8px + var(--safe-left));
-    width: calc(100% - 16px - var(--safe-left) - var(--safe-right)) !important;
-    border-radius: 12px;
+    top: var(--safe-top);
+    bottom: var(--safe-bottom);
+    left: var(--safe-left);
+    right: var(--safe-right);
+    width: auto !important;
+    border-radius: 0;
   }
 
   .layout.size-compact.sidebar-full .bottom-nav {
@@ -2536,19 +2598,18 @@ html.kb-open .new-fab { display: none; }
 
   .bottom-nav {
     position: fixed;
-    right: calc(8px + var(--safe-right));
-    /* 手势条设备上整栏抬到手势条上方，内容在 48px 内垂直居中（border-box 下 padding 会压缩内容区导致偏移） */
-    bottom: calc(8px + var(--safe-bottom));
-    left: calc(8px + var(--safe-left));
+    right: 0;
+    bottom: 0;
+    left: 0;
     display: flex;
-    height: 48px;
+    height: calc(52px + var(--safe-bottom));
+    padding-bottom: var(--safe-bottom);
     overflow: hidden;
-    border: 1px solid var(--sidebar-glass-border);
-    border-radius: 12px;
+    border: 0;
+    border-top: 1px solid var(--sidebar-glass-border);
+    border-radius: 0;
     background: var(--sidebar-material);
-    box-shadow: var(--sidebar-glass-shadow);
-    backdrop-filter: saturate(150%) blur(24px);
-    -webkit-backdrop-filter: saturate(150%) blur(24px);
+    box-shadow: none;
     z-index: var(--z-chrome);
   }
 
@@ -2896,29 +2957,34 @@ html.kb-open .new-fab { display: none; }
 
 .layout.size-medium .content,
 .layout.size-medium.sidebar-open .content {
-  padding-left: calc(72px + var(--safe-left));
+  padding-left: calc(52px + var(--safe-left));
   padding-bottom: var(--safe-bottom);
 }
 
-/* 侧栏在 medium 仍是浮层抽屉：贴 rail 右侧、限宽、带遮罩；满窗（sidebar-full）仍走基础样式 */
+/* 折叠屏 / 平板（medium 600–839）：0px 无缝紧贴左轨弹出大宽侧盖，右缘可拖宽或一键切满屏 */
 .layout.size-medium:not(.sidebar-full) .sidebar {
   position: fixed;
-  top: calc(8px + var(--win-titlebar-h, 0px) + var(--safe-top));
-  bottom: calc(8px + var(--safe-bottom));
-  left: calc(60px + var(--safe-left));
-  width: min(var(--sidebar-width), calc(100vw - 80px)) !important;
-  max-width: 400px;
+  top: calc(var(--win-titlebar-h, 0px) + var(--safe-top));
+  bottom: var(--safe-bottom);
+  left: calc(52px + var(--safe-left));
+  right: auto;
+  width: var(--fold-sidebar-w, clamp(420px, 68vw, 520px)) !important;
+  max-width: calc(100vw - 52px - var(--safe-left) - var(--safe-right));
+  border: 0;
+  border-right: 1px solid var(--border-strong);
+  border-radius: 0 16px 16px 0;
   box-shadow: var(--sidebar-mobile-shadow);
   z-index: var(--z-sidebar);
 }
 
 .layout.size-medium .mask {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: calc(52px + var(--safe-left));
   display: block;
-  background: rgba(15, 15, 15, 0.26);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+  background: var(--mask);
   z-index: var(--z-mask);
 }
 
@@ -2926,48 +2992,6 @@ html.kb-open .new-fab { display: none; }
 
 /* FAB：medium 没有底栏，贴右下 24px（compact 的 88px 见上面的 .new-fab 基础样式） */
 .layout.size-medium .new-fab { bottom: calc(24px + var(--safe-bottom)); }
-
-/* ===== medium 双栏（2026-11 折叠屏展开）：目录打开时并排常驻，不再全屏遮罩 =====
- * 宽度不再按 40% 减图标栏算（600px 时只剩 174px、700px 时 214px，类目名会被 44px 触控按钮
- * 挤到 0 宽）：改成「可用的常驻栏宽度」clamp(280px, 38vw, 340px)，右栏拿到剩余宽度。
- * 支持 Viewport Segments 的竖折设备（左右两段）把分界对齐铰链，两侧各留 6px 安全缝；
- * 拿不到折痕数据时用 38vw 回退。关闭目录即回单栏；rail 保持不变，右栏一直可点可滚。
- */
-.layout.size-medium.two-pane {
-  --kb-pane: clamp(280px, 38vw, 340px);
-}
-
-.layout.size-medium.two-pane:not(.sidebar-full) .sidebar {
-  position: fixed;
-  top: calc(8px + var(--win-titlebar-h, 0px) + var(--safe-top));
-  bottom: calc(8px + var(--safe-bottom));
-  left: calc(60px + var(--safe-left));
-  width: var(--kb-pane) !important;
-  max-width: 400px;
-  border-right: 1px solid var(--sidebar-glass-border);
-  box-shadow: var(--sidebar-mobile-shadow);
-  z-index: var(--z-sidebar);
-}
-
-.layout.size-medium.two-pane .content,
-.layout.size-medium.two-pane.sidebar-open .content {
-  padding-left: calc(var(--kb-pane) + 66px + var(--safe-left));
-  padding-bottom: var(--safe-bottom);
-}
-
-/* 两栏并排时右栏必须可点：遮罩撤掉（元素仍在 DOM 里，只是不显示） */
-.layout.size-medium.two-pane .mask { display: none; }
-
-/*
- * 折痕对齐：竖折（vertical-viewport-segments: 2）时用 viewport-segment-left 1 0 作为铰链位置，
- * 分界落在「铰链 - rail - 12px 安全缝」上；夹在 280–340px 之间，铰链太靠左时右栏仍可用。
- * 真机待核：Pixel Fold / 三星 Fold 的 WebView 是否上报该媒体特性与段信息。
- */
-@media (vertical-viewport-segments: 2) {
-  .layout.size-medium.two-pane {
-    --kb-pane: clamp(280px, calc(env(viewport-segment-left 1 0, 38vw) - 66px), 340px);
-  }
-}
 
 /* 触屏（折叠屏内屏 / 平板 / 横屏手机）：rail 图标用不可见热区补到 44px，视觉尺寸不变 */
 @media (hover: none) and (pointer: coarse) {
