@@ -590,15 +590,33 @@ html:root :is(button, input, textarea, select) { font-family: inherit; }
 .board .shell.capture .action-writing textarea:focus { border-color: transparent; box-shadow: none; }
 .board .shell.capture .action-writing textarea::placeholder { color: var(--cc-ink-3); }
 .board .shell.capture .bar-hint { color: var(--cc-ink-3); font-size: 11px; }
+/* 2026-12：HomeActionComposer.vue 在 @media(pointer:coarse) 下把 .action-send 的 min-height 抬到 38px，
+   但这里把速记提交键收成了 30×30 正圆（border-radius: 50%）；不锁 min-height 时，安卓/鸿蒙触屏下会被拉成 30×38 竖椭圆。
+   视觉锁死 30×30 正圆，触控命中区用透明 ::after 扩到 44×44（与 main.css §触控热区 同口径）。 */
 #app .board .shell.capture .action-send {
+  position: relative;
   width: 30px;
   min-width: 30px;
   height: 30px;
+  min-height: 30px;
+  aspect-ratio: 1;
   padding: 0;
   border-radius: 50%;
   background: var(--cc-ink);
   color: var(--cc-canvas);
   box-shadow: none;
+}
+@media (pointer: coarse) {
+  #app .board .shell.capture .action-send::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+  }
 }
 #app .board .shell.capture .action-send .send-label { display: none; }
 #app .board .shell.capture .action-send:disabled {

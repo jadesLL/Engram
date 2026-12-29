@@ -52,3 +52,23 @@ test('速记提交按钮：禁用态用主操作色细环，不再铺灰块', ()
     '禁用态缺少 1px 主操作色细环：和设置页选中态不是同一套语言'
   );
 });
+
+test('首页概览速记横条的对勾提交键在触屏下保持正圆，不被 min-height 拉成椭圆', () => {
+  const cc = read('styles/claude-code.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  const circle = cc.match(/#app \.board \.shell\.capture \.action-send\s*\{[^}]*\}/);
+  assert.ok(circle, '找不到 claude-code.css 中速记提交键的正圆样式');
+  assert.match(circle[0], /\bwidth:\s*30px\b/, '速记提交键缺少 30px 固定宽');
+  assert.match(circle[0], /\bmin-width:\s*30px\b/, '速记提交键缺少 30px 最小宽');
+  assert.match(circle[0], /\bheight:\s*30px\b/, '速记提交键缺少 30px 固定高');
+  assert.match(
+    circle[0],
+    /\bmin-height:\s*30px\b/,
+    '未锁定 min-height: 30px：移动端命中 HomeActionComposer.vue 的 @media(pointer:coarse) min-height:38px 会拉成 30×38 竖椭圆'
+  );
+  assert.match(circle[0], /\bborder-radius:\s*50%(?=\s*;|\s*\})/, '速记提交键应保持正圆 border-radius: 50%');
+  assert.match(
+    cc,
+    /@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?#app \.board \.shell\.capture \.action-send::after\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px;/,
+    '移动端缺少 44×44 透明 ::after 触控命中区'
+  );
+});
