@@ -443,23 +443,35 @@
         @keydown="onSortMenuKeydown"
       >
         <button
-          v-for="option in SORT_OPTIONS"
-          :key="option.value"
+          v-for="field in SIDEBAR_SORT_FIELDS"
+          :key="field.key"
           class="sort-menu-item"
           type="button"
           role="menuitemradio"
-          :data-value="option.value"
-          :aria-checked="option.value === sortMenuValue"
-          @click="chooseSort(option.value)"
+          :data-value="field.key"
+          :aria-checked="activeSortState.field === field.key"
+          :aria-label="sortFieldAriaLabel(field)"
+          @click="chooseSortField(field.key)"
         >
           <Icon
-            v-if="option.value === sortMenuValue"
+            v-if="activeSortState.field === field.key"
             name="check"
             :size="13"
             class="sort-menu-check"
           />
           <span v-else class="sort-menu-check" />
-          <span class="sort-menu-text">{{ option.label }}</span>
+          <span class="sort-menu-text">{{ field.label }}</span>
+          <span
+            class="sort-menu-dir"
+            :class="{ active: activeSortState.field === field.key }"
+            aria-hidden="true"
+          >
+            <Icon
+              v-if="activeSortState.field === field.key"
+              :name="sidebarSortDirIcon(activeSortState.dir)"
+              :size="13"
+            />
+          </span>
         </button>
       </div>
     </Teleport>
@@ -627,7 +639,11 @@ import { createRequestSeq } from '../lib/requestSeq';
 import { confirmDialog, promptDialog } from '../lib/confirm';
 import { notify } from '../lib/notify';
 import { hideTooltip } from '../lib/tooltip';
-import { openContextMenu, type ContextMenuItem } from '../lib/contextMenu';
+import {
+  openContextMenu,
+  updateContextMenuItems,
+  type ContextMenuItem,
+} from '../lib/contextMenu';
 import { openAssetDrawer } from '../lib/assetDrawer';
 import { ideaDistillRowStatus } from '../lib/ideaDistill';
 import { BP_EXPANDED } from '../lib/layoutBreakpoints';
@@ -644,7 +660,16 @@ import {
   type SidebarFullColumnKey,
   type SidebarFullFileMark,
 } from '../lib/sidebarFull';
-import { sortSidebarList as sortList } from '../lib/sidebarSort';
+import {
+  SIDEBAR_SORT_FIELDS,
+  parseSidebarSortMode,
+  sidebarSortDirIcon,
+  sidebarSortLabel,
+  sortSidebarList as sortList,
+  toggleSidebarSortField,
+  type SidebarSortField,
+  type SidebarSortFieldMeta,
+} from '../lib/sidebarSort';
 import Icon from './Icon.vue';
 import PageRow from './PageRow.vue';
 import FileRow from './FileRow.vue';
@@ -712,22 +737,15 @@ const groupSort = ref<Record<string, string>>({
   archived: localStorage.getItem('sortArchived') || legacySortWiki,
 });
 const sortFiles = ref(localStorage.getItem('sortFiles') || 'name-asc');
-const SORT_LABELS: Record<string, string> = {
-  'name-asc': '名称 A→Z',
-  'name-desc': '名称 Z→A',
-  'updated-desc': '更新时间',
-  'created-desc': '创建时间',
-};
 localStorage.removeItem('sortWiki');
 
 function sortLabel(mode: string) {
-  return SORT_LABELS[mode] || '名称 A→Z';
+  return sidebarSortLabel(mode);
 }
 
-const sortFilesLabel = computed(() => SORT_LABELS[sortFiles.value] || '名称 A→Z');
+const sortFilesLabel = computed(() => sidebarSortLabel(sortFiles.value));
 
 /** 排序下拉：自绘弹层。原生 select 的弹层宽度由控件决定，23px 图标触发器下文字紧贴边缘。 */
-const SORT_OPTIONS = Object.entries(SORT_LABELS).map(([value, label]) => ({ value, label }));
 const SORT_MENU_MIN_WIDTH = 152;
 const SORT_MENU_MARGIN = 8;
 const sortMenuEl = ref<HTMLElement>();
@@ -738,6 +756,16 @@ const sortMenuValue = computed(() => {
   if (sortMenu.value.target === 'files') return sortFiles.value;
   return groupSort.value[sortMenu.value.target.replace(/^group:/, '')] || 'name-asc';
 });
+const activeSortState = computed(() => parseSidebarSortMode(sortMenuValue.value));
+
+function sortFieldAriaLabel(field: SidebarSortFieldMeta): string {
+  if (activeSortState.value.field === field.key) {
+    const cur = activeSortState.value.dir === 'asc' ? '正序' : '倒序';
+    const next = activeSortState.value.dir === 'asc' ? '倒序' : '正序';
+    return `${field.label}，当前${cur}，再点切换为${next}`;
+  }
+  return `${field.label}，默认${field.defaultDir === 'asc' ? '正序' : '倒序'}`;
+}
 
 const sortMenuLabel = computed(() => `${sortMenu.value.label}排序`);
 
@@ -752,7 +780,8 @@ function sortMenuItems(): HTMLButtonElement[] {
 function focusSortMenuItem(value?: string) {
   const items = sortMenuItems();
   if (!items.length) return;
-  const current = items.find((item) => item.dataset.value === value);
+  const activeField = value ? parseSidebarSortMode(value).field : '';
+  const current = items.find((item) => item.dataset.value === activeField);
   (current || items[0]).focus({ preventScroll: true });
 }
 
@@ -796,11 +825,12 @@ function closeSortMenu(restoreFocus = false) {
   }
 }
 
-function chooseSort(value: string) {
+function chooseSortField(field: SidebarSortField) {
   const target = sortMenu.value.target;
-  if (target === 'files') sortFiles.value = value;
-  else if (target.startsWith('group:')) groupSort.value[target.slice('group:'.length)] = value;
-  closeSortMenu(true);
+  const next = toggleSidebarSortField(sortMenuValue.value, field);
+  if (target === 'files') sortFiles.value = next;
+  else if (target.startsWith('group:')) groupSort.value[target.slice('group:'.length)] = next;
+  // 保持菜单打开，方便立即看到最右侧方向箭头变化，或再点一次直接翻转正/倒序
 }
 
 function onSortMenuKeydown(event: KeyboardEvent) {
@@ -1892,19 +1922,29 @@ function fullItemTitle(col: any, item: any) {
   return documentFileTitle(item.name).name;
 }
 
-/** 排序项（触屏动作面板）：当前项用「✓ 」标出来，点一下立即生效 */
-function sortMenuItemsFor(target: string): ContextMenuItem[] {
+/** 排序项（触屏动作面板）：点一下切到默认方向，再点一次翻转正/倒序并在最右侧显示上下箭头 */
+function sortMenuItemsFor(target: string, refreshMenu?: () => void): ContextMenuItem[] {
   const current = target === 'files' ? sortFiles.value : groupSort.value[target] || 'name-asc';
-  return SORT_OPTIONS.map((option) => ({
-    id: `sort:${target}:${option.value}`,
-    label: `按${option.label}`,
-    // 面板是 grid（图标 | 文字 | 附加）：不给 icon 时文字会落进第一列被裁成「按..」
-    icon: option.value === current ? 'check' : 'sort',
-    action: () => {
-      if (target === 'files') sortFiles.value = option.value;
-      else groupSort.value[target] = option.value;
-    },
-  }));
+  const parsed = parseSidebarSortMode(current);
+  return SIDEBAR_SORT_FIELDS.map((field) => {
+    const isActive = parsed.field === field.key;
+    return {
+      id: `sort:${target}:${field.key}`,
+      label: `按${field.label}`,
+      // 面板是 grid（图标 | 文字 | 附加）：不给 icon 时文字会落进第一列被裁成「按..」
+      icon: isActive ? 'check' : 'sort',
+      trailingIcon: isActive ? sidebarSortDirIcon(parsed.dir) : undefined,
+      active: isActive,
+      keepOpen: true,
+      action: () => {
+        const latest = target === 'files' ? sortFiles.value : groupSort.value[target] || 'name-asc';
+        const next = toggleSidebarSortField(latest, field.key);
+        if (target === 'files') sortFiles.value = next;
+        else groupSort.value[target] = next;
+        refreshMenu?.();
+      },
+    };
+  });
 }
 
 function menuAnchor(event: MouseEvent): { x: number; y: number } {
@@ -1915,52 +1955,48 @@ function menuAnchor(event: MouseEvent): { x: number; y: number } {
 /** 概念/实体/归档分区：触屏 ⋯ → 排序 + 导出全部 */
 function openGroupMenu(event: MouseEvent, g: any) {
   const anchor = menuAnchor(event);
-  openContextMenu({
-    ...anchor,
-    items: [
-      ...sortMenuItemsFor(g.key),
-      {
-        id: 'export',
-        label: `导出全部${g.label}`,
-        icon: 'download',
-        separatorBefore: true,
-        disabled: !groupPageCount(g) || exporting.value,
-        action: () => exportAllPages(g),
-      },
-    ],
-  });
+  const buildItems = (): ContextMenuItem[] => [
+    ...sortMenuItemsFor(g.key, () => updateContextMenuItems(buildItems())),
+    {
+      id: 'export',
+      label: `导出全部${g.label}`,
+      icon: 'download',
+      separatorBefore: true,
+      disabled: !groupPageCount(g) || exporting.value,
+      action: () => exportAllPages(g),
+    },
+  ];
+  openContextMenu({ ...anchor, items: buildItems() });
 }
 
 /** 原始资料分区：触屏 ⋯ → 排序 + 新建 Markdown / 上传 / 导出全部 */
 function openRawSectionMenu(event: MouseEvent) {
   const anchor = menuAnchor(event);
-  openContextMenu({
-    ...anchor,
-    items: [
-      ...sortMenuItemsFor('files'),
-      {
-        id: 'new-md',
-        label: '新建 Markdown 文件',
-        icon: 'file-plus',
-        separatorBefore: true,
-        action: () => createFile(),
-      },
-      {
-        id: 'upload',
-        label: desktopMdOnly ? '导入 Markdown 文档' : '上传文件',
-        icon: 'upload',
-        action: () => openUpload(),
-      },
-      {
-        id: 'export',
-        label: '导出全部资料',
-        icon: 'download',
-        separatorBefore: true,
-        disabled: !visibleRawTotal.value || exporting.value,
-        action: () => exportAllFiles(),
-      },
-    ],
-  });
+  const buildItems = (): ContextMenuItem[] => [
+    ...sortMenuItemsFor('files', () => updateContextMenuItems(buildItems())),
+    {
+      id: 'new-md',
+      label: '新建 Markdown 文件',
+      icon: 'file-plus',
+      separatorBefore: true,
+      action: () => createFile(),
+    },
+    {
+      id: 'upload',
+      label: desktopMdOnly ? '导入 Markdown 文档' : '上传文件',
+      icon: 'upload',
+      action: () => openUpload(),
+    },
+    {
+      id: 'export',
+      label: '导出全部资料',
+      icon: 'download',
+      separatorBefore: true,
+      disabled: !visibleRawTotal.value || exporting.value,
+      action: () => exportAllFiles(),
+    },
+  ];
+  openContextMenu({ ...anchor, items: buildItems() });
 }
 
 /** 排序弹层也接返回键：手机返回键先收弹层，而不是把整个抽屉关掉 */
@@ -2312,7 +2348,7 @@ onUnmounted(() => {
   width: 100%;
   min-height: 30px;
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
+  grid-template-columns: 16px minmax(0, 1fr) 16px;
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
@@ -2350,6 +2386,20 @@ onUnmounted(() => {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.sort-menu-dir {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: end;
+  color: var(--text-faint);
+}
+
+.sort-menu-dir.active {
+  color: var(--sidebar-accent);
 }
 
 .side-scroll {
