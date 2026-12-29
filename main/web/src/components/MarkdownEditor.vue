@@ -706,7 +706,6 @@ const emit = defineEmits<{
   (e: 'ai-action', action: string, text: string): void;
   (e: 'open-wikilink', title: string): void;
   (e: 'mode-change', mode: 'ir' | 'sv'): void;
-  (e: 'enter-reading'): void;
   (e: 'toggle-fullscreen'): void;
   (e: 'toggle-outline'): void;
   /** 当前可视区顶部所在的标题序号（0 起；-1 表示没有可跟踪的标题） */
@@ -1129,12 +1128,6 @@ const wikilinkToolbarItem = {
   icon: toolbarIconSvg(['M9 4H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h2', 'M15 4h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-2', 'M9.5 12h5']),
   click: () => openLinkPopup(),
 };
-const readingToolbarItem = {
-  name: 'reading',
-  tip: '沉浸阅读',
-  icon: toolbarIconSvg(['M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z', 'M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z']),
-  click: () => emit('enter-reading'),
-};
 /**
  * 全屏编辑：不用 Vditor 内置的 fullscreen 项——它只给 .vditor 加 vditor--fullscreen
  * （fixed + z-index）并锁 body 滚动，而 Engram 的编辑页是扁平布局（页头/工具栏/正文
@@ -1158,7 +1151,7 @@ const outlineToolbarItem = {
   click: () => emit('toggle-outline'),
 };
 /**
- * 手机档「插入」入口：Vditor 自定义工具栏项（与 readingToolbarItem / fullscreenToolbarItem 同一注册方式）。
+ * 手机档「插入」入口：Vditor 自定义工具栏项（与 fullscreenToolbarItem / outlineToolbarItem 同一注册方式）。
  * 只挂在 mobileToolbar 上——桌面工具栏没有这一项，桌面上也就不会出现这个按钮和面板。
  */
 const insertToolbarItem = {
@@ -1181,11 +1174,11 @@ const aiToolbarItem = {
  * 语音输入移到编辑区右下角的悬浮麦克风（不占顶栏工具栏），入口由 MarkdownEditor 自己渲染。
  */
 
-// 手机端精简到一行（390px 视口最多放 10 个按钮），完整工具栏桌面不变
+// 手机端精简到一行，完整工具栏桌面不变；「阅读模式」切换已独立到编辑顶栏最左侧
 const mobileToolbar = [
   'headings', 'bold', 'italic', 'list', 'ordered-list',
   wikilinkToolbarItem,
-  'link', 'undo', 'edit-mode', readingToolbarItem,
+  'link', 'undo', 'edit-mode',
   aiToolbarItem, insertToolbarItem,
 ];
 /**
@@ -1200,14 +1193,14 @@ const moreToolbarItem = {
   toolbar: [],
 };
 // UI 2.0 mockup 4.3：按「格式 / 段落 / 插入 / 历史」四段分组；
-// 双链、源码切换、全屏、大纲、沉浸阅读是 Engram 专有入口，收在末尾同一段里
+// 双链、源码切换、全屏、大纲是 Engram 专有入口，收在末尾同一段里（「阅读模式」已独立到编辑顶栏）
 const desktopToolbar = [
   'headings', 'bold', 'italic', 'strike', '|',
   'quote', 'list', 'ordered-list', 'check', '|',
   'inline-code', 'code', 'table', 'link', wikilinkToolbarItem, '|',
   aiToolbarItem, '|',
   'undo', 'redo', '|',
-  'edit-mode', fullscreenToolbarItem, outlineToolbarItem, readingToolbarItem,
+  'edit-mode', fullscreenToolbarItem, outlineToolbarItem,
   moreToolbarItem,
 ];
 
@@ -1454,7 +1447,7 @@ function scheduleToolbarOverflow() {
  * 手机档（≤768）保持单行横滚，不走这套。 */
 const TOOLBAR_COLLAPSE_ORDER = [
   'strike', 'check', 'ordered-list', 'table', 'code', 'inline-code',
-  'undo', 'redo', 'engram-outline', 'reading', 'engram-fullscreen',
+  'undo', 'redo', 'engram-outline', 'engram-fullscreen',
   'edit-mode', 'wikilink', 'engram-ai',
 ];
 let toolbarCollapseMore: HTMLElement | null = null;
@@ -5883,13 +5876,11 @@ function onMobileViewportChange(event: MediaQueryListEvent): void {
   border-left: none;
   background: var(--border);
 }
-/* 双链 / 沉浸阅读 / AI 作为强调入口 */
+/* 双链 / AI 作为强调入口 */
 :deep(.vditor-toolbar button[data-type="wikilink"]),
-:deep(.vditor-toolbar button[data-type="engram-ai"]),
-:deep(.vditor-toolbar button[data-type="reading"]) { color: var(--accent-text); }
+:deep(.vditor-toolbar button[data-type="engram-ai"]) { color: var(--accent-text); }
 :deep(.vditor-toolbar button[data-type="wikilink"]:hover),
-:deep(.vditor-toolbar button[data-type="engram-ai"]:hover),
-:deep(.vditor-toolbar button[data-type="reading"]:hover) {
+:deep(.vditor-toolbar button[data-type="engram-ai"]:hover) {
   background: var(--accent-soft);
   color: var(--accent-text);
 }

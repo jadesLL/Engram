@@ -27,34 +27,34 @@ test('顶栏宽度：扣掉悬浮条左右外边距（桌面 18×2 / 窄屏 10×
 
 test('桌面分档：inline → ⋯ → 只剩保存态+⋯ → 只剩保存态', () => {
   assert.equal(topbarMenuModeFor(0), 'inline', '还没量到宽度时首帧保持平铺');
-  assert.equal(topbarMenuModeFor(520), 'inline');
-  assert.equal(topbarMenuModeFor(390), 'inline');
-  assert.equal(topbarMenuModeFor(389), 'compact', '放不下平铺时整排收进 ⋯，不是逐档缩');
-  assert.equal(topbarMenuModeFor(253), 'compact');
-  assert.equal(topbarMenuModeFor(252), 'mini');
-  assert.equal(topbarMenuModeFor(150), 'mini');
-  assert.equal(topbarMenuModeFor(149), 'nano');
+  assert.equal(topbarMenuModeFor(640), 'inline');
+  assert.equal(topbarMenuModeFor(510), 'inline');
+  assert.equal(topbarMenuModeFor(509), 'compact', '放不下平铺时整排收进 ⋯，不是逐档缩');
+  assert.equal(topbarMenuModeFor(370), 'compact');
+  assert.equal(topbarMenuModeFor(369), 'mini');
+  assert.equal(topbarMenuModeFor(266), 'mini');
+  assert.equal(topbarMenuModeFor(265), 'nano');
 });
 
 test('窄屏分档：媒体查询已经把自动保存的文案收起，阈值另算', () => {
-  assert.equal(topbarMenuModeFor(314, { narrow: true }), 'inline');
-  assert.equal(topbarMenuModeFor(313, { narrow: true }), 'compact');
-  assert.equal(topbarMenuModeFor(214, { narrow: true }), 'compact');
-  assert.equal(topbarMenuModeFor(213, { narrow: true }), 'mini');
-  assert.equal(topbarMenuModeFor(140, { narrow: true }), 'mini');
-  assert.equal(topbarMenuModeFor(139, { narrow: true }), 'nano');
+  assert.equal(topbarMenuModeFor(414, { narrow: true }), 'inline');
+  assert.equal(topbarMenuModeFor(413, { narrow: true }), 'compact');
+  assert.equal(topbarMenuModeFor(314, { narrow: true }), 'compact');
+  assert.equal(topbarMenuModeFor(313, { narrow: true }), 'mini');
+  assert.equal(topbarMenuModeFor(240, { narrow: true }), 'mini');
+  assert.equal(topbarMenuModeFor(239, { narrow: true }), 'nano');
 });
 
 test('返回键与手动保存按钮会额外占宽，分档要跟着提前', () => {
   // 返回键带文案（~130）只在平铺/⋯ 档在位；mini 档起进菜单
-  assert.equal(topbarMenuModeFor(519, { hasBack: true }), 'compact');
-  assert.equal(topbarMenuModeFor(520, { hasBack: true }), 'inline');
-  assert.equal(topbarMenuModeFor(382, { hasBack: true }), 'mini');
-  assert.equal(topbarMenuModeFor(383, { hasBack: true }), 'compact');
+  assert.equal(topbarMenuModeFor(639, { hasBack: true }), 'compact');
+  assert.equal(topbarMenuModeFor(640, { hasBack: true }), 'inline');
+  assert.equal(topbarMenuModeFor(499, { hasBack: true }), 'mini');
+  assert.equal(topbarMenuModeFor(500, { hasBack: true }), 'compact');
   // 手动保存按钮（~63）只在平铺档在位；⋯ 档起进菜单，不再占平铺阈值
-  assert.equal(topbarMenuModeFor(452, { manualSave: true }), 'compact');
-  assert.equal(topbarMenuModeFor(453, { manualSave: true }), 'inline');
-  assert.equal(topbarMenuModeFor(400, { manualSave: true }), 'compact');
+  assert.equal(topbarMenuModeFor(572, { manualSave: true }), 'compact');
+  assert.equal(topbarMenuModeFor(573, { manualSave: true }), 'inline');
+  assert.equal(topbarMenuModeFor(520, { manualSave: true }), 'compact');
 });
 
 test('视图按档位收纳：顶栏本身不缩字、不换图标', () => {
@@ -90,4 +90,36 @@ test('视图按档位收纳：顶栏本身不缩字、不换图标', () => {
   assert.match(view, /\.topbar-more-menu \{[\s\S]{0,600}background: var\(--card-bg\)/, '⋯ 菜单没有沿用白卡浮层');
   // 菜单不能比顶栏宽：mini 档正文只剩一百多像素，超出就会被左侧文件树盖住
   assert.match(view, /width: min\(224px, calc\(100% - 16px\)\)/, '⋯ 菜单没有按顶栏宽度收窄');
+});
+
+test('阅读 / 编辑模式切换主按钮：独立常驻顶栏最左，图标+清晰文字且高对比', () => {
+  const view = readSrc('views/EditorView.vue');
+  const reading = readSrc('components/ReadingPreview.vue');
+  // 编辑态：独立「阅读模式」实心主按钮，不收进 ⋯ 菜单，图标 + 文字
+  assert.match(
+    view,
+    /<button\s+class="topbar-mode-switch"[\s\S]{0,220}@click="enterReading"[\s\S]{0,120}<Icon name="book-open"[\s\S]{0,80}<span>阅读模式<\/span>/,
+    '编辑态顶栏缺独立「阅读模式」图标+文字主按钮',
+  );
+  assert.match(
+    view,
+    /\.topbar-mode-switch\s*\{[\s\S]{0,400}background:\s*var\(--action-solid\);[\s\S]{0,120}color:\s*var\(--on-action-solid\);/,
+    '编辑态「阅读模式」主按钮未采用高对比实心强调色',
+  );
+  assert.match(
+    view,
+    /@media \(hover: none\) and \(pointer: coarse\)\s*\{[\s\S]{0,200}\.topbar-mode-switch::after/,
+    '编辑态「阅读模式」按钮缺少触屏 44px 热区扩展',
+  );
+  // 阅读态：顶栏最左「进入编辑」实心主按钮，图标改为铅笔 + 清晰文字
+  assert.match(
+    reading,
+    /<button[\s\S]{0,160}class="reading-tool back mode-switch-btn"[\s\S]{0,160}@click="closeReading"[\s\S]{0,120}<Icon name="pencil"[\s\S]{0,80}<span class="back-label">进入编辑<\/span>/,
+    '阅读态顶栏缺独立「进入编辑」铅笔图标+文字主按钮',
+  );
+  assert.match(
+    reading,
+    /\.reading-tool\.back\s*\{[\s\S]{0,400}background:\s*var\(--action-solid\);[\s\S]{0,120}color:\s*var\(--on-action-solid\);/,
+    '阅读态「进入编辑」主按钮在桌面端未采用高对比实心强调色',
+  );
 });
