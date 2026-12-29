@@ -31,6 +31,10 @@
     {
       "name": "biometric_reason",
       "value": "用于应用锁验证，保护本机知识库"
+    },
+    {
+      "name": "background_sync_reason",
+      "value": "用于退到后台后继续完成最多 10 分钟的成员同步"
     }
   ]
 }

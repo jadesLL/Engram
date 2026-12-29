@@ -19,6 +19,10 @@
         "description": "$string:EntryAbility_desc",
         "icon": "$media:app_icon",
         "label": "$string:EntryAbility_label",
+        // 成员同步退到后台后最多再跑 10 分钟：申请数据传输长时任务，避免进程被系统挂起。
+        "backgroundModes": [
+          "dataTransfer"
+        ],
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
@@ -201,6 +205,16 @@
       {
         "name": "ohos.permission.ACCESS_BIOMETRIC",
         "reason": "$string:biometric_reason",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
+      },
+      {
+        "name": "ohos.permission.KEEP_BACKGROUND_RUNNING",
+        "reason": "$string:background_sync_reason",
         "usedScene": {
           "abilities": [
             "EntryAbility"

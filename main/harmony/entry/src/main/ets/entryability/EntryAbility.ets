@@ -131,7 +131,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
-    AppStorage.setOrCreate('appForeground', true);
+    SyncService.onForeground();
     void Notify.clear();
     if (AppLock.isEnabled() && Session.instance.configured) {
       const last = AppStorage.get<number>('lastBackgroundAt');
@@ -147,8 +147,12 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
-    AppStorage.setOrCreate('appForeground', false);
     AppStorage.setOrCreate('lastBackgroundAt', Date.now());
+    // 退后台：先置为后台并给仍有工作的同步开 10 分钟宽限（dataTransfer 长时任务保活），
+    // 已有的在途请求与待推队列继续收尾；窗口结束、完成或回前台立即收掉。
+    void SyncService.onBackground(this.context).catch((error: Error): void => {
+      hilog.warn(DOMAIN, TAG, 'background sync failed: %{public}s', error.message);
+    });
   }
 
   /** 系统返回：先退导航栈，根层交还系统（回桌面/上一个 Ability）。 */

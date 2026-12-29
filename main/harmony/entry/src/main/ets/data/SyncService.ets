@@ -1,12 +1,14 @@
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
 import { http } from '@kit.NetworkKit';
+import { common } from '@kit.AbilityKit';
 import { HubClient, HubError } from './HubClient';
 import { Session } from './Session';
 import { LocalStore, isTransientOrHiddenPath } from './LocalStore';
 import { Prefs } from './Prefs';
 import { SyncLog } from './SyncLog';
 import { ProgressReporter, SyncOutboxItem, SyncSnapshot, SyncSnapshotEntry } from './Models';
+import { BACKGROUND_SYNC_GRACE_MINUTES, BACKGROUND_SYNC_GRACE_MS, BackgroundSync } from './BackgroundSync';
 
 interface PageContentPayload {
   content: string;
@@ -76,6 +78,16 @@ interface SyncEvidencePayload {
   snapshot?: Object | null;
 }
 
+/** 设置页「后台同步」卡片读的状态：与安卓 /api/sync/status 的 background 字段同形。 */
+export interface SyncBackgroundState {
+  supported: boolean;
+  enabled: boolean;
+  graceMs: number;
+  graceMinutes: number;
+  active: boolean;
+  remainingMs: number;
+}
+
 const LEDGER_MARKS_INTERVAL_MS: number = 5 * 60 * 1000;
 const LEDGER_MARKS_AT_SETTING: string = 'sync_ledger_marks_at';
 const IDEA_DISTILL_PENDING_SETTING: string = 'sync_idea_distill_pending';
@@ -104,6 +116,11 @@ export class SyncService {
   private static lastSuccessAt: number = 0;
   private static timer: number = -1;
   private static marksEndpointMissing: boolean = false;
+  /** 退到后台后的宽限截止时刻（0 = 不在宽限内） */
+  private static backgroundDeadline: number = 0;
+  private static backgroundTimer: number = -1;
+  /** 已知还没送出的本机待推数量：3 秒防抖还没到就切后台时用它判断是否值得开宽限 */
+  private static pendingKnown: number = 0;
 
   /**
    * 前台常驻时每分钟补一轮增量：手机不会一直切前后台，远端改动只靠「回前台」触发
@@ -232,6 +249,123 @@ export class SyncService {
     AppStorage.setOrCreate('syncDetail', detail);
   }
 
+  /** 本机页/文件/收集箱写入落盘后调用：即使 3 秒防抖还没到，切后台也知道有待推工作。 */
+  static markPendingWork(): void {
+    SyncService.pendingKnown += 1;
+  }
+
+  static inBackgroundGrace(now: number = Date.now()): boolean {
+    return SyncService.backgroundDeadline > 0 && now < SyncService.backgroundDeadline;
+  }
+
+  /** `/api/sync/status` 的 background 字段：桌面 / Docker 不返回它，设置页相应整块隐藏。 */
+  static backgroundState(): SyncBackgroundState {
+    const mode = AppStorage.get<string>('authMode');
+    return {
+      supported: true,
+      enabled: mode === 'member',
+      graceMs: BACKGROUND_SYNC_GRACE_MS,
+      graceMinutes: BACKGROUND_SYNC_GRACE_MINUTES,
+      active: SyncService.inBackgroundGrace(),
+      remainingMs: SyncService.backgroundDeadline > 0
+        ? Math.max(0, SyncService.backgroundDeadline - Date.now())
+        : 0
+    };
+  }
+
+  /** 回到前台：先收掉后台宽限与长时任务，前台同步照原样由 EntryAbility 触发。 */
+  static onForeground(): void {
+    AppStorage.setOrCreate('appForeground', true);
+    SyncService.clearBackgroundGrace();
+  }
+
+  /**
+   * 退到后台：只有真的还有同步工作才开宽限并申请 dataTransfer 长时任务，
+   * 不凭空发起无关的新一轮；已经在跑的一轮会自然收尾，窗口结束时还没推完的队列留在本机。
+   */
+  static async onBackground(context: common.UIAbilityContext): Promise<void> {
+    AppStorage.setOrCreate('appForeground', false);
+    if (AppStorage.get<string>('authMode') !== 'member') return;
+    let hasWork = SyncService.hasLocalWork();
+    if (!hasWork) {
+      try {
+        SyncService.pendingKnown = await SyncService.local.pendingOutboxCount();
+        hasWork = SyncService.pendingKnown > 0;
+      } catch (error) {
+        hasWork = false;
+      }
+    }
+    if (!hasWork) return;
+    SyncService.beginBackgroundGrace();
+    BackgroundSync.setCancelHandler((): void => {
+      SyncService.onBackgroundTaskCancelled();
+    });
+    const started = await BackgroundSync.start(context);
+    if (SyncService.backgroundDeadline <= 0) {
+      // 申请期间系统已经把任务取消 / 回到前台：别再继续补跑
+      await BackgroundSync.stop();
+      return;
+    }
+    if (!started) {
+      SyncLog.add('warn', 'bg-sync-service-blocked',
+        '系统不允许启动后台同步长时任务：本轮可能提前中断，回到前台会立即补一轮');
+    }
+    if (!SyncService.running) {
+      if (SyncService.pendingKnown > 0 || SyncService.rerunRequested) {
+        void SyncService.syncNow(undefined, false, SyncService.rerunForceFull).catch((): void => {
+          // 失败已在 syncNow 内记录；待推队列保留到下次前台
+        });
+      } else {
+        // 申请长时任务期间上一轮刚好自己收尾了：没有工作就立即收掉，不空等到期
+        SyncService.endBackgroundGrace('bg-sync-grace-done', '后台同步已完成：宽限提前结束');
+      }
+    }
+  }
+
+  private static onBackgroundTaskCancelled(): void {
+    if (SyncService.backgroundDeadline <= 0) return;
+    SyncService.clearBackgroundGrace();
+  }
+
+  private static hasLocalWork(): boolean {
+    return SyncService.running || SyncService.rerunRequested || SyncService.pendingKnown > 0;
+  }
+
+  private static beginBackgroundGrace(): void {
+    if (AppStorage.get<boolean>('appForeground') === true) return;
+    SyncService.backgroundDeadline = Date.now() + BACKGROUND_SYNC_GRACE_MS;
+    if (SyncService.backgroundTimer >= 0) clearTimeout(SyncService.backgroundTimer);
+    SyncService.backgroundTimer = setTimeout((): void => {
+      SyncService.backgroundTimer = -1;
+      SyncService.expireBackgroundGrace();
+    }, BACKGROUND_SYNC_GRACE_MS);
+    SyncLog.add('info', 'bg-sync-grace',
+      '应用已进入后台：继续完成本轮同步（最多 ' + BACKGROUND_SYNC_GRACE_MINUTES.toString() + ' 分钟）');
+  }
+
+  private static expireBackgroundGrace(): void {
+    if (SyncService.backgroundDeadline <= 0) return;
+    SyncService.clearBackgroundGrace();
+    SyncLog.add('info', 'sync-paused',
+      '后台同步宽限结束（最多 ' + BACKGROUND_SYNC_GRACE_MINUTES.toString() + ' 分钟）：已暂停，回前台继续');
+  }
+
+  private static endBackgroundGrace(event: string, detail: string): void {
+    if (SyncService.backgroundDeadline <= 0) return;
+    SyncService.clearBackgroundGrace();
+    SyncLog.add('info', event, detail);
+  }
+
+  private static clearBackgroundGrace(): void {
+    SyncService.backgroundDeadline = 0;
+    if (SyncService.backgroundTimer >= 0) {
+      clearTimeout(SyncService.backgroundTimer);
+      SyncService.backgroundTimer = -1;
+    }
+    BackgroundSync.setCancelHandler(null);
+    void BackgroundSync.stop();
+  }
+
   static async syncNow(report?: ProgressReporter, auto: boolean = false,
     forceFull: boolean = false): Promise<void> {
     const session = AppStorage.get<string>('authMode');
@@ -239,6 +373,7 @@ export class SyncService {
       SyncService.setState('idle', '只有绑定中枢成员后才需要同步');
       return;
     }
+    if (AppStorage.get<boolean>('appForeground') !== true && !SyncService.inBackgroundGrace()) return;
     if (SyncService.running) {
       SyncService.rerunRequested = true;
       if (forceFull) SyncService.rerunForceFull = true;
@@ -381,14 +516,36 @@ export class SyncService {
       throw new Error(message);
     } finally {
       SyncService.running = false;
+      let pendingAfter = 0;
+      try {
+        pendingAfter = await SyncService.local.pendingOutboxCount();
+      } catch (countError) {
+        pendingAfter = 0;
+      }
+      SyncService.pendingKnown = pendingAfter;
       const shouldRerun = SyncService.rerunRequested;
       const nextFull = SyncService.rerunForceFull;
       SyncService.rerunRequested = false;
       SyncService.rerunForceFull = false;
-      if (completed && shouldRerun) {
+      const canContinue = AppStorage.get<boolean>('appForeground') === true ||
+        SyncService.inBackgroundGrace();
+      let rerunStarted = false;
+      if (completed && shouldRerun && canContinue) {
+        rerunStarted = true;
         void SyncService.syncNow(undefined, false, nextFull).catch((): void => {
           // 补跑异常已在 syncNow 内部记录
         });
+      }
+      // 后台宽限：一轮结束就收尾（不空等到期、不在后台排新的失败重试）
+      if (SyncService.inBackgroundGrace() && !rerunStarted) {
+        if (!completed) {
+          SyncService.endBackgroundGrace('sync-paused', '后台同步失败：宽限结束，待下次回前台继续');
+        } else if (pendingAfter > 0) {
+          SyncService.endBackgroundGrace('sync-paused',
+            '后台同步本轮结束，仍有 ' + pendingAfter.toString() + ' 项待推送；回前台继续');
+        } else {
+          SyncService.endBackgroundGrace('bg-sync-grace-done', '后台同步已完成：宽限提前结束');
+        }
       }
     }
   }

@@ -317,12 +317,12 @@
               />
             </div>
           </div>
-          <!-- 后台同步（Android 独有）：退到后台后还有 10 分钟继续同步；缺权限就地申请 -->
+          <!-- 后台同步（安卓 / 鸿蒙本地端）：退到后台后还有 10 分钟继续同步；安卓缺权限就地申请 -->
           <div v-if="background" class="setting-row">
             <div class="setting-copy">
               <strong>后台同步</strong>
               <span>{{ background.hint }}</span>
-              <span class="setting-note">每次回到前台发现没授权，都会再按系统提示申请一次。</span>
+              <span v-if="capabilities.runtime === 'android-local'" class="setting-note">每次回到前台发现没授权，都会再按系统提示申请一次。</span>
             </div>
             <div class="setting-control">
               <span class="setting-value">{{ background.statusLabel }}</span>
@@ -336,7 +336,7 @@
                 >
                   {{ backgroundPermissionBusy ? '申请中…' : '申请权限' }}
                 </button>
-                <span v-else class="setting-note">通知与电池优化都已允许</span>
+                <span v-else-if="capabilities.runtime === 'android-local'" class="setting-note">通知与电池优化都已允许</span>
               </div>
             </div>
           </div>
@@ -356,6 +356,7 @@
             <p class="setting-note">同步范围：页面、附件图片、原始资料、证据账本、Agent 会话与任务看板、客户洞察记录；「设置」分类含模型配置、语音识别 ASR 配置与 API Key（明文随群组下发）。</p>
             <p class="setting-note">各端登录密码、绑定令牌等仍各端独立；同一页面两端同时改按字符级合并，无法合并时以最新修改为准。</p>
             <p v-if="capabilities.runtime === 'android-local'" class="setting-note">安卓端退到后台后最多再同步 {{ BACKGROUND_SYNC_MINUTES }} 分钟（窗口内用前台服务保活）；回到前台立即再对一次账。</p>
+            <p v-if="capabilities.runtime === 'harmony-local'" class="setting-note">鸿蒙端退到后台后最多再同步 {{ BACKGROUND_SYNC_MINUTES }} 分钟（窗口内申请数据传输长时任务保活）；回到前台立即再对一次账。</p>
           </div>
         </details>
 
@@ -606,7 +607,7 @@ interface SyncStatus {
   dualStack?: DualStackStatus;
   /** 连接通道明细（局域网 / IPv6 / IPv4 / 已断开 + 候选探测结果）：成员端才有 */
   link?: SyncLinkStatus | null;
-  /** Android 本地端：后台同步（退到后台后最多再同步 10 分钟）的窗口与权限状态；桌面 / Docker 没有 */
+  /** 安卓 / 鸿蒙本地端：后台同步（退到后台后最多再同步 10 分钟）的窗口与权限状态；桌面 / Docker 没有 */
   background?: BackgroundSyncState;
   log: SyncLogEntry[];
   peers: PeerView[];
@@ -658,7 +659,7 @@ async function saveCategory(key: string, event: Event): Promise<void> {
 }
 const peers = ref<PeerView[]>([]);
 /**
- * 后台同步卡片（Android 本地端）：退到后台后最多再同步 10 分钟，缺通知 / 电池优化权限就地申请。
+ * 后台同步卡片（安卓 / 鸿蒙本地端）：退到后台后最多再同步 10 分钟；安卓缺通知 / 电池优化权限就地申请。
  * 桌面 / Docker 的 /api/sync/status 没有 background 字段，backgroundSyncView 返回 null → 整块隐藏。
  */
 const background = computed(() => backgroundSyncView(status.value?.background));
