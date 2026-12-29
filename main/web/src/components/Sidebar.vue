@@ -2189,23 +2189,37 @@ onUnmounted(() => {
   background: var(--press-bg);
 }
 
-/* 方案 B：顶部分类横向标签（自动折行不裁切，适配鸿蒙/安卓窄屏） */
+/* 方案 2（凹槽分段控件）：一级分类放进浅灰凹槽轨道，选中项浮成白底细边小瓷片；
+   二级默认透明，仅在选中时铺淡蓝胶囊，避免两层色块同时抢视线。 */
 .dir-tabs {
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+  align-items: center;
+  gap: 2px;
   margin-top: 8px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  background: var(--bg-tertiary);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.dir-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .dir-tab {
+  flex: 1 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  gap: 4px;
   min-height: 28px;
-  padding: 3px 9px;
-  border-radius: var(--r-row);
-  border: 1px solid var(--border);
-  background: var(--bg);
+  padding: 5px 8px;
+  border-radius: var(--r-control);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text-secondary);
   font-size: var(--fs-small);
   font-weight: 500;
@@ -2213,18 +2227,20 @@ onUnmounted(() => {
   cursor: pointer;
   transition: background var(--motion-fast) var(--ease-standard),
     color var(--motion-fast) var(--ease-standard),
-    border-color var(--motion-fast) var(--ease-standard);
+    border-color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard);
 }
 
 .dir-tab:hover {
   color: var(--text);
-  border-color: var(--border-strong);
 }
 
 .dir-tab.active {
-  background: var(--action-solid);
-  color: var(--on-action-solid);
-  border-color: var(--action-solid);
+  background: var(--card-bg);
+  color: var(--text);
+  border-color: var(--border);
+  box-shadow: var(--shadow-raised);
+  font-weight: 600;
 }
 
 .dir-tab.drop-target {
@@ -2237,16 +2253,20 @@ onUnmounted(() => {
   font-family: var(--font-mono);
   font-size: var(--fs-caption);
   font-variant-numeric: tabular-nums;
-  opacity: 0.82;
+  color: var(--text-faint);
 }
 
-/* 二级筛选胶囊（实体子类 / 原始资料子类） */
+.dir-tab.active .dir-tab-count {
+  color: var(--accent-text);
+}
+
+/* 二级筛选胶囊（实体子类 / 原始资料子类）：默认透明轻量，仅选中铺淡蓝胶囊 */
 .dir-subpills {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 2px 2px 9px;
+  padding: 2px 0 9px;
   margin-bottom: 6px;
   border-bottom: 1px solid var(--border);
 }
@@ -2258,7 +2278,7 @@ onUnmounted(() => {
   min-height: 26px;
   padding: 2px 9px;
   border-radius: 999px;
-  background: var(--bg-tertiary);
+  background: transparent;
   color: var(--text-secondary);
   font-size: var(--fs-caption);
   font-weight: 500;
@@ -2270,6 +2290,7 @@ onUnmounted(() => {
 
 .dir-subpill:hover {
   color: var(--text);
+  background: var(--sidebar-hover);
 }
 
 .dir-subpill.active {
@@ -3066,9 +3087,16 @@ onUnmounted(() => {
     height: 40px;
   }
 
+  /* 方案 2 凹槽分段控件：触屏增高触控热区，同时收紧横向内边距，
+     保证「全部 / 概念 / 实体 / 原始资料 / 归档」五个页签在 320px 窄屏一行放得下（不截断） */
+  .dir-tabs {
+    gap: 1px;
+  }
+
   .dir-tab {
     min-height: 34px;
-    padding: 4px 11px;
+    padding: 4px 4px;
+    gap: 1px;
   }
 
   .dir-subpill,
