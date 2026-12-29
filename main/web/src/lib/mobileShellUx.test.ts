@@ -382,7 +382,7 @@ test('设备矩阵：compact / medium / expanded 三档按 600 / 840 切壳层',
   const medium = home.slice(at, home.indexOf('矮视口（手机横屏、分屏', at));
   assert.match(medium, /\.layout\.size-medium \.rail \{ display: flex; \}/, 'medium 没有显示 rail');
   assert.match(medium, /\.layout\.size-medium \.bottom-nav \{ display: none; \}/, 'medium 没有隐藏底栏');
-  assert.match(medium, /padding-left: calc\(72px \+ var\(--safe-left\)\)/, 'medium 正文没有让开 rail 72px');
+  assert.match(medium, /padding-left: calc\(52px \+ var\(--safe-left\)\)/, 'medium 正文没有让开 52px 无缝 rail');
   assert.match(
     medium,
     /\.layout\.size-medium:not\(\.sidebar-full\) \.sidebar \{[\s\S]{0,260}?position: fixed/,
@@ -472,41 +472,19 @@ test('新建 FAB：≤839 首页、抽屉收起时出现，面板四件事可点
 
 // ---------------------------------------------------------------- 折叠屏与手机编辑（2026-11 阶段三）
 
-test('medium 双栏：目录打开时并排常驻（无遮罩），≥720 才启用并按可用宽度 clamp', () => {
+test('折叠屏 / 平板（medium 600–839）：紧贴 52px 左轨的 0px 无缝大宽侧盖，右缘可拖宽', () => {
   const home = readSrc('views/Home.vue');
-  // 680/700 这类「比手机宽一点」的窗口如果直接切双栏，280px 常驻栏会把正文挤到 300 出头；
-  // 门槛放在 720，以下仍走抽屉。这是布局门槛，不是新的窗口尺寸档（600/840 不变）。
-  assert.match(home, /const MEDIUM_TWO_PANE_MIN = 720;/, '缺少 medium 双栏的最小可用宽度门槛');
+  assert.match(home, /class="fold-resizer"/, '折叠屏大宽侧盖缺少右缘拖宽手柄');
+  assert.match(home, /@pointerdown="startFoldResize"/, '折叠屏拖宽手柄未绑定 startFoldResize');
   assert.match(
     home,
-    /const mediumTwoPane = computed\(\(\) =>[\s\S]{0,260}?viewportWidth\.value >= MEDIUM_TWO_PANE_MIN/,
-    'medium 双栏判定缺失门槛：680px 也会切双栏，两边都不好用',
-  );
-  assert.match(home, /'two-pane': mediumTwoPane/, 'layout 上没有挂 two-pane 类');
-  assert.match(home, /<Sidebar[\s\S]{0,160}?:inline="mediumTwoPane"/, 'Sidebar 没有收到 inline（并排常驻）标记');
-  // 两栏几何：常驻栏用 clamp(280px, 38vw, 340px)，右栏按同一变量让位
-  const at = home.indexOf('medium 双栏（2026-11 折叠屏展开）');
-  assert.ok(at >= 0, '找不到 medium 双栏样式段');
-  const css = home.slice(at, home.indexOf('折痕对齐', at));
-  assert.match(css, /--kb-pane: clamp\(280px, 38vw, 340px\)/, '常驻栏没有按可用宽度 clamp：600–839 会窄到放不下类目名');
-  assert.match(
-    css,
-    /\.layout\.size-medium\.two-pane:not\(\.sidebar-full\) \.sidebar \{[\s\S]{0,320}?width: var\(--kb-pane\) !important/,
-    '两栏没有用 --kb-pane：拿不到折痕数据时宽度会乱',
+    /\.layout\.size-medium:not\(\.sidebar-full\) \.sidebar \{[\s\S]{0,360}?left:\s*calc\(52px \+ var\(--safe-left\)\)[\s\S]{0,200}?width:\s*var\(--fold-sidebar-w/,
+    'medium 侧盖没有紧贴 52px 左轨或未使用 --fold-sidebar-w 宽幅变量',
   );
   assert.match(
-    css,
-    /\.layout\.size-medium\.two-pane \.content,[\s\S]{0,140}?padding-left: calc\(var\(--kb-pane\) \+ 66px \+ var\(--safe-left\)\)/,
-    '两栏右侧内容没有让开左栏 + rail 安全缝',
-  );
-  assert.match(css, /\.layout\.size-medium\.two-pane \.mask \{ display: none; \}/, '两栏并排还盖着遮罩：右栏点不到');
-  // 折痕：Viewport Segments 可用时对齐铰链，并夹在 280–340 之间
-  const hinge = home.slice(home.indexOf('折痕对齐'));
-  assert.match(hinge, /@media \(vertical-viewport-segments: 2\)/, '没有按竖折的 Viewport Segments 对齐折痕');
-  assert.match(
-    hinge,
-    /--kb-pane: clamp\(280px, calc\(env\(viewport-segment-left 1 0, 38vw\) - 66px\), 340px\)/,
-    '折痕对齐没有用 env(viewport-segment-left) 并夹在可用宽度之间',
+    home,
+    /\.layout\.size-medium \.mask \{[\s\S]{0,160}?left:\s*calc\(52px \+ var\(--safe-left\)\)/,
+    'medium 遮罩压住了左侧 52px 图标栏（应该从左轨右缘起盖住正文）',
   );
 });
 

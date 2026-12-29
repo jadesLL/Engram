@@ -42,8 +42,8 @@ test('标题栏有满窗入口：maximize 图标 + 满窗提示 + aria-pressed',
   assert.match(markup, /name="maximize"/, '入口按钮不是 maximize 图标');
   assert.match(markup, /aria-label="满窗"/, '入口按钮缺少「满窗」无障碍名');
   assert.match(markup, /enterFull/, '入口按钮没接 enterFull');
-  // 图标按钮的尺寸/悬停要跟同排的「全部收起 / 新建页面」一致，不能自成一档
-  assert.match(ruleBody(sidebar, '.sidebar-fold,\n.sidebar-new,\n.sidebar-full,\n.sidebar-close'), /width:\s*26px/, '满窗按钮没跟同排按钮共用 26px 尺寸');
+  // 图标按钮的尺寸/悬停要跟同排的多选/排序/新建一致，不能自成一档
+  assert.match(ruleBody(sidebar, '.sidebar-multi,\n.sidebar-sort,\n.sidebar-more,\n.sidebar-new,\n.sidebar-full'), /width:\s*26px/, '满窗按钮没跟同排按钮共用 26px 尺寸');
 });
 
 test('满窗面板就是 V2 分栏扫描：四列、按概念/实体/原始资料/归档排', () => {
@@ -57,27 +57,27 @@ test('满窗面板就是 V2 分栏扫描：四列、按概念/实体/原始资�
   assert.match(panel, /name="minimize"/, '满窗头部没有收回按钮（minimize）');
 });
 
-test('满窗里长标题折两行读完——这正是本次要解决的问题', () => {
+test('满窗与方案 B 目录长标题均支持折行完整读完', () => {
   const body = ruleBody(sidebar, '.kb-row-title');
   assert.match(body, /-webkit-line-clamp:\s*2/, '满窗行标题没有放开到两行');
   assert.match(body, /overflow-wrap:\s*anywhere/, '长英文/路径串会撑破列宽');
-  // 窄栏行保持单行省略号不变：两套排布各自成立，不能把窄栏也撑成两行
+  // 2026-12 方案 B：常规目录同样放开自然折行（告别单行截断），不强制省略号
   const narrow = read('components/PageRow.vue');
-  assert.match(ruleBody(narrow, '.page-title'), /text-overflow:\s*ellipsis/, '窄栏标题的省略号被改掉了');
+  assert.match(ruleBody(narrow, '.page-title'), /white-space:\s*normal/, '方案 B 常规行标题没有放开自然折行');
 });
 
-test('几何：满窗铺满正文区、保留图标栏，并盖过紧凑档的 400px 上限', () => {
+test('几何：满窗铺满正文区、紧贴 52px 无缝左轨，并盖过紧凑档限制', () => {
   const full = ruleBody(home, '.layout.sidebar-full .sidebar');
   assert.match(full, /position:\s*absolute/, '满窗用 fixed 会盖住桌面端顶部的窗口拖拽条');
-  assert.match(full, /left:\s*calc\(64px \+ var\(--safe-left\)\)/, '满窗没有保留左侧图标栏');
-  assert.match(full, /width:\s*calc\(100% - 64px - var\(--safe-left\)\)\s*!important/, '满窗宽度不是「整窗减去图标栏」，或没盖过紧凑档的 min()/400px');
-  assert.match(full, /max-width:\s*none\s*!important/, '紧凑档（≤1024px）的 max-width:400px 会把满窗卡成 400px');
-  assert.match(full, /border-radius:\s*0/, '满窗还留着窄栏的玻璃圆角');
+  assert.match(full, /left:\s*calc\(52px \+ var\(--safe-left\)\)/, '满窗没有紧贴 52px 左侧图标栏');
+  assert.match(full, /width:\s*calc\(100% - 52px - var\(--safe-left\)\)\s*!important/, '满窗宽度不是「整窗减去 52px 图标栏」');
+  assert.match(full, /max-width:\s*none\s*!important/, '紧凑档的宽度上限会把满窗卡窄');
+  assert.match(full, /border-radius:\s*0/, '满窗还留着玻璃圆角');
   assert.match(ruleBody(home, '.layout.sidebar-full .content'), /pointer-events:\s*none/, '正文没让位（满窗下会被误点）');
-  // 满窗时窄栏那套留在 DOM 里不出声，回来时滚动位置还是原样
-  assert.match(ruleBody(sidebar, '.sidebar-inner.is-full'), /display:\s*none/, '满窗时窄栏那套没有隐藏');
-  // 手机档（compact）没有 rail：满窗不能像桌面那样从 64px 起步，底栏也要让位
-  assert.match(home, /\.layout\.size-compact\.sidebar-full \.sidebar \{[\s\S]{0,260}?left: calc\(8px \+ var\(--safe-left\)\)/, '手机满窗没有去掉桌面 rail 的 64px 左边距');
+  // 满窗时常规目录留在 DOM 里不出声，回来时滚动位置还是原样
+  assert.match(ruleBody(sidebar, '.sidebar-inner.is-full'), /display:\s*none/, '满窗时常规目录没有隐藏');
+  // 手机档（compact）没有 rail：铺满并让底栏让位
+  assert.match(home, /\.layout\.size-compact\.sidebar-full \.sidebar \{[\s\S]{0,260}?left:\s*var\(--safe-left\)/, '手机满窗没有贴齐安全区左缘');
   assert.match(home, /\.layout\.size-compact\.sidebar-full \.bottom-nav \{\s*display:\s*none;\s*\}/, '手机满窗时底栏还盖在目录底部');
 });
 
@@ -146,11 +146,9 @@ test('原始资料在满窗列里也带状态标（已提炼等），口径与�
 });
 
 test('满窗支持折叠类目：列内二级类目与窄栏共用开关，整片分区也能收成一条窄列', () => {
-  // 二级类目：列头是按钮，键由 `${列}:${类目}` 拼出，与窄栏写的是同一批键
+  // 二级类目：列头是按钮，键由 `${列}:${类目}` 拼出
   assert.match(panel, /class="kb-sub-head"[\s\S]*?@click="toggle\(groupCollapseKey\(col\.key, group\.key\)\)"/, '满窗列内的二级类目不能折叠，或没接 toggle');
-  assert.match(sidebar, /function groupCollapseKey\(colKey: string, groupKey: string\)\s*\{\s*return `\$\{colKey\}:\$\{groupKey\}`;/, '折叠键的形状变了，会与窄栏的 entity:xxx / raw:xxx 脱节');
-  assert.match(sidebar, /collapsed\[`\$\{g\.key\}:\$\{sub\.key\}`\]/, '窄栏实体的子类折叠键不再是 `${分区}:${子类}`');
-  assert.match(sidebar, /collapsed\['raw:' \+ g\.key\]/, '窄栏原始资料的二级分组折叠键不再是 `raw:xxx`');
+  assert.match(sidebar, /function groupCollapseKey\(colKey: string, groupKey: string\)\s*\{\s*return `\$\{colKey\}:\$\{groupKey\}`;/, '折叠键的形状变了');
   // 顶栏那颗折叠按钮在满窗里收的是「全部类目」（分区本身另有各列的收起）
   assert.match(panel, /@click="toggleFullGroups"/, '满窗顶栏的折叠按钮没接「全部类目」');
   assert.match(sidebar, /const FULL_GROUP_KEYS = COLLAPSE_ALL_KEYS\.filter\(\(key\) => key\.includes\(':'\)\)/, '满窗的「全部类目」没跟窄栏共用同一批键');
@@ -184,8 +182,8 @@ test('吸顶抬头只在自己类目块里粘：抬头必须包在 .kb-group 里
   const hover = ruleBody(sidebar, '.kb-sub-head:hover');
   assert.doesNotMatch(hover, /--sidebar-hover/, '吸顶抬头用回了半透明悬停底色，行文字会透上来');
   assert.match(hover, /background:\s*var\(--bg-secondary\)/, '吸顶抬头悬停底色不是实色');
-  // 窄栏那套不变：窄栏的子分组本来就有包裹层（.sub-group），不需要跟着改
-  assert.match(sidebar, /class="sub-group"/, '窄栏子分组的包裹层被删了');
+  // 常规目录已切为方案 B 顶部分类 Tab + 零缩进全宽列表
+  assert.match(sidebar, /class="dir-tabs"/, '方案 B 顶部分类标签缺失');
 });
 
 /**

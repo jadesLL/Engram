@@ -174,15 +174,15 @@ test('窄屏放开表格单元格换行：Vditor 默认 nowrap 让列宽永远�
 
 // ---------------------------------------------------------------- ③ 目录栏
 
-test('目录栏文字显示不全：触屏档页面名/文件名放开到两行', () => {
+test('目录栏文字显示不全：触屏档与桌面档页面名/文件名均放开多行折行', () => {
   for (const file of ['components/PageRow.vue', 'components/FileRow.vue']) {
     const touch = mediaBody(readSrc(file), '(hover: none) and (pointer: coarse)');
     assert.match(
       touch,
-      /-webkit-line-clamp:\s*2/,
-      `${file} 的标题仍是单行省略号：长页面名被截成「华北区域经销商年度对账与返…」，选不出要开哪一篇`,
+      /-webkit-line-clamp:\s*[23]/,
+      `${file} 的标题仍是单行省略号：长页面名被截断，选不出要开哪一篇`,
     );
-    assert.match(touch, /height:\s*auto;\s*min-height:\s*44px;/, `${file} 行高写死：折成两行的标题会被裁掉`);
+    assert.match(touch, /height:\s*auto;\s*min-height:\s*44px;/, `${file} 行高写死：折行的标题会被裁掉`);
   }
 });
 

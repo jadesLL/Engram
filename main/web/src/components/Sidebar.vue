@@ -1,7 +1,7 @@
 <template>
   <div
     class="sidebar-inner"
-    :class="{ 'is-full': app.sidebarFull, 'is-inline': props.inline, 'is-phone': props.compact, 'can-close': drawerMode }"
+    :class="{ 'is-full': app.sidebarFull, 'is-inline': props.inline, 'is-phone': props.compact, 'select-mode': selectionMode }"
   >
     <header class="sidebar-header">
       <div class="sidebar-titlebar">
@@ -19,37 +19,58 @@
         </div>
         <h2 v-else>知识库</h2>
         <div class="sidebar-title-actions">
-          <!-- 抽屉档（≤1024px，浮层盖住正文）不在这里塞通道胶囊：320px 宽的抽屉里
-               它是被挤到没文字的一条空胶囊（用户报障「看不到文字还很宽」），
-               改为独立一行「通道条」，见下方 .sidebar-channel-row -->
+          <!-- 抽屉档（<840px）改在下方独立一行展示通道条，避免挤占标题栏 -->
           <SyncButton v-if="!drawerMode && !historyMode && !props.tabs.length" />
           <button
             v-if="!historyMode"
-            class="sidebar-fold"
+            class="sidebar-multi"
+            :class="{ active: selectionMode }"
             type="button"
-            v-tooltip="allCollapsed ? '全部展开' : '全部收起'"
-            :aria-label="allCollapsed ? '全部展开' : '全部收起'"
-            @click="toggleAll"
+            v-tooltip="selectionMode ? '退出多选' : '批量多选'"
+            :aria-label="selectionMode ? '退出多选' : '批量多选'"
+            :aria-pressed="selectionMode"
+            @click="toggleMultiSelect"
           >
-            <Icon :name="allCollapsed ? 'unfold' : 'fold'" :size="16" />
+            <Icon name="list-checks" :size="16" />
+          </button>
+          <button
+            v-if="!historyMode"
+            class="sidebar-sort"
+            :class="{ 'menu-open': isSortMenuOpen(activeSortTarget) }"
+            type="button"
+            v-tooltip="`${activeSortHeading}排序：${activeSortLabel}`"
+            :aria-label="`${activeSortHeading}排序，当前 ${activeSortLabel}`"
+            aria-haspopup="menu"
+            :aria-expanded="isSortMenuOpen(activeSortTarget)"
+            @click="openSortMenu($event, activeSortTarget, activeSortHeading)"
+          >
+            <Icon name="sort" :size="16" />
+          </button>
+          <button
+            v-if="!historyMode"
+            class="sidebar-more"
+            type="button"
+            v-tooltip="'更多操作（上传 / 新建文件 / 导出）'"
+            aria-label="更多目录操作"
+            aria-haspopup="menu"
+            @click="openHeaderMoreMenu($event)"
+          >
+            <Icon name="more" :size="16" />
           </button>
           <button v-if="!historyMode" class="sidebar-new" type="button" v-tooltip="'新建页面'" aria-label="新建页面" @click="emit('new-page')">
             <Icon name="plus" :size="16" />
           </button>
-          <!-- 满窗：窄栏 232–420px 里长标题一律省略号，点一下把目录铺满正文区（Esc 或「收回侧栏」回来） -->
+          <!-- 满窗：折叠屏 / 桌面一键切四列分栏扫描（直板手机默认已全屏，不重复出现） -->
           <button
             v-if="!props.compact && !historyMode && !props.tabs.length"
             class="sidebar-full"
             type="button"
-            v-tooltip="'满窗：目录铺满窗口，标题不再被截断'"
+            v-tooltip="'满窗：分栏扫描整个知识库'"
             aria-label="满窗"
             :aria-pressed="app.sidebarFull"
             @click="enterFull"
           >
             <Icon name="maximize" :size="16" />
-          </button>
-          <button class="sidebar-close" type="button" v-tooltip="'关闭侧边栏'" aria-label="关闭侧边栏" @click="emit('close')">
-            <Icon name="x" :size="16" />
           </button>
         </div>
       </div>
@@ -74,306 +95,149 @@
           </button>
         </div>
       </div>
+
+      <!-- 方案 B：顶部分类横向标签（自动折行不裁切），消灭树状多级缩进 -->
+      <div v-if="!historyMode" class="dir-tabs" role="tablist" aria-label="知识库分类">
+        <button
+          v-for="tab in dirTabs"
+          :key="tab.key"
+          class="dir-tab"
+          :class="{
+            active: activeCat === tab.key,
+            'drop-target': tab.key === 'concept' && dragOverKey === 'concept' && canDropTo('concept'),
+          }"
+          type="button"
+          role="tab"
+          :aria-selected="activeCat === tab.key"
+          @click="selectCategory(tab.key)"
+          @contextmenu="tab.key !== 'all' && onDirectoryContextMenu($event, directoryPath(tab.key))"
+          @dragover="tab.key === 'concept' && onDragOverSub($event, 'concept')"
+          @dragleave="tab.key === 'concept' && onDragLeave('concept')"
+          @drop.prevent="tab.key === 'concept' && onDropToType('concept')"
+        >
+          <span>{{ tab.label }}</span>
+          <span class="dir-tab-count">{{ tab.count }}</span>
+        </button>
+      </div>
     </header>
 
     <slot v-if="historyMode" name="history" />
 
-    <div v-else class="side-scroll">
-      <!-- 类型分区 -->
-      <div class="sidebar-category">
-        <section v-for="g in typeGroups" :key="g.key" class="section">
-          <div
-            class="sec-row"
-            :class="{ expanded: !collapsed[g.key] }"
+    <div
+      v-else
+      class="side-scroll"
+      :class="{ 'files-drop': filesDropHot }"
+      @dragover="onFilesDragOver"
+      @dragleave="onFilesDragLeave"
+      @drop.prevent="onFilesDrop"
+    >
+      <!-- 二级筛选胶囊：实体（人物/客户/组织/项目/其他）与原始资料（文档/对话/灵感碎片） -->
+      <div v-if="activeSubPills.length" class="dir-subpills" role="group" :aria-label="`${activeCatLabel}子分类`">
+        <button
+          v-for="pill in activeSubPills"
+          :key="pill.key"
+          class="dir-subpill"
+          :class="{
+            active: activeSub === pill.key,
+            'drop-target': activeCat === 'entity' && pill.key !== 'all' && dragOverKey === pill.key && canDropTo(pill.key),
+          }"
+          type="button"
+          @click="activeSub = pill.key"
+          @contextmenu="activeCat === 'raw' && pill.key !== 'all' && onDirectoryContextMenu($event, rawDirectoryPath(pill.key))"
+          @dragover="activeCat === 'entity' && pill.key !== 'all' && onDragOverSub($event, pill.key)"
+          @dragleave="activeCat === 'entity' && pill.key !== 'all' && onDragLeave(pill.key)"
+          @drop.prevent="activeCat === 'entity' && pill.key !== 'all' && onDropToType(pill.key)"
+        >
+          <span>{{ pill.label }}</span>
+          <span class="dir-subpill-count">{{ pill.count }}</span>
+        </button>
+        <div v-if="activeCat === 'raw'" class="dir-raw-quick">
+          <button
+            class="dir-quick-btn"
+            type="button"
+            v-tooltip="'新建 Markdown 文件（落「文档」）'"
+            aria-label="新建 Markdown 文件"
+            @click="createFile"
           >
-            <button
-              class="sec-toggle"
-              :class="{ 'drop-target': g.key === 'concept' && dragOverKey === 'concept' && canDropTo('concept') }"
-              type="button"
-              :aria-expanded="!collapsed[g.key]"
-              v-tooltip="collapsed[g.key] ? `展开${g.label}` : `收起${g.label}`"
-              @click="toggle(g.key)"
-              @contextmenu="onDirectoryContextMenu($event, directoryPath(g.key))"
-              @dragover="g.key === 'concept' && onDragOverSub($event, 'concept')"
-              @dragleave="g.key === 'concept' && onDragLeave('concept')"
-              @drop.prevent="g.key === 'concept' && onDropToType('concept')"
-            >
-              <Icon name="chevron-right" :size="14" class="toggle-chevron" />
-              <span class="sec-name">{{ g.label }}</span>
-            </button>
-            <div class="sec-actions">
-              <button
-                class="sort-control section-sort"
-                type="button"
-                :class="{ 'menu-open': isSortMenuOpen(`group:${g.key}`) }"
-                v-tooltip="`${g.label}排序：${sortLabel(groupSort[g.key])}`"
-                :aria-label="`${g.label}排序，当前 ${sortLabel(groupSort[g.key])}`"
-                aria-haspopup="menu"
-                :aria-expanded="isSortMenuOpen(`group:${g.key}`)"
-                @click="openSortMenu($event, `group:${g.key}`, g.label)"
-              >
-                <Icon name="sort" :size="12" />
-              </button>
-              <button
-                class="add-btn"
-                type="button"
-                v-tooltip="`导出全部${g.label}`"
-                :aria-label="`导出全部${g.label}`"
-                :disabled="!groupPageCount(g) || exporting"
-                @click="exportAllPages(g)"
-              >
-                <Icon name="download" :size="13" />
-              </button>
-              <!-- 触屏档：导出/新建/上传这些 hover 图标换成一个 ⋯ 动作面板（见 openGroupMenu），
-                   否则 44px 的触控热区会把 320px 目录里的类目名挤到 0 宽 -->
-              <button
-                class="sec-more"
-                type="button"
-                :aria-label="`${g.label}更多操作`"
-                aria-haspopup="menu"
-                @click="openGroupMenu($event, g)"
-              >
-                <Icon name="more" :size="15" />
-              </button>
-              <span class="sec-count">{{ groupPageCount(g) }}</span>
-            </div>
-          </div>
-          <!-- 展开/收起用外层 grid 容器做高度过渡：v-show 只能整块 display:none，
-               展开时是「啪」地跳出来（用户报障「下拉很突兀」）。grid-template-rows 0fr↔1fr
-               能让高度动画起来，收起完成后再靠 visibility 把内容移出 Tab 序列。 -->
-          <div class="collapse" :class="{ collapsed: collapsed[g.key] }">
-            <div class="sec-body collapse-inner">
-              <!-- 实体：按子类（人物/客户/项目）分组，子类可折叠 -->
-              <template v-if="g.subGroups">
-                <div
-                  v-for="sub in visibleSubGroups(g)"
-                  :key="sub.key"
-                  class="sub-group"
-                  :class="{ expanded: !collapsed[`${g.key}:${sub.key}`] }"
-                >
-                  <button
-                    class="sub-head"
-                    :class="{ 'drop-target': dragOverKey === sub.key && canDropTo(sub.key) }"
-                    type="button"
-                    :aria-expanded="!collapsed[`${g.key}:${sub.key}`]"
-                    v-tooltip="collapsed[`${g.key}:${sub.key}`] ? `展开${sub.label}` : `收起${sub.label}`"
-                    @click="toggle(`${g.key}:${sub.key}`)"
-                    @contextmenu="onDirectoryContextMenu($event, 'Wiki/实体')"
-                    @dragover="onDragOverSub($event, sub.key)"
-                    @dragleave="onDragLeave(sub.key)"
-                    @drop.prevent="onDropToType(sub.key)"
-                  >
-                    <Icon name="chevron-right" :size="12" class="toggle-chevron" />
-                    <span class="sub-name">{{ sub.label }}</span>
-                    <span class="sub-count">{{ filteredPages(sub.pages).length }}</span>
-                  </button>
-                  <div class="collapse" :class="{ collapsed: collapsed[`${g.key}:${sub.key}`] }">
-                    <div class="sub-body collapse-inner">
-                      <PageRow
-                        v-for="p in sub.pages"
-                        :key="p.id"
-                        :page="p"
-                        :active="p.id === activeId"
-                        :selected="selected.has('p:' + p.id)"
-                        :selection-mode="selectionMode"
-                        :class="{ 'asset-drop-hot': assetDropTarget === p.id }"
-                        @dragover="onRowDragOver($event, p)"
-                        @dragleave="onRowDragLeave($event, p)"
-                        @drop="onRowDrop($event, p)"
-                        @open="openPage"
-                        @archive="archivePage"
-                        @unarchive="unarchivePage"
-                        @remove="removePage"
-                        @toggle-select="toggleSelect"
-                        @context-menu="onPageContextMenu"
-                        @drag-start="onDragStart"
-                        @drag-end="onDragEnd"
-                        @long-press="longPressPage(p)"
-                      />
-                    </div>
-                  </div>
-                </div>
-                <p v-if="!groupPageCount(g)" class="none">
-                  {{ filter ? '没有匹配页面' : '暂无页面' }}
-                </p>
-              </template>
-              <!-- 概念 / 归档：直接平铺 -->
-              <template v-else>
-                <PageRow
-                  v-for="p in g.visiblePages"
-                  :key="p.id"
-                  :page="p"
-                  :active="p.id === activeId"
-                  :selected="selected.has('p:' + p.id)"
-                  :selection-mode="selectionMode"
-                  :class="{ 'asset-drop-hot': assetDropTarget === p.id }"
-                  @dragover="onRowDragOver($event, p)"
-                  @dragleave="onRowDragLeave($event, p)"
-                  @drop="onRowDrop($event, p)"
-                  @open="openPage"
-                  @archive="archivePage"
-                  @unarchive="unarchivePage"
-                  @remove="removePage"
-                  @toggle-select="toggleSelect"
-                  @context-menu="onPageContextMenu"
-                  @drag-start="onDragStart"
-                  @drag-end="onDragEnd"
-                  @long-press="longPressPage(p)"
-                />
-                <p v-if="!filteredPages(g.pages).length" class="none">
-                  {{ filter ? '没有匹配页面' : '暂无页面' }}
-                </p>
-              </template>
-            </div>
-          </div>
-        </section>
+            <Icon name="file-plus" :size="13" />
+            <span>新建</span>
+          </button>
+          <button
+            class="dir-quick-btn"
+            type="button"
+            v-tooltip="desktopMdOnly ? '导入 Markdown 文档（落「文档」）' : '上传文件（落「文档」）'"
+            :aria-label="desktopMdOnly ? '导入 Markdown 文档' : '上传文件'"
+            @click="openUpload"
+          >
+            <Icon name="upload" :size="13" />
+            <span>{{ desktopMdOnly ? '导入' : '上传' }}</span>
+          </button>
+        </div>
       </div>
 
-      <div class="section-separator" />
+      <!-- 零缩进全宽目录列表 -->
+      <div class="dir-list">
+        <template v-for="entry in visibleFlatEntries" :key="entry.key">
+          <FileRow
+            v-if="entry.kind === 'file'"
+            :file="entry.item"
+            :active="isActiveFile(entry.item)"
+            :selected="selected.has('f:' + entry.item.path)"
+            :selection-mode="selectionMode"
+            :section-label="entry.chipLabel"
+            :section-tone="entry.chipTone === 'idea' ? 'idea' : 'raw'"
+            :job="fileJob(entry.item.path)"
+            :distill="ideaDistillStatus(entry.item.path)"
+            :class="{ 'asset-drop-hot': !!entry.item.pageId && assetDropTarget === entry.item.pageId }"
+            @dragover="onRowDragOver($event, entry.item)"
+            @dragleave="onRowDragLeave($event, entry.item)"
+            @drop="onRowDrop($event, entry.item)"
+            @open="openFile"
+            @toggle-select="toggleSelect({ id: 'f:' + $event.path })"
+            @remove="removeFile"
+            @context-menu="onFileContextMenu"
+            @long-press="longPressFile(entry.item)"
+          />
+          <PageRow
+            v-else
+            :page="entry.item"
+            :active="entry.item.id === activeId"
+            :selected="selected.has('p:' + entry.item.id)"
+            :selection-mode="selectionMode"
+            :badge-label="entry.chipLabel"
+            :badge-tone="entry.chipTone === 'idea' ? 'note' : entry.chipTone"
+            :class="{ 'asset-drop-hot': assetDropTarget === entry.item.id }"
+            @dragover="onRowDragOver($event, entry.item)"
+            @dragleave="onRowDragLeave($event, entry.item)"
+            @drop="onRowDrop($event, entry.item)"
+            @open="openPage"
+            @archive="archivePage"
+            @unarchive="unarchivePage"
+            @remove="removePage"
+            @toggle-select="toggleSelect"
+            @context-menu="onPageContextMenu"
+            @drag-start="onDragStart"
+            @drag-end="onDragEnd"
+            @long-press="longPressPage(entry.item)"
+          />
+        </template>
+        <p v-if="!visibleFlatEntries.length" class="none dir-empty">
+          {{ filter ? '没有匹配内容' : '暂无内容' }}
+        </p>
+      </div>
 
-      <!-- 原始资料：进料口（一级目录）。其下固定三个二级分类：文档 / 对话 / 灵感碎片；
-           上传 / 新建 / 拖入都落「文档」，对话留给 save_chat，灵感碎片收随手记。 -->
-      <section
-        class="section"
-        :class="{ 'files-drop': filesDropHot }"
-        @dragover="onFilesDragOver"
-        @dragleave="onFilesDragLeave"
-        @drop.prevent="onFilesDrop"
-      >
-        <div
-          class="sec-row"
-          :class="{ expanded: !collapsed.files }"
-        >
-          <button
-            class="sec-toggle"
-            type="button"
-            :aria-expanded="!collapsed.files"
-            v-tooltip="collapsed.files ? '展开原始资料' : '收起原始资料'"
-            @click="toggle('files')"
-            @contextmenu="onDirectoryContextMenu($event, '原始资料')"
-          >
-            <Icon name="chevron-right" :size="14" class="toggle-chevron" />
-            <span class="sec-name">原始资料</span>
-          </button>
-          <div class="sec-actions">
-            <button
-              class="sort-control section-sort"
-              type="button"
-              :class="{ 'menu-open': isSortMenuOpen('files') }"
-              v-tooltip="`原始资料排序：${sortFilesLabel}`"
-              :aria-label="`原始资料排序，当前 ${sortFilesLabel}`"
-              aria-haspopup="menu"
-              :aria-expanded="isSortMenuOpen('files')"
-              @click="openSortMenu($event, 'files', '原始资料')"
-            >
-              <Icon name="sort" :size="12" />
-            </button>
-            <button
-              class="add-btn"
-              type="button"
-              v-tooltip="'导出全部资料'"
-              aria-label="导出全部资料"
-              :disabled="!visibleRawTotal || exporting"
-              @click="exportAllFiles"
-            >
-              <Icon name="download" :size="13" />
-            </button>
-            <button
-              class="add-btn"
-              type="button"
-              v-tooltip="'新建 Markdown 文件（落「文档」）'"
-              aria-label="新建 Markdown 文件"
-              @click="createFile"
-            >
-              <Icon name="file-plus" :size="13" />
-            </button>
-            <button
-              class="add-btn"
-              type="button"
-              v-tooltip="desktopMdOnly ? '导入 Markdown 文档（落「文档」）' : '上传文件（落「文档」）'"
-              :aria-label="desktopMdOnly ? '导入 Markdown 文档' : '上传文件'"
-              @click="uploadInput?.click()"
-            >
-              <Icon name="upload" :size="13" />
-            </button>
-            <!-- 触屏档：顶栏的导出/新建/上传三个 hover 图标收进一个 ⋯ 动作面板（openRawSectionMenu），
-                 否则三个 44px 触控键 + 排序键会把「原始资料」类目名挤到 0 宽（折叠屏 214px 实测） -->
-            <button
-              class="sec-more"
-              type="button"
-              aria-label="原始资料更多操作"
-              aria-haspopup="menu"
-              @click="openRawSectionMenu($event)"
-            >
-              <Icon name="more" :size="15" />
-            </button>
-            <span class="sec-count">{{ visibleRawTotal }}</span>
-          </div>
-        </div>
-        <div class="collapse" :class="{ collapsed: collapsed.files }">
-          <div class="sec-body collapse-inner">
-            <!-- 三个二级分类的子分组：标记与样式完全沿用「实体」的子类（.sub-group + .sub-head），
-                 不自造箭头/缩进，保证原始资料与概念/实体的观感一致 -->
-            <div
-              v-for="g in rawGroups"
-              :key="g.key"
-              class="sub-group"
-              :class="{ expanded: !collapsed['raw:' + g.key] }"
-            >
-              <button
-                class="sub-head"
-                type="button"
-                :aria-expanded="!collapsed['raw:' + g.key]"
-                v-tooltip="collapsed['raw:' + g.key] ? `展开${g.label}` : `收起${g.label}`"
-                @click="toggle('raw:' + g.key)"
-                @contextmenu="onDirectoryContextMenu($event, rawDirectoryPath(g.key))"
-              >
-                <Icon name="chevron-right" :size="12" class="toggle-chevron" />
-                <span class="sub-name">{{ g.label }}</span>
-                <span class="sub-count">{{ g.files.length }}</span>
-              </button>
-              <div class="collapse" :class="{ collapsed: collapsed['raw:' + g.key] }">
-                <div class="sub-body collapse-inner">
-                  <FileRow
-                    v-for="f in g.files"
-                    :key="f.path"
-                    :file="f"
-                    :active="isActiveFile(f)"
-                    :selected="selected.has('f:' + f.path)"
-                    :selection-mode="selectionMode"
-                    :job="fileJob(f.path)"
-                    :distill="ideaDistillStatus(f.path)"
-                    :class="{ 'asset-drop-hot': !!f.pageId && assetDropTarget === f.pageId }"
-                    @dragover="onRowDragOver($event, f)"
-                    @dragleave="onRowDragLeave($event, f)"
-                    @drop="onRowDrop($event, f)"
-                    @open="openFile"
-                    @toggle-select="toggleSelect({ id: 'f:' + $event.path })"
-                    @remove="removeFile"
-                    @context-menu="onFileContextMenu"
-                    @long-press="longPressFile(f)"
-                  />
-                  <p v-if="!g.files.length" class="none">
-                    {{ filter ? '没有匹配' : g.empty }}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <input
-          ref="uploadInput"
-          type="file"
-          :accept="desktopMdOnly ? '.md,.markdown' : undefined"
-          multiple
-          hidden
-          @change="onUpload"
-        />
-      </section>
+      <input
+        ref="uploadInput"
+        type="file"
+        :accept="desktopMdOnly ? '.md,.markdown' : undefined"
+        multiple
+        hidden
+        @change="onUpload"
+      />
 
       <!-- AI 工作区：服务端自动生成的系统区（操作日志/索引/关系库），只读。
-           默认隐藏——用户日常不需要看这些；在 设置 → 账户与外观 → 外观 里可打开。 -->
-      <section v-if="app.showAiWorkspace" class="section">
+           默认隐藏；在 设置 → 账户与外观 → 外观 里打开后展示在列表底部。 -->
+      <section v-if="app.showAiWorkspace && activeCat === 'all'" class="section ai-log-section">
         <div
           class="sec-row"
           :class="{ expanded: !collapsed.ailog }"
@@ -413,20 +277,21 @@
           </div>
         </div>
       </section>
-
-      <!-- 标签已按产品要求从侧栏移除，仅在搜索结果中展示 -->
     </div>
 
-    <!-- 多选操作栏 -->
+    <!-- 多选操作栏：进入多选态即出现（支持全选 / 归档 / 导出 / 删除 / 完成） -->
     <transition name="rise">
-      <div v-if="selected.size" class="batch-bar">
+      <div v-if="selectionMode" class="batch-bar">
         <span class="batch-count">已选 {{ selected.size }} 项</span>
+        <button class="batch-btn" type="button" :disabled="!visibleFlatEntries.length" @click="toggleSelectAllVisible">
+          {{ allVisibleSelected ? '取消全选' : '全选' }}
+        </button>
         <button class="batch-btn" type="button" :disabled="batchBusy || !selectedPageCount" @click="batchArchive">归档</button>
         <button class="batch-btn" type="button" :disabled="batchBusy || (!selectedPageCount && !selectedFileCount) || exporting" @click="exportSelected">
           {{ exporting ? '导出中…' : '导出' }}
         </button>
-        <button class="batch-btn danger" type="button" :disabled="batchBusy" @click="batchDelete">删除</button>
-        <button class="batch-btn faint-btn" type="button" @click="clearSelection">取消</button>
+        <button class="batch-btn danger" type="button" :disabled="batchBusy || !selected.size" @click="batchDelete">删除</button>
+        <button class="batch-btn primary-btn" type="button" @click="clearSelection">完成</button>
       </div>
     </transition>
 
@@ -641,7 +506,6 @@ import { notify } from '../lib/notify';
 import { hideTooltip } from '../lib/tooltip';
 import {
   openContextMenu,
-  updateContextMenuItems,
   type ContextMenuItem,
 } from '../lib/contextMenu';
 import { openAssetDrawer } from '../lib/assetDrawer';
@@ -897,18 +761,12 @@ function loadCollapsedState() {
 
 const collapsed = ref<Record<string, boolean>>(loadCollapsedState());
 
-/** 一键全部收起/展开：顶层分区 + 原始资料二级分组 + 实体子类 */
+/** 满窗分栏与 AI 日志区的折叠键（窄栏已改用方案 B 顶标签零缩进列表） */
 const COLLAPSE_ALL_KEYS = [
   'concept', 'entity', 'archived', 'files', 'ailog',
   'raw:doc', 'raw:chat', 'raw:idea',
   'entity:person', 'entity:customer', 'entity:org', 'entity:project', 'entity:other',
 ];
-const allCollapsed = computed(() => COLLAPSE_ALL_KEYS.every((k) => collapsed.value[k]));
-
-function toggleAll() {
-  const target = !allCollapsed.value;
-  for (const k of COLLAPSE_ALL_KEYS) collapsed.value[k] = target;
-}
 let chatTimer: ReturnType<typeof setTimeout> | undefined;
 let chatStopped = false;
 /** 轻量刷新「对话」分组：外部 Agent 经 save_chat 写入后，数秒内出现新文件 */
@@ -933,9 +791,10 @@ function fileJob(path: string) {
 function ideaDistillStatus(path: string) {
   return ideaDistillRowStatus(path, app.jobs);
 }
-/** 多选状态：'p:<pageId>' 或 'f:<path>' */
+/** 多选状态：'p:<pageId>' 或 'f:<path>'。点击顶栏多选按钮或右键「多选」显式开启，默认不占行宽 */
+const explicitSelectMode = ref(false);
 const selected = ref(new Set<string>());
-const selectionMode = computed(() => selected.value.size > 0);
+const selectionMode = computed(() => explicitSelectMode.value || selected.value.size > 0);
 const selectedPageCount = computed(() =>
   [...selected.value].filter((key) => key.startsWith('p:')).length
 );
@@ -943,6 +802,14 @@ const selectedFileCount = computed(() =>
   [...selected.value].filter((key) => key.startsWith('f:')).length
 );
 const exporting = ref(false);
+
+function toggleMultiSelect() {
+  if (selectionMode.value) {
+    clearSelection();
+  } else {
+    explicitSelectMode.value = true;
+  }
+}
 
 /** 单文件下载：链接直接指服务端，正文带图片的 md 会被打包成 zip（md + assets/，链接改相对路径），
  *  其余原样下载。文件名交给 Content-Disposition，所以不能加 download 属性——
@@ -1006,16 +873,6 @@ async function exportAllFiles() {
   await exportFiles(paths, '原始资料');
 }
 
-/** 导出某类型分区（概念/实体/归档）的全部页面 */
-async function exportAllPages(g: any) {
-  const pages = g.subGroups
-    ? g.subGroups.flatMap((sub: any) => filteredPages(sub.pages))
-    : filteredPages(g.pages);
-  const paths = pages.map((p: any) => p.path).filter(Boolean);
-  if (!paths.length) return;
-  await exportFiles(paths, g.label + '导出');
-}
-
 function toggleSelect(item: any) {
   const key = String(item.id).startsWith('f:') || String(item.id).startsWith('p:')
     ? String(item.id)
@@ -1027,6 +884,7 @@ function toggleSelect(item: any) {
 }
 
 function clearSelection() {
+  explicitSelectMode.value = false;
   selected.value = new Set();
 }
 
@@ -1164,11 +1022,14 @@ function onPageContextMenu({ x, y, page }: { x: number; y: number; page: any }) 
   const items: ContextMenuItem[] = [
     ...explorerItems(page.path),
     {
-      /* 触屏没有常显勾选框后，长按是主入口；⋯ 菜单保留一条「多选」作为可发现的备用入口 */
+      /* 桌面右键 / 触屏 ⋯ 统一提供「多选」入口，与顶栏 list-checks 按钮同源 */
       id: 'select',
       label: '多选',
-      icon: 'check',
-      action: () => { selected.value = new Set(['p:' + page.id]); },
+      icon: 'list-checks',
+      action: () => {
+        explicitSelectMode.value = true;
+        selected.value = new Set(['p:' + page.id]);
+      },
     },
     {
       id: 'download',
@@ -1206,8 +1067,11 @@ function onFileContextMenu({ x, y, file }: { x: number; y: number; file: any }) 
     {
       id: 'select',
       label: '多选',
-      icon: 'check',
-      action: () => { selected.value = new Set(['f:' + file.path]); },
+      icon: 'list-checks',
+      action: () => {
+        explicitSelectMode.value = true;
+        selected.value = new Set(['f:' + file.path]);
+      },
     },
     {
       id: 'download',
@@ -1309,18 +1173,6 @@ const typeGroups = computed(() =>
   })
 );
 
-/** 实体顶层计数为各子类合计；概念/归档为该组过滤后页数 */
-function groupPageCount(g: any): number {
-  return g.visibleCount ?? (g.subGroups
-    ? g.subGroups.reduce((sum: number, sub: any) => sum + filteredPages(sub.pages).length, 0)
-    : filteredPages(g.pages).length);
-}
-
-/** 实体下过滤后仍有页面的子类（搜索时空子类标题随之隐藏） */
-function visibleSubGroups(g: any) {
-  return g.visibleSubs || [];
-}
-
 /** 已废弃的冲突备份机制遗留（2026-09-12 前那套备份页）：系统区不再产生这类页面，
  *  历史遗留（旧库/旧快照播种的成员端）一律不入侧栏，等启动迁移收进回收站 */
 const LEGACY_CONFLICT_RE = /^AIWorks\/同步冲突\/|^AIWorks\/log\/conflict\.md$|^同步冲突\//;
@@ -1398,6 +1250,225 @@ const visibleRawTotal = computed(
   () => visibleFiles.value.length + visibleChatFiles.value.length + visibleIdeaFiles.value.length
 );
 const visibleAiLogs = computed(() => sortList(filteredPages(aiLogs.value), 'updated-desc'));
+
+/* ===================== 方案 B：顶部分类 Tab + 二级筛选胶囊 + 零缩进全宽列表 ===================== */
+type DirCategoryKey = 'all' | 'concept' | 'entity' | 'raw' | 'archived';
+const DIR_CAT_KEYS: readonly DirCategoryKey[] = ['all', 'concept', 'entity', 'raw', 'archived'];
+
+function loadActiveCat(): DirCategoryKey {
+  const saved = localStorage.getItem('sidebarActiveTab') as DirCategoryKey | null;
+  return saved && DIR_CAT_KEYS.includes(saved) ? saved : 'all';
+}
+
+const activeCat = ref<DirCategoryKey>(loadActiveCat());
+const activeSub = ref<string>('all');
+
+function selectCategory(key: DirCategoryKey) {
+  activeCat.value = key;
+  activeSub.value = 'all';
+  try { localStorage.setItem('sidebarActiveTab', key); } catch { /* ignore */ }
+}
+
+const conceptGroup = computed(() => typeGroups.value.find((g) => g.key === 'concept'));
+const entityGroup = computed(() => typeGroups.value.find((g) => g.key === 'entity'));
+const archivedGroup = computed(() => typeGroups.value.find((g) => g.key === 'archived'));
+
+const totalDirCount = computed(
+  () =>
+    (conceptGroup.value?.visibleCount || 0)
+    + (entityGroup.value?.visibleCount || 0)
+    + visibleRawTotal.value
+    + (archivedGroup.value?.visibleCount || 0)
+);
+
+const dirTabs = computed<Array<{ key: DirCategoryKey; label: string; count: number }>>(() => [
+  { key: 'all', label: '全部', count: totalDirCount.value },
+  { key: 'concept', label: '概念', count: conceptGroup.value?.visibleCount || 0 },
+  { key: 'entity', label: '实体', count: entityGroup.value?.visibleCount || 0 },
+  { key: 'raw', label: '原始资料', count: visibleRawTotal.value },
+  { key: 'archived', label: '归档', count: archivedGroup.value?.visibleCount || 0 },
+]);
+
+const activeCatLabel = computed(() => dirTabs.value.find((t) => t.key === activeCat.value)?.label || '全部');
+
+const activeSubPills = computed<Array<{ key: string; label: string; count: number }>>(() => {
+  if (activeCat.value === 'entity') {
+    const subs = entityGroup.value?.visibleSubs || [];
+    if (!subs.length) return [];
+    const total = subs.reduce((sum: number, s: any) => sum + s.pages.length, 0);
+    return [
+      { key: 'all', label: '全部', count: total },
+      ...subs.map((s: any) => ({ key: s.key, label: s.label, count: s.pages.length })),
+    ];
+  }
+  if (activeCat.value === 'raw') {
+    return [
+      { key: 'all', label: '全部', count: visibleRawTotal.value },
+      ...rawGroups.value.map((g: any) => ({ key: g.key, label: g.label, count: g.files.length })),
+    ];
+  }
+  return [];
+});
+
+watch(activeSubPills, (pills) => {
+  if (activeSub.value !== 'all' && !pills.some((p) => p.key === activeSub.value)) {
+    activeSub.value = 'all';
+  }
+});
+
+interface FlatDirEntry {
+  key: string;
+  selectKey: string;
+  kind: 'page' | 'file';
+  item: any;
+  chipLabel: string;
+  chipTone: 'concept' | 'entity' | 'archived' | 'note' | 'idea';
+  title: string;
+  name: string;
+  updated_at?: string;
+  created_at?: string;
+}
+
+const activeSortTarget = computed(() => {
+  if (activeCat.value === 'raw') return 'files';
+  if (activeCat.value === 'entity') return 'group:entity';
+  if (activeCat.value === 'archived') return 'group:archived';
+  return 'group:concept';
+});
+
+const activeSortHeading = computed(() =>
+  activeCat.value === 'all' ? '全部目录' : activeCatLabel.value
+);
+
+const activeSortMode = computed(() =>
+  activeSortTarget.value === 'files'
+    ? sortFiles.value
+    : groupSort.value[activeSortTarget.value.replace(/^group:/, '')] || 'name-asc'
+);
+
+const activeSortLabel = computed(() => sortLabel(activeSortMode.value));
+
+const visibleFlatEntries = computed<FlatDirEntry[]>(() => {
+  const pageEntry = (
+    p: any,
+    chipLabel: string,
+    chipTone: 'concept' | 'entity' | 'archived' | 'note'
+  ): FlatDirEntry => ({
+    key: 'p:' + p.id,
+    selectKey: 'p:' + p.id,
+    kind: 'page',
+    item: p,
+    chipLabel,
+    chipTone,
+    title: p.title || '',
+    name: p.title || '',
+    updated_at: p.updated_at,
+    created_at: p.created_at,
+  });
+
+  const fileEntry = (f: any, groupKey: string, groupLabel: string): FlatDirEntry => {
+    const cleanName = documentFileTitle(f.name).name;
+    return {
+      key: 'f:' + f.path,
+      selectKey: 'f:' + f.path,
+      kind: 'file',
+      item: f,
+      chipLabel: groupLabel,
+      chipTone: groupKey === 'idea' ? 'idea' : 'note',
+      title: cleanName,
+      name: cleanName,
+      updated_at: f.updated_at,
+      created_at: f.created_at,
+    };
+  };
+
+  if (activeCat.value === 'concept') {
+    return (conceptGroup.value?.visiblePages || []).map((p: any) => pageEntry(p, '概念', 'concept'));
+  }
+
+  if (activeCat.value === 'entity') {
+    const subs = entityGroup.value?.visibleSubs || [];
+    const matched = activeSub.value === 'all'
+      ? subs
+      : subs.filter((s: any) => s.key === activeSub.value);
+    const list = matched.flatMap((s: any) => s.pages.map((p: any) => pageEntry(p, s.label, 'entity')));
+    return activeSub.value === 'all' ? sortList(list, groupSort.value.entity) : list;
+  }
+
+  if (activeCat.value === 'raw') {
+    const groups = activeSub.value === 'all'
+      ? rawGroups.value
+      : rawGroups.value.filter((g: any) => g.key === activeSub.value);
+    const list = groups.flatMap((g: any) => g.files.map((f: any) => fileEntry(f, g.key, g.label)));
+    return activeSub.value === 'all' ? sortList(list, sortFiles.value) : list;
+  }
+
+  if (activeCat.value === 'archived') {
+    return (archivedGroup.value?.visiblePages || []).map((p: any) => pageEntry(p, '归档', 'archived'));
+  }
+
+  // activeCat === 'all'：全库零缩进统一视图，按当前排序方式排列
+  const all: FlatDirEntry[] = [
+    ...(conceptGroup.value?.visiblePages || []).map((p: any) => pageEntry(p, '概念', 'concept')),
+    ...(entityGroup.value?.visibleSubs || []).flatMap((s: any) =>
+      s.pages.map((p: any) => pageEntry(p, s.label, 'entity'))
+    ),
+    ...rawGroups.value.flatMap((g: any) => g.files.map((f: any) => fileEntry(f, g.key, g.label))),
+    ...(archivedGroup.value?.visiblePages || []).map((p: any) => pageEntry(p, '归档', 'archived')),
+  ];
+  return sortList(all, groupSort.value.concept);
+});
+
+const allVisibleSelected = computed(
+  () =>
+    visibleFlatEntries.value.length > 0
+    && visibleFlatEntries.value.every((entry) => selected.value.has(entry.selectKey))
+);
+
+function toggleSelectAllVisible() {
+  const next = new Set(selected.value);
+  if (allVisibleSelected.value) {
+    for (const entry of visibleFlatEntries.value) next.delete(entry.selectKey);
+  } else {
+    explicitSelectMode.value = true;
+    for (const entry of visibleFlatEntries.value) next.add(entry.selectKey);
+  }
+  selected.value = next;
+}
+
+function openHeaderMoreMenu(event: MouseEvent) {
+  const anchor = menuAnchor(event);
+  const items: ContextMenuItem[] = [
+    {
+      id: 'new-md',
+      label: '新建 Markdown 文件',
+      icon: 'file-plus',
+      action: () => createFile(),
+    },
+    {
+      id: 'upload',
+      label: desktopMdOnly ? '导入 Markdown 文档' : '上传原始资料',
+      icon: 'upload',
+      action: () => openUpload(),
+    },
+    {
+      id: 'export-current',
+      label: activeCat.value === 'raw' ? '导出全部原始资料' : `导出当前列表（${visibleFlatEntries.value.length} 项）`,
+      icon: 'download',
+      separatorBefore: true,
+      disabled: !visibleFlatEntries.value.length || exporting.value,
+      action: () => {
+        if (activeCat.value === 'raw') {
+          void exportAllFiles();
+          return;
+        }
+        const paths = visibleFlatEntries.value.map((e) => e.item?.path).filter(Boolean) as string[];
+        void exportFiles(paths, `${activeCatLabel.value}导出`);
+      },
+    },
+  ];
+  openContextMenu({ ...anchor, items });
+}
 
 /* ===================== 满窗目录（V2 分栏扫描） ===================== */
 /*
@@ -1922,81 +1993,9 @@ function fullItemTitle(col: any, item: any) {
   return documentFileTitle(item.name).name;
 }
 
-/** 排序项（触屏动作面板）：点一下切到默认方向，再点一次翻转正/倒序并在最右侧显示上下箭头 */
-function sortMenuItemsFor(target: string, refreshMenu?: () => void): ContextMenuItem[] {
-  const current = target === 'files' ? sortFiles.value : groupSort.value[target] || 'name-asc';
-  const parsed = parseSidebarSortMode(current);
-  return SIDEBAR_SORT_FIELDS.map((field) => {
-    const isActive = parsed.field === field.key;
-    return {
-      id: `sort:${target}:${field.key}`,
-      label: `按${field.label}`,
-      // 面板是 grid（图标 | 文字 | 附加）：不给 icon 时文字会落进第一列被裁成「按..」
-      icon: isActive ? 'check' : 'sort',
-      trailingIcon: isActive ? sidebarSortDirIcon(parsed.dir) : undefined,
-      active: isActive,
-      keepOpen: true,
-      action: () => {
-        const latest = target === 'files' ? sortFiles.value : groupSort.value[target] || 'name-asc';
-        const next = toggleSidebarSortField(latest, field.key);
-        if (target === 'files') sortFiles.value = next;
-        else groupSort.value[target] = next;
-        refreshMenu?.();
-      },
-    };
-  });
-}
-
 function menuAnchor(event: MouseEvent): { x: number; y: number } {
   const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect();
   return { x: rect ? rect.right : event.clientX, y: rect ? rect.bottom : event.clientY };
-}
-
-/** 概念/实体/归档分区：触屏 ⋯ → 排序 + 导出全部 */
-function openGroupMenu(event: MouseEvent, g: any) {
-  const anchor = menuAnchor(event);
-  const buildItems = (): ContextMenuItem[] => [
-    ...sortMenuItemsFor(g.key, () => updateContextMenuItems(buildItems())),
-    {
-      id: 'export',
-      label: `导出全部${g.label}`,
-      icon: 'download',
-      separatorBefore: true,
-      disabled: !groupPageCount(g) || exporting.value,
-      action: () => exportAllPages(g),
-    },
-  ];
-  openContextMenu({ ...anchor, items: buildItems() });
-}
-
-/** 原始资料分区：触屏 ⋯ → 排序 + 新建 Markdown / 上传 / 导出全部 */
-function openRawSectionMenu(event: MouseEvent) {
-  const anchor = menuAnchor(event);
-  const buildItems = (): ContextMenuItem[] => [
-    ...sortMenuItemsFor('files', () => updateContextMenuItems(buildItems())),
-    {
-      id: 'new-md',
-      label: '新建 Markdown 文件',
-      icon: 'file-plus',
-      separatorBefore: true,
-      action: () => createFile(),
-    },
-    {
-      id: 'upload',
-      label: desktopMdOnly ? '导入 Markdown 文档' : '上传文件',
-      icon: 'upload',
-      action: () => openUpload(),
-    },
-    {
-      id: 'export',
-      label: '导出全部资料',
-      icon: 'download',
-      separatorBefore: true,
-      disabled: !visibleRawTotal.value || exporting.value,
-      action: () => exportAllFiles(),
-    },
-  ];
-  openContextMenu({ ...anchor, items: buildItems() });
 }
 
 /** 排序弹层也接返回键：手机返回键先收弹层，而不是把整个抽屉关掉 */
@@ -2033,13 +2032,26 @@ onMounted(() => {
   drawerQuery = window.matchMedia(`(max-width: ${BP_EXPANDED - 0.02}px)`);
   drawerMode.value = drawerQuery.matches;
   drawerQuery.addEventListener('change', onDrawerQueryChange);
-  // 排序弹层是自绘 Teleport 层，返回键栈里要占一格：开着先收它，否则按返回会连侧栏一起关掉
+  // 排序弹层与多选态接入返回键：先收弹层 / 退多选，不连侧栏一起关掉
   stopSortBack = registerBackHandler(() => {
-    if (!sortMenu.value.open) return false;
-    closeSortMenu(true);
-    return true;
+    if (sortMenu.value.open) {
+      closeSortMenu(true);
+      return true;
+    }
+    if (selectionMode.value) {
+      clearSelection();
+      return true;
+    }
+    return false;
   });
+  document.addEventListener('keydown', onSelectEscKeydown);
 });
+function onSelectEscKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && selectionMode.value && !sortMenu.value.open) {
+    e.preventDefault();
+    clearSelection();
+  }
+}
 onUnmounted(() => {
   chatStopped = true;
   sidebarDisposed = true;
@@ -2047,6 +2059,7 @@ onUnmounted(() => {
   if (reloadTimer) clearTimeout(reloadTimer);
   if (loadRetryTimer) clearTimeout(loadRetryTimer);
   document.removeEventListener('pointerdown', onSortMenuPointerDown, true);
+  document.removeEventListener('keydown', onSelectEscKeydown);
   window.removeEventListener('resize', closeSortMenuOnViewportChange);
   window.removeEventListener('blur', closeSortMenuOnViewportChange);
   window.removeEventListener('scroll', closeSortMenuOnViewportChange, true);
@@ -2137,49 +2150,187 @@ onUnmounted(() => {
   outline-offset: 1px;
 }
 
-.sidebar-fold,
+.sidebar-multi,
+.sidebar-sort,
+.sidebar-more,
 .sidebar-new,
-.sidebar-full,
-.sidebar-close {
+.sidebar-full {
   width: 26px;
   height: 26px;
+  display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 4px;
+  border-radius: var(--r-row);
   color: var(--text-secondary);
 }
 
-.sidebar-fold,
-.sidebar-new,
-.sidebar-full {
-  display: flex;
-}
-
-.sidebar-close {
-  display: none;
-}
-
-/* 抽屉档都要有明确的关闭键：折叠屏 medium（768–839）也是抽屉，
-   旧规则只在 ≤768 才显示关闭键，这段宽度的抽屉只能点遮罩或按返回关。 */
-.sidebar-inner.can-close .sidebar-close {
-  display: flex;
-}
-
-.sidebar-fold:hover,
+.sidebar-multi:hover,
+.sidebar-sort:hover,
+.sidebar-more:hover,
 .sidebar-new:hover,
-.sidebar-full:hover,
-.sidebar-close:hover {
+.sidebar-full:hover {
   color: var(--text);
   background: var(--sidebar-hover);
 }
 
-/* 按下时再深一档（桌面与触屏统一）：圆角跟着按钮自己的 4px 走，不会有方角 */
-.sidebar-fold:active,
+.sidebar-multi.active,
+.sidebar-sort.menu-open {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+/* 按下时再深一档（桌面与触屏统一） */
+.sidebar-multi:active,
+.sidebar-sort:active,
+.sidebar-more:active,
 .sidebar-new:active,
 .sidebar-full:active,
-.sidebar-close:active,
 .search-clear:active {
   background: var(--press-bg);
+}
+
+/* 方案 B：顶部分类横向标签（自动折行不裁切，适配鸿蒙/安卓窄屏） */
+.dir-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.dir-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: var(--r-row);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard);
+}
+
+.dir-tab:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.dir-tab.active {
+  background: var(--action-solid);
+  color: var(--on-action-solid);
+  border-color: var(--action-solid);
+}
+
+.dir-tab.drop-target {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.dir-tab-count {
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.82;
+}
+
+/* 二级筛选胶囊（实体子类 / 原始资料子类） */
+.dir-subpills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 9px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dir-subpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.dir-subpill:hover {
+  color: var(--text);
+}
+
+.dir-subpill.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.dir-subpill.drop-target {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  color: var(--accent-text);
+}
+
+.dir-subpill-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+.dir-raw-quick {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dir-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: var(--r-row);
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  cursor: pointer;
+}
+
+.dir-quick-btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+/* 零缩进全宽目录列表 */
+.dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dir-empty {
+  padding: 20px 10px;
+  text-align: center;
+}
+
+.ai-log-section {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }
 
 /* 抽屉档那一行通道条（SyncButton variant="strip"）：只负责给它一行位置与下间距，
@@ -2460,7 +2611,14 @@ onUnmounted(() => {
 
 .sec-toggle:focus-visible,
 .add-btn:focus-visible,
-.sidebar-close:focus-visible,
+.sidebar-multi:focus-visible,
+.sidebar-sort:focus-visible,
+.sidebar-more:focus-visible,
+.sidebar-new:focus-visible,
+.sidebar-full:focus-visible,
+.dir-tab:focus-visible,
+.dir-subpill:focus-visible,
+.dir-quick-btn:focus-visible,
 .search-clear:focus-visible,
 .batch-btn:focus-visible {
   outline: 2px solid var(--sidebar-accent);
@@ -2754,29 +2912,38 @@ onUnmounted(() => {
   flex-shrink: 0;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
   padding: 8px 10px;
-  border-top: 1px solid var(--sidebar-hairline);
-  background: rgba(255, 255, 255, 0.08);
-  backdrop-filter: saturate(140%) blur(18px);
-  -webkit-backdrop-filter: saturate(140%) blur(18px);
+  border-top: 1px solid var(--border);
+  background: var(--bg-secondary);
 }
 
 .batch-count {
   flex: 1;
   min-width: 0;
-  color: var(--text-secondary);
+  color: var(--accent-text);
   font-size: var(--fs-caption);
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .batch-btn {
-  min-width: 42px;
+  min-width: 40px;
   height: 26px;
   padding: 0 8px;
-  border-radius: 4px;
-  color: var(--text-secondary);
-  background: var(--sidebar-control);
+  border-radius: var(--r-row);
+  border: 1px solid var(--border);
+  color: var(--text);
+  background: var(--card-bg);
   font-size: var(--fs-caption);
+  font-weight: 500;
+}
+
+.batch-btn.primary-btn {
+  border-color: var(--action-solid);
+  background: var(--action-solid);
+  color: var(--on-action-solid);
 }
 
 .batch-btn:hover {
@@ -2809,14 +2976,8 @@ onUnmounted(() => {
 }
 
 @media (max-width: 768px) {
-  /* 安全区由 .sidebar 容器负责（Home.vue：手机档 top: calc(8px + var(--safe-top))），
-     这里再加一次会让抽屉头部凭空多出一条状态栏高度的空白 */
   .sidebar-header {
     padding-top: 12px;
-  }
-
-  .sidebar-close {
-    display: flex;
   }
 
   .add-btn {
@@ -2896,11 +3057,24 @@ onUnmounted(() => {
   /* 标题栏三个 26px 图标按钮：彼此只隔 2px，热区各伸 1px 没有意义；
      更左还是 SyncButton（不归本文件管，不能伸过去抢它的点击），所以只能连视觉一起放大到 44px。
      代价是标题栏高 12px、actions 组宽 54px——320px 抽屉里「知识库」标题仍然放得下 */
-  .sidebar-fold,
+  .sidebar-multi,
+  .sidebar-sort,
+  .sidebar-more,
   .sidebar-new,
-  .sidebar-close {
-    width: 44px;
-    height: 44px;
+  .sidebar-full {
+    width: 40px;
+    height: 40px;
+  }
+
+  .dir-tab {
+    min-height: 34px;
+    padding: 4px 11px;
+  }
+
+  .dir-subpill,
+  .dir-quick-btn {
+    min-height: 32px;
+    padding: 4px 10px;
   }
 
   /* 搜索框里的清除键 22px：热区补到 44×36（纵向借搜索框上下的内边距，不会被裁切），

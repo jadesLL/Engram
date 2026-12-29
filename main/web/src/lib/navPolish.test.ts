@@ -29,14 +29,14 @@ function ruleBody(source: string, selector: string): string {
   return m ? m[1] : '';
 }
 
-test('图标栏：上下两枚玻璃胶囊，不再用 flex spacer 撑出中段空洞', () => {
-  assert.match(home, /class="rail-cluster rail-cluster-nav"/, '导航胶囊不见了：图标栏又回到一根拉满高度的长条');
-  assert.match(home, /class="rail-cluster rail-cluster-tools"/, '工具胶囊不见了：底部动作又混进导航组');
-  assert.doesNotMatch(home, /rail-spacer/, 'flex spacer 回来了：中段空白会重新变成一根被拉长的玻璃条');
+test('图标栏：贴左 52px 无缝通顶通底，上下两组语义清晰不靠 flex spacer', () => {
+  assert.match(home, /class="rail-cluster rail-cluster-nav"/, '导航组不见了');
+  assert.match(home, /class="rail-cluster rail-cluster-tools"/, '工具组不见了');
+  assert.doesNotMatch(home, /rail-spacer/, 'flex spacer 回来了');
   assert.match(
-    ruleBody(home, '.rail-cluster'),
+    ruleBody(home, '.rail'),
     /background:\s*var\(--sidebar-rail-material\)/,
-    '胶囊没有玻璃材质：拆开后会变成两个没有底的图标组',
+    '左轨没有承载底色材质：与右侧目录无法无缝一体贴合',
   );
   assert.doesNotMatch(home, /\.rail-btn\.active::before/, '选中态又叠回两套信号（填充 + 外置竖条）');
 });

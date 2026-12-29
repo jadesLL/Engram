@@ -153,12 +153,16 @@ html:root body {
 html:root :is(button, input, textarea, select) { font-family: inherit; }
 
 /* ============================================================
- * 外壳：左轨 + 目录树
+ * 外壳：左轨 + 目录（0px 无缝一体贴合）
  * ============================================================ */
-.rail-cluster {
-  border-color: var(--cc-rule);
-  border-radius: 12px;
+.rail {
+  border-right-color: var(--cc-rule);
   background: var(--cc-pane);
+}
+.rail-cluster {
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;

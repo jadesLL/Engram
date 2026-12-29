@@ -104,14 +104,14 @@ test('全库不再有裸 env(safe-area-inset-*)：必须与 var(--inset-*) 取 m
 
 test('应用外壳自己让开系统栏（rail / 侧栏 / 正文 / 底部导航）', () => {
   const home = readSrc('views/Home.vue');
-  assert.match(ruleBody(home, '.rail'), /top:\s*calc\(8px \+ var\(--safe-top\)\)/, '图标栏没有让开状态栏');
+  assert.match(ruleBody(home, '.rail'), /top:\s*var\(--safe-top\)/, '图标栏没有让开状态栏');
   const content = ruleBody(home, '.content');
   assert.match(content, /padding-top:\s*var\(--safe-top\)/, '正文没有让开状态栏：顶栏会被状态栏压住');
   assert.match(content, /padding-bottom:\s*var\(--safe-bottom\)/, '正文没有让开导航栏：最后一行会被遮住');
   const mobile = mediaBody(home, '(max-width: 768px)');
   assert.match(
     ruleBody(mobile, '.bottom-nav'),
-    /bottom:\s*calc\(8px \+ var\(--safe-bottom\)\)/,
+    /padding-bottom:\s*var\(--safe-bottom\)/,
     '底部导航没有让开手势条/导航栏',
   );
 });

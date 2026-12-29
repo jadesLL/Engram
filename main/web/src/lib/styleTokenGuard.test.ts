@@ -155,6 +155,7 @@ const RUNTIME_CSS_VARS = new Set([
   '--drawer-w',
   '--editor-font-size',
   '--editor-mobile-pad',
+  '--fold-sidebar-w',
   '--grid-row-h',
   '--grid-rows',
   '--mi-shell-extra',

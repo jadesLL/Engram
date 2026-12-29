@@ -13,10 +13,10 @@ export const FULL_SNAP_RATIO = 0.7;
 export const DRAWER_INSET = 8;
 /** 卡片与正文之间再留的呼吸 */
 export const DRAWER_GAP = 12;
-/** 只有图标栏时，正文左侧让位（Home 的 .content padding-left） */
-export const CONTENT_RAIL_INSET = 64;
-/** 知识库栏展开时，正文左侧让位 = 侧栏宽 + 72（Home 的 .sidebar-open .content） */
-export const CONTENT_SIDEBAR_INSET = 72;
+/** 只有图标栏时，正文左侧让位（52px 无缝左轨，见 Home 的 .content padding-left） */
+export const CONTENT_RAIL_INSET = 52;
+/** 知识库栏展开时，正文左侧让位 = 侧栏宽 + 52（Home 的 .sidebar-open .content） */
+export const CONTENT_SIDEBAR_INSET = 52;
 /**
  * 并排卡片必须给正文留下的最小可读宽度。
  * 知识库栏 + 正文 + 卡片同时打开时窗口放不下，就由知识库栏让位——不能把正文压成一条缝
