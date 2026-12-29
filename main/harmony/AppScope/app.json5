@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.engram.app",
     "vendor": "engram",
-    "versionCode": 1005029,
-    "versionName": "1.5.27",
+    "versionCode": 1005030,
+    "versionName": "1.5.28",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }
