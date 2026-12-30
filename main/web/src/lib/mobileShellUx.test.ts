@@ -488,6 +488,24 @@ test('折叠屏 / 平板（medium 600–839）：紧贴 52px 左轨的 0px 无�
   );
 });
 
+test('竖屏 medium（安卓平板竖屏 / 折叠屏竖持）：目录铺满左轨右侧全宽，不留蒙层残幅', () => {
+  const home = readSrc('views/Home.vue');
+  const at = home.indexOf('@media (orientation: portrait)');
+  assert.ok(at >= 0, '缺少 @media (orientation: portrait) 竖屏规则：目录只占 420–520px，右侧留蒙层残幅');
+  const portrait = home.slice(at, home.indexOf('矮视口（手机横屏、分屏', at));
+  assert.match(
+    portrait,
+    /\.layout\.size-medium:not\(\.sidebar-full\) \.sidebar \{[\s\S]{0,280}?right:\s*var\(--safe-right\)[\s\S]{0,200}?width:\s*auto !important/,
+    '竖屏 medium 侧栏没有从左侧 rail 右缘铺到屏幕右边（width:auto + right:safe-right）',
+  );
+  assert.match(portrait, /max-width:\s*none !important/, '竖屏满宽侧栏仍被 max-width 挡住');
+  assert.match(portrait, /border-radius:\s*0;/, '竖屏满宽侧栏还留着浮层圆角');
+  assert.match(portrait, /\.fold-resizer,\s*\n?\s*\.layout\.size-medium \.mask \{ display: none; \}|\.layout\.size-medium \.fold-resizer,[\s\S]{0,80}?\.layout\.size-medium \.mask \{ display: none; \}/, '竖屏满宽后还留着拖宽手柄或遮罩');
+  // 横屏 medium 的侧盖 + 遮罩默认规则必须保留（只由竖屏媒体查询覆盖）
+  assert.match(home, /\.layout\.size-medium:not\(\.sidebar-full\) \.sidebar \{[\s\S]{0,360}?width:\s*var\(--fold-sidebar-w/, '横屏 medium 的可拖宽侧盖被删了');
+  assert.match(home, /\.layout\.size-medium \.mask \{[\s\S]{0,120}?display: block;/, '横屏 medium 的遮罩默认规则被删了');
+});
+
 test('折叠屏桌面姿态：上半屏正文 + 下半屏操作台，不支持的设备完全不命中', () => {
   const home = readSrc('views/Home.vue');
   const css = readSrc('styles/main.css');
