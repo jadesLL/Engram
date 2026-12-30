@@ -278,6 +278,7 @@ Windows 窗口可自由缩放，因此桌面/浏览器形态也要在 640/768/10
 **规则**：
 
 - 新增桥：原生实现 + Web 调用 + 无桥降级 + 本表登记，四件事缺一不可。
+- `EngramSystemBars.insets()` **严格 0 参数**：Android WebView 的 JS 桥对参数个数敏感，调用时多传实参（例如 `insets(window.innerWidth)`）会直接抛 `Method not found`，曾导致 `readNativeInsets()` 吞错回退全 0，在 resize / 旋转 / 重载后把 `--inset-top/bottom` 清零（安卓平板侧栏和满窗目录钻进状态栏与任务栏）。推送 `window.__engramSystemBars(value)` 只能按已给出的字段合并到上一次安全区、缺字段保留原值；读取异常 / 空对象 / 坏 JSON 必须保留上次安全区，禁止把 `top/bottom` 误清零。
 - 桥方法名与语义一旦上线按兼容处理（旧 APK 可能仍在用旧 Web 产物？不——Web 与 APK 同版本，但旧 APK 仍可能连新中枢；桥是壳内契约，随 APK 生效）。新增桥不要求旧 APK 兼容，但 Web 必须能在无桥环境（Docker 浏览器 / 旧壳）安全运行。
 - 新增原生能力（权限/Intent/Keystore）时，在 `docs/ANDROID.md` 补「权限与降级」说明。
 
