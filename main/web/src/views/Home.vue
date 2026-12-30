@@ -431,6 +431,7 @@ import { createIdeaNote } from '../lib/quickNote';
 import { isLocalShellRuntime, loadRuntimeCapabilities, useRuntimeCapabilities } from '../lib/capabilities';
 import { haptic } from '../lib/haptics';
 import { isTouchPointer, useTouchPointer } from '../lib/pointer';
+import { hasNativeSystemBars } from '../lib/systemInsets';
 import { syncStatusView } from '../lib/syncStatus';
 import { syncChannelView } from '../lib/syncChannel';
 import { windowSizeClassFor } from '../lib/windowSizeClass';
@@ -657,9 +658,9 @@ const sidebarWidth = ref(
 );
 /*
  * 触屏端没有拖宽手柄（手指按不准 8px 竖条，见样式里的 .resizer 隐藏），保留的宽度偏好只可能是
- * 旧版本在手机窄窗里被夹出来的 232。升级后第一次启动直接按桌面默认 280 起，避免「升级了还是窄」。
+ * 旧版本在手机窄窗里被夹出来的 232。升级后第一次启动直接回到默认宽度，避免「升级了还是窄」。
  */
-if (isTouchPointer() && sidebarWidth.value < DEFAULT_SIDEBAR) {
+if ((isTouchPointer() || hasNativeSystemBars()) && sidebarWidth.value < DEFAULT_SIDEBAR) {
   sidebarWidth.value = DEFAULT_SIDEBAR;
 }
 
@@ -2121,7 +2122,7 @@ onUnmounted(() => {
   position: absolute;
   top: var(--safe-top);
   bottom: var(--safe-bottom);
-  left: calc(52px + var(--sidebar-width) - 4px);
+  left: calc(52px + var(--sidebar-width) - 4px + var(--safe-left));
   width: 8px;
   cursor: col-resize;
   background: transparent;
@@ -3016,6 +3017,26 @@ html.kb-open .new-fab { display: none; }
     inset: -4px;
     border-radius: 10px;
   }
+}
+
+/* 原生移动壳桥（如鸿蒙 ArkWeb 不命中 pointer: coarse）：左轨按钮同样补到 36px 视觉 + 44px 热区。
+   直接写 html.native-system-bars 前缀（Vue scoped 只给末尾选择器加 data-v，避免 :global 吞掉后代选择器）。 */
+html.native-system-bars .rail-logo { position: relative; }
+
+html.native-system-bars .layout.size-medium .rail-btn,
+html.native-system-bars .layout.size-expanded .rail-btn {
+  width: 36px;
+  height: 36px;
+}
+
+html.native-system-bars .layout.size-medium .rail-btn::after,
+html.native-system-bars .layout.size-medium .rail-logo::after,
+html.native-system-bars .layout.size-expanded .rail-btn::after,
+html.native-system-bars .layout.size-expanded .rail-logo::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 10px;
 }
 
 /*

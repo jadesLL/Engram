@@ -2089,8 +2089,10 @@ onUnmounted(() => {
 .sidebar-titlebar {
   min-height: 32px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  row-gap: 4px;
   padding: 0 3px 8px 5px;
 }
 
@@ -2106,6 +2108,7 @@ onUnmounted(() => {
 
 .sidebar-title-actions {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 2px;
 }
@@ -2190,9 +2193,12 @@ onUnmounted(() => {
 }
 
 /* 方案 2（凹槽分段控件）：一级分类放进浅灰凹槽轨道，选中项浮成白底细边小瓷片；
-   二级默认透明，仅在选中时铺淡蓝胶囊，避免两层色块同时抢视线。 */
+   二级默认透明，仅在选中时铺淡蓝胶囊，避免两层色块同时抢视线。
+   窄侧栏/折叠屏/多位数计数下一律整颗胶囊折行（flex-wrap: wrap + flex 1 1 auto），
+   不用隐藏滚动条的横向滚动——否则右侧「原始资料 / 归档」会被裁成半截或「原始资」缺字。 */
 .dir-tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   margin-top: 8px;
@@ -2200,17 +2206,10 @@ onUnmounted(() => {
   border: 1px solid var(--border);
   border-radius: var(--r-panel);
   background: var(--bg-tertiary);
-  overflow-x: auto;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
-}
-
-.dir-tabs::-webkit-scrollbar {
-  display: none;
 }
 
 .dir-tab {
-  flex: 1 0 auto;
+  flex: 1 1 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3165,6 +3164,28 @@ onUnmounted(() => {
     position: absolute;
     inset: -9px -2px;
   }
+}
+
+/* 原生移动壳桥（如鸿蒙 ArkWeb 不命中 pointer: coarse）：顶栏按钮与分类胶囊按触屏热区兜底，
+   横向放不下时由上面的 flex-wrap 整颗换行，绝不截字。
+   注意：Vue scoped 只在末尾选择器加 data-v，不要写 :global(html.native-system-bars) .x
+   （部分编译版本会把 :global 后的 .x 丢掉、把规则直接套到 html 上导致页面塌成 36px）。 */
+html.native-system-bars .sidebar-multi,
+html.native-system-bars .sidebar-sort,
+html.native-system-bars .sidebar-more,
+html.native-system-bars .sidebar-new,
+html.native-system-bars .sidebar-full {
+  width: 34px;
+  height: 34px;
+}
+
+html.native-system-bars .dir-tabs {
+  gap: 2px;
+}
+
+html.native-system-bars .dir-tab {
+  min-height: 34px;
+  padding: 4px 4px;
 }
 
 @media (prefers-reduced-motion: reduce) {

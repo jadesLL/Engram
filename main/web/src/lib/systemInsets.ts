@@ -1,17 +1,15 @@
 /**
- * 系统栏安全区（Android 本地端专用，桌面/Docker 网页端取 0）。
+ * 系统栏安全区（Android 与 HarmonyOS 原生壳；桌面/Docker 网页端取 0）。
  *
- * 背景：WebView 里 `env(safe-area-inset-*)` 不可靠（实测恒为 0），而 Android 15 起
- * targetSdk 35 强制 edge-to-edge，网页背景会铺到状态栏/导航栏/大屏任务栏后面。
- * 原生侧 `mobile/android/.../SystemBars.java` 把真实尺寸通过 JS 接口交给这里：
+ * 背景：移动 WebView / ArkWeb 里 `env(safe-area-inset-*)` 不可靠（Android 实测恒为 0，
+ * 鸿蒙 ArkWeb 在窗口全屏 + viewport-fit=cover 下同样实测恒为 0），原生侧必须桥接真实避让区：
  *
- *   window.EngramSystemBars.insets()     同步读一次当前值（页面加载时原生已装好）
- *   window.__engramSystemBars({...})     原生在旋转/折叠/键盘/任务栏变化时回调
- *   window.EngramSystemBars.setDark(bool) 网页把应用主题报给原生，决定系统栏图标明暗
+ *   window.EngramSystemBars.insets(cssViewportWidth?)  同步读一次当前值（原生已在页面加载前就装好桥）
+ *   window.__engramSystemBars({...})                   原生在旋转/折叠/窗口尺寸/系统栏变化时回调
+ *   window.EngramSystemBars.setDark(bool)              网页把应用主题报给原生，决定系统栏图标明暗
  *
- * 这里把值写进 CSS 变量 `--inset-top/right/bottom/left`（单位 CSS px，原生已按屏幕密度
- * 从物理像素换算过），样式层统一用 `--safe-top/right/bottom/left`
- * （= max(env(...), var(--inset-*))）留白。
+ * 这里把值写进 CSS 变量 `--inset-top/right/bottom/left`（单位 CSS px，原生已换算过），
+ * 样式层统一用 `--safe-top/right/bottom/left`（= max(env(...), var(--inset-*))）留白。
  */
 import { ref } from 'vue';
 
@@ -32,13 +30,22 @@ export const ZERO_INSETS: SystemInsets = { top: 0, right: 0, bottom: 0, left: 0,
 export const systemInsets = ref<SystemInsets>({ ...ZERO_INSETS });
 
 interface NativeBridge {
-  insets?: () => string;
+  insets?: (cssViewportWidth?: number) => string;
   setDark?: (dark: boolean) => void;
 }
 
 function nativeBridge(): NativeBridge | null {
+  if (typeof window === 'undefined') return null;
   const value = (window as unknown as { EngramSystemBars?: NativeBridge }).EngramSystemBars;
   return value && typeof value === 'object' ? value : null;
+}
+
+/**
+ * 是否存在原生移动壳的系统栏桥（Android / HarmonyOS 原生壳）。
+ * 这是显式的原生桥能力判断，不看 UA 或平台字符串：供折叠屏侧栏宽度升级和触屏热区兜底使用。
+ */
+export function hasNativeSystemBars(): boolean {
+  return nativeBridge() !== null;
 }
 
 function normalize(input: Partial<SystemInsets> | null | undefined): SystemInsets {
@@ -55,7 +62,9 @@ function normalize(input: Partial<SystemInsets> | null | undefined): SystemInset
 /** 同步读原生当前值；没有原生桥（桌面/网页/Docker）时返回全 0。 */
 export function readNativeInsets(): SystemInsets {
   try {
-    const raw = nativeBridge()?.insets?.();
+    // 传 innerWidth 供鸿蒙桥按「窗口物理宽度 / CSS 视口宽」精确折算 CSS px；
+    // Android 的 0 参 insets() 会按 JS 桥惯例忽略多余实参，行为不变。
+    const raw = nativeBridge()?.insets?.(typeof window !== 'undefined' ? window.innerWidth : 0);
     if (typeof raw !== 'string' || raw.length === 0) return { ...ZERO_INSETS };
     return normalize(JSON.parse(raw) as Partial<SystemInsets>);
   } catch {
@@ -71,6 +80,8 @@ export function applySystemInsets(input: Partial<SystemInsets> | null | undefine
   root.style.setProperty('--inset-right', `${next.right}px`);
   root.style.setProperty('--inset-bottom', `${next.bottom}px`);
   root.style.setProperty('--inset-left', `${next.left}px`);
+  // 原生移动壳桥标记：部分 ArkWeb 不命中 (pointer: coarse)，供少量触控热区样式做显式桥能力兜底
+  root.classList.toggle('native-system-bars', hasNativeSystemBars());
   // 软键盘弹起：底部固定元素（底部导航/状态胶囊/抽屉底栏）据此降级，别压住光标行
   root.classList.toggle('kb-open', next.imeBottom > 0);
   systemInsets.value = next;

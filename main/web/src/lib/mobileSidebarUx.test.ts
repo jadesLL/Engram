@@ -50,8 +50,9 @@ test('手机启动不再把侧栏宽度压成 232：桌面宽度偏好原样保�
     /const sidebarWidth = ref\([\s\S]{0,260}?Math\.min\(MAX_SIDEBAR, Math\.max\(MIN_SIDEBAR, storedSidebarWidth\)\)/,
     '侧栏宽度没有按「存储值夹到 232–420」初始化',
   );
-  // 旧版本已把 232 写进 localStorage：触屏端没有拖宽手柄，升级后直接回到 280 默认宽度
-  assert.match(home, /if \(isTouchPointer\(\) && sidebarWidth\.value < DEFAULT_SIDEBAR\) \{/, '触屏端没有把旧的 232 宽度偏好升级回 280');
+  // 旧版本已把 232 写进 localStorage：触屏端没有拖宽手柄，升级后直接回到默认宽度
+  // （鸿蒙 ArkWeb 不命中 pointer: coarse，凭原生系统栏桥 hasNativeSystemBars() 一并识别触屏壳）
+  assert.match(home, /if \(\(isTouchPointer\(\) \|\| hasNativeSystemBars\(\)\) && sidebarWidth\.value < DEFAULT_SIDEBAR\) \{/, '触屏端没有把旧的 232 宽度偏好升级回默认宽度');
 });
 
 test('方案 B 目录顶栏与分类标签：去掉多余关闭叉号，标题不断行，触屏热区充足', () => {

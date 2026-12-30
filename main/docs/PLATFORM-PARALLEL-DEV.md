@@ -262,7 +262,7 @@ Windows 窗口可自由缩放，因此桌面/浏览器形态也要在 640/768/10
 
 | 桥 | 原生实现 | Web 消费 | 无桥降级 |
 | --- | --- | --- | --- |
-| `EngramSystemBars.insets()/setDark()` + `window.__engramSystemBars(json)` | `SystemBars.java` | `lib/systemInsets.ts` | insets 全 0，安全区退化为 `env()` |
+| `EngramSystemBars.insets()/setDark()` + `window.__engramSystemBars(json)` | `SystemBars.java`（Android）/ `harmony/.../data/SystemBarsBridge.ets` + `WindowChrome.ets`（鸿蒙 ArkWeb） | `lib/systemInsets.ts`（`hasNativeSystemBars()` 标记 `html.native-system-bars`） | insets 全 0，安全区退化为 `env()` |
 | `EngramBiometric.*` + `window.__engramBiometricResult(id, json)` | `BiometricUnlock.java` | `lib/biometric.ts` | `biometricStatus()=null`，登录页整块隐藏 |
 | `window.__engramHandleBack()` | `MainActivity.java`（预测性返回/旧返回回调） | `lib/androidBack.ts` + `globalBackLayers.ts` | 无原生调用，不触发 |
 | `window.__engramJoinLink(raw)` → 返回 true 才算送达 | `MainActivity.java` | `lib/joinLink.ts` | 无调用；粘贴链接仍可用 |

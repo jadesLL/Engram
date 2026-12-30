@@ -18,7 +18,7 @@ Engram 的第四个运行壳，采用**原生壳 + ArkWeb 内容层**的混合�
 | 页面地址 | `engram://app/index.html#/page/<id>` 等；自定义 scheme 下 history 路由会抛 DOMException，鸿蒙侧构建必须 `VITE_ROUTER_HASH=1`（hash 路由），服务端 / 安卓 / 桌面保持 history 路由 |
 | 静态资源 | `entry/src/main/resources/rawfile/web/`（构建产物，不入库），由 `scripts/prepare-web-assets.sh` 生成 |
 | `/api/*` | `data/WebAppScheme.ets` 用 `WebSchemeHandler` 拦截，直接调用 `Repo` / `LocalStore` / `HubClient` 并序列化为 JSON；POST/PUT 请求体经 `getHttpBodyStream` 异步读取 |
-| 原生桥 | 后续用 `javaScriptProxy` 暴露分享、通知、语音、导出、应用锁等壳能力；页面通过 `window.__engramNative` 调用 |
+| 原生桥 | `javaScriptProxy` 已接入：`EngramSystemBars`（`insets`/`setDark`，系统栏与挖孔安全区注入 `--inset-*`，见 `SystemBarsBridge.ets` + web `lib/systemInsets.ts`）、`__engramBackup`（整库备份/恢复）、`__engramScan`（系统 ScanKit 扫码）；导出通过 `EngramPageExport`，返回/邀请/分享经 `runJavaScript` 投递 |
 | 调试 | 仅 debug 包打开 `setWebDebuggingAccess`，宿主机 `hdc fport tcp:9222 localabstract:webview_devtools_remote_<pid>` 后可用 CDP 驱动与断言 |
 | 性能基线（Mate X8 模拟器，软件渲染） | 10KB 文档渲染 ~0.4s、67KB ~3.6s；空闲 rAF ~17ms；滚动 ~18–21fps（模拟器无 GPU，需真机复验；必要时加 `content-visibility` / `contain` 优化） |
 

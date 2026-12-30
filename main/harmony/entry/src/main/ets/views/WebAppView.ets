@@ -7,6 +7,8 @@ import { picker } from '@kit.CoreFileKit';
 import { PageExportBridge } from '../data/NativeBridge';
 import { BackupBridge } from '../data/BackupBridge';
 import { ScanBridge } from '../data/ScanBridge';
+import { SystemBarsBridge } from '../data/SystemBarsBridge';
+import { WindowChrome } from '../theme/WindowChrome';
 import { T } from '../theme/Tokens';
 
 /**
@@ -32,6 +34,7 @@ export struct WebAppView {
   private exportBridge: PageExportBridge | null = null;
   private backupBridge: BackupBridge | null = null;
   private scanBridge: ScanBridge | null = null;
+  private systemBarsBridge: SystemBarsBridge | null = null;
   private scheme: WebAppScheme | null = null;
 
   aboutToAppear(): void {
@@ -46,6 +49,10 @@ export struct WebAppView {
   aboutToDisappear(): void {
     this.clearLoadingTimer();
     this.clearDeliverTimer();
+    if (this.systemBarsBridge !== null) {
+      this.systemBarsBridge.detach();
+      this.systemBarsBridge = null;
+    }
     WebContentBack.detach(this.controller);
   }
 
@@ -164,6 +171,12 @@ export struct WebAppView {
             this.scheme = new WebAppScheme(context);
             this.scheme.attach(this.controller);
             WebContentBack.attach(this.controller);
+            // 系统栏/挖孔安全区桥：必须在网页脚本执行前就位，网页启动时同步调用 insets() 读取
+            if (this.systemBarsBridge === null) {
+              this.systemBarsBridge = new SystemBarsBridge();
+            }
+            this.systemBarsBridge.attach(this.controller, WindowChrome.getWindow());
+            this.controller.registerJavaScriptProxy(this.systemBarsBridge, 'EngramSystemBars', ['insets', 'setDark']);
             if (this.exportBridge !== null) {
               this.controller.registerJavaScriptProxy(this.exportBridge, 'EngramPageExport',
                 ['saveImage', 'printPage']);
@@ -195,6 +208,7 @@ export struct WebAppView {
           this.showLoading = false;
           this.clearLoadingTimer();
           this.webReady = true;
+          this.systemBarsBridge?.push();
           this.deliverJoin();
           this.deliverInboxRefresh();
           // ArkWeb 加载完会把焦点交给页面布局容器，触发 web 的 :focus-visible 兜底描边，
