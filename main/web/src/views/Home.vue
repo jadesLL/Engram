@@ -2991,6 +2991,27 @@ html.kb-open .new-fab { display: none; }
 
 .layout.size-medium .resizer { display: none; }
 
+/*
+ * 竖屏 medium（安卓平板竖屏 800×1280、折叠屏竖持等）：
+ * 侧盖铺满左轨右侧的整屏宽度，不再只占 420–520px、把右侧留成一条蒙层和半截正文（「竖屏左侧占不满」）。
+ * 铺满后没有可拖宽空间：拖宽手柄与遮罩一起收起；横屏 medium 仍维持可拖宽侧盖 + 蒙层。
+ * 用 orientation 而不是新宽度断点：不新增 600/840 之外的宽度口径。
+ */
+@media (orientation: portrait) {
+  .layout.size-medium:not(.sidebar-full) .sidebar {
+    left: calc(52px + var(--safe-left));
+    right: var(--safe-right);
+    width: auto !important;
+    max-width: none !important;
+    border-right: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .layout.size-medium .fold-resizer,
+  .layout.size-medium .mask { display: none; }
+}
+
 /* FAB：medium 没有底栏，贴右下 24px（compact 的 88px 见上面的 .new-fab 基础样式） */
 .layout.size-medium .new-fab { bottom: calc(24px + var(--safe-bottom)); }
 
