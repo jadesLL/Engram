@@ -28,19 +28,19 @@ interface SystemInsetsPayload {
  * 左轨 Logo 与侧栏标题栏会从 y=0 开始画，直接压进状态栏或前摄挖孔，表现为「左侧边栏上边不完整」。
  *
  * 契约（网页侧 main/web/src/lib/systemInsets.ts 已实现同步读取 + 推送接收 + 无桥归零降级）：
- *   window.EngramSystemBars.insets(cssViewportWidth?)  同步读当前安全区（CSS px JSON）
- *   window.__engramSystemBars(json)                    折叠/旋转/避让区变化时原生主动推送
- *   window.EngramSystemBars.setDark(dark)              网页主题切换时同步系统栏图标明暗
+ *   window.EngramSystemBars.insets()  同步读当前安全区（CSS px JSON；严格 0 参数，与 Android 桥签名一致）
+ *   window.__engramSystemBars(json)   折叠/旋转/避让区变化时原生主动推送
+ *   window.EngramSystemBars.setDark(dark) 网页主题切换时同步系统栏图标明暗
  *
- * 换算说明：AvoidArea 与 getCutoutInfo 返回物理 px；按窗口物理宽度 / 网页 innerWidth
- * 折算为 ArkWeb CSS px（鸿蒙 ArkWeb 的 dpr 由系统显示缩放决定，实测 Mate X8 内屏为 1.5，
- * 与 px2vp 的运行时 densityPixels 一致；优先用网页传入的 innerWidth 自适应缩放/多窗口）。
+ * 换算说明：AvoidArea 与 getCutoutInfo 返回物理 px，按运行时显示密度 densityPixels 折算 CSS px
+ * （Mate X8 内屏实测 densityPixels=1.5，px2vp(2340)=1560 与 ArkWeb innerWidth/devicePixelRatio 完全一致）。
+ * 不能给 insets() 加参数：Android WebView 的 JS 桥对参数个数敏感，多传实参抛 "Method not found"，
+ * 会把网页端 --inset-* 回退成全 0（安卓平板旋转/重载后目录钻进状态栏与任务栏的根因）。
  */
 export class SystemBarsBridge {
   private win: window.Window | null = null;
   private controller: webview.WebviewController | null = null;
   private cutoutRects: CutoutRect[] = [];
-  private lastCssWidth: number = 0;
   private dark: boolean = false;
   private pushTimer: number = -1;
 
@@ -94,11 +94,8 @@ export class SystemBarsBridge {
     this.controller = null;
   }
 
-  /** 网页同步调用（可选传入 window.innerWidth 用于精确换算 CSS px）。 */
-  insets(cssViewportWidth: number): string {
-    if (cssViewportWidth > 0) {
-      this.lastCssWidth = cssViewportWidth;
-    }
+  /** 网页同步调用。严格 0 参数：与 Android SystemBars.InsetsBridge.insets() 同签名。 */
+  insets(): string {
     return JSON.stringify(this.computeInsets());
   }
 
@@ -172,10 +169,8 @@ export class SystemBarsBridge {
       } catch (e) {
         // 用 1 兜底
       }
-      // pxPerCss：一个 CSS px 对应多少物理 px
-      const pxPerCss = this.lastCssWidth > 0
-        ? Math.max(0.5, winRect.width / this.lastCssWidth)
-        : Math.max(0.5, density);
+      // pxPerCss：一个 CSS px 对应多少物理 px（ArkWeb 的 devicePixelRatio 与运行时 densityPixels 一致）
+      const pxPerCss = Math.max(0.5, density);
       const toCss = (px: number): number => Math.max(0, Math.round(px / pxPerCss));
 
       let topPx = 0;

@@ -4,14 +4,19 @@
  * 背景：移动 WebView / ArkWeb 里 `env(safe-area-inset-*)` 不可靠（Android 实测恒为 0，
  * 鸿蒙 ArkWeb 在窗口全屏 + viewport-fit=cover 下同样实测恒为 0），原生侧必须桥接真实避让区：
  *
- *   window.EngramSystemBars.insets(cssViewportWidth?)  同步读一次当前值（原生已在页面加载前就装好桥）
- *   window.__engramSystemBars({...})                   原生在旋转/折叠/窗口尺寸/系统栏变化时回调
- *   window.EngramSystemBars.setDark(bool)              网页把应用主题报给原生，决定系统栏图标明暗
+ *   window.EngramSystemBars.insets()   同步读一次当前值（严格 0 参数，两端桥签名一致；多传实参会抛 Method not found）
+ *   window.__engramSystemBars({...})   原生在旋转/折叠/窗口尺寸/系统栏变化时回调（按给出的字段合并，缺字段保留原值）
+ *   window.EngramSystemBars.setDark(bool) 网页把应用主题报给原生，决定系统栏图标明暗
  *
  * 这里把值写进 CSS 变量 `--inset-top/right/bottom/left`（单位 CSS px，原生已换算过），
  * 样式层统一用 `--safe-top/right/bottom/left`（= max(env(...), var(--inset-*))）留白。
  */
 import { ref } from 'vue';
+import {
+  mergeSystemInsets,
+  readBridgeInsets,
+  type SystemInsetsLike,
+} from './systemInsetsMerge';
 
 export interface SystemInsets {
   top: number;
@@ -30,7 +35,7 @@ export const ZERO_INSETS: SystemInsets = { top: 0, right: 0, bottom: 0, left: 0,
 export const systemInsets = ref<SystemInsets>({ ...ZERO_INSETS });
 
 interface NativeBridge {
-  insets?: (cssViewportWidth?: number) => string;
+  insets?: () => string;
   setDark?: (dark: boolean) => void;
 }
 
@@ -59,17 +64,16 @@ function normalize(input: Partial<SystemInsets> | null | undefined): SystemInset
   };
 }
 
-/** 同步读原生当前值；没有原生桥（桌面/网页/Docker）时返回全 0。 */
+/**
+ * 同步读原生当前值：
+ *  - 无原生桥（桌面/网页/Docker）：返回全 0；
+ *  - 有桥但读取失败 / 返回无效 JSON：保留上次已生效的安全区（绝不因一次读取失败把状态栏/底栏让位清零）。
+ */
 export function readNativeInsets(): SystemInsets {
-  try {
-    // 传 innerWidth 供鸿蒙桥按「窗口物理宽度 / CSS 视口宽」精确折算 CSS px；
-    // Android 的 0 参 insets() 会按 JS 桥惯例忽略多余实参，行为不变。
-    const raw = nativeBridge()?.insets?.(typeof window !== 'undefined' ? window.innerWidth : 0);
-    if (typeof raw !== 'string' || raw.length === 0) return { ...ZERO_INSETS };
-    return normalize(JSON.parse(raw) as Partial<SystemInsets>);
-  } catch {
-    return { ...ZERO_INSETS };
-  }
+  const bridge = nativeBridge();
+  const current: SystemInsetsLike = systemInsets.value;
+  const next = readBridgeInsets(bridge, current);
+  return normalize(next);
 }
 
 /** 把安全区写进 CSS 变量（样式层只认 --inset-*，见 styles/main.css 的 --safe-*）。 */
@@ -99,10 +103,19 @@ export function reportThemeToNative(dark: boolean): void {
 
 let installed = false;
 let pendingFrame = 0;
-let queuedInsets: Partial<SystemInsets> | null | undefined;
+let queuedInsets: unknown;
 let queuedFromNative = false;
 
-function scheduleSystemInsets(input?: Partial<SystemInsets> | null, fromNative = false): void {
+function applyQueued(): void {
+  if (queuedFromNative) {
+    applySystemInsets(readNativeInsets());
+  } else {
+    // 推送载荷按字段合并到上次安全区：缺 top/bottom 的局部载荷不会把上下让位误清零
+    applySystemInsets(mergeSystemInsets(systemInsets.value, queuedInsets));
+  }
+}
+
+function scheduleSystemInsets(input?: unknown, fromNative = false): void {
   if (fromNative) {
     queuedFromNative = true;
     queuedInsets = undefined;
@@ -111,7 +124,7 @@ function scheduleSystemInsets(input?: Partial<SystemInsets> | null, fromNative =
     queuedInsets = input;
   }
   if (typeof requestAnimationFrame !== 'function') {
-    applySystemInsets(queuedFromNative ? readNativeInsets() : queuedInsets);
+    applyQueued();
     return;
   }
   if (pendingFrame) return;
@@ -121,7 +134,11 @@ function scheduleSystemInsets(input?: Partial<SystemInsets> | null, fromNative =
     const payload = queuedInsets;
     queuedFromNative = false;
     queuedInsets = undefined;
-    applySystemInsets(useNative ? readNativeInsets() : payload);
+    if (useNative) {
+      applySystemInsets(readNativeInsets());
+    } else {
+      applySystemInsets(mergeSystemInsets(systemInsets.value, payload));
+    }
   });
 }
 
@@ -130,7 +147,7 @@ export function installSystemInsets(): void {
   if (installed) return;
   installed = true;
   (window as unknown as { __engramSystemBars?: (value: unknown) => void }).__engramSystemBars = (value) => {
-    scheduleSystemInsets(value as Partial<SystemInsets>, false);
+    scheduleSystemInsets(value, false);
   };
   applySystemInsets(readNativeInsets());
   // 兜底：宿主没推变化时（老 WebView / 厂商 ROM），旋转或分屏后自己再读一次原生值

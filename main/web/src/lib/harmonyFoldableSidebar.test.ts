@@ -77,10 +77,18 @@ test('鸿蒙 ArkWeb 注册 EngramSystemBars 桥并同步读取/主动推送/卸�
 
 test('网页 systemInsets 识别原生移动壳桥并同步读取 CSS px 安全区', () => {
   const insets = readSrc('lib/systemInsets.ts');
+  const merge = readSrc('lib/systemInsetsMerge.ts');
   assert.match(insets, /export function hasNativeSystemBars\(\): boolean/, '缺少显式的原生系统栏桥能力判断');
-  assert.match(insets, /nativeBridge\(\)\?\.insets\?\.\(typeof window !== 'undefined' \? window\.innerWidth : 0\)/, '读 insets 时没有把 CSS 视口宽传给原生用于 px 换算');
+  assert.match(insets, /readBridgeInsets\(bridge, current\)/, '读原生安全区没有走统一的失败保留上次值逻辑');
+  // 两端桥都必须严格 0 参调用：Android WebView 桥多传实参会抛 Method not found
+  assert.match(merge, /bridge\.insets\(\)/, '原生 insets() 必须 0 参数调用');
+  assert.doesNotMatch(merge, /\.insets\?\.\([^)]/, '禁止给 insets() 传参数');
+  assert.match(insets, /applySystemInsets\(mergeSystemInsets\(systemInsets\.value, payload\)\)/, '原生推送载荷必须按字段合并到上次安全区，缺字段不能清零');
   assert.match(insets, /classList\.toggle\('native-system-bars', hasNativeSystemBars\(\)\)/, '没有把桥能力写成 html.native-system-bars 类');
   assert.match(insets, /window\.__engramSystemBars/, '保留原生推送入口');
+  const harmony = readHarmony('data/SystemBarsBridge.ets');
+  assert.match(harmony, /insets\(\): string/, '鸿蒙 SystemBarsBridge.insets 必须是 0 参数');
+  assert.doesNotMatch(harmony, /lastCssWidth/, '鸿蒙桥不再接收视口宽度实参');
 });
 
 test('侧栏顶部分类条不横向裁字：整颗胶囊折行 + 原生桥触屏热区兜底', () => {
