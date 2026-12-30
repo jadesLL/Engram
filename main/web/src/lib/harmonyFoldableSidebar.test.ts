@@ -1,0 +1,111 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * 鸿蒙折叠屏左侧边栏顶部不完整修复护栏（2026-12-30）。
+ *
+ * 真机/模拟器实测根因（Mate X8，HarmonyOS 7 / API 26）：
+ *  1. 鸿蒙壳把窗口设为全屏，但 ArkWeb 里 `env(safe-area-inset-*)` 恒为 0（即使 viewport-fit=cover），
+ *     且没有注入 `EngramSystemBars` 桥，导致 `--safe-top/left` 全为 0：
+ *     左轨 Logo 和侧栏标题栏从 y=0 起画，压进 39px 状态栏避让区与前摄挖孔；
+ *     底部手势条（TYPE_NAVIGATION_INDICATOR，42px）也没有让开。
+ *  2. ArkWeb 不命中 `(hover: none) and (pointer: coarse)`，旧版存下的 232px 侧栏宽度不被恢复，
+ *     且 `.dir-tabs` 用隐藏滚动条的横向滚动（overflow-x: auto + flex: 1 0 auto），
+ *     在 232–320px 侧栏里把「原始资料」裁成「原始资」、「归档」整块切掉。
+ */
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const srcRoot = path.resolve(here, '..');
+const mainRoot = path.resolve(srcRoot, '..', '..');
+
+const readSrc = (rel: string) => fs.readFileSync(path.resolve(srcRoot, rel), 'utf8');
+const readHarmony = (rel: string) => fs.readFileSync(path.resolve(mainRoot, 'harmony/entry/src/main/ets', rel), 'utf8');
+
+function stripComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+function ruleBody(source: string, selector: string): string {
+  const marker = selector + ' {';
+  const at = source.indexOf(marker);
+  assert.ok(at >= 0, `找不到规则 ${marker}`);
+  const open = source.indexOf('{', at);
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(open + 1, i);
+    }
+  }
+  return '';
+}
+
+test('鸿蒙 ArkWeb 注册 EngramSystemBars 桥并同步读取/主动推送/卸载清理', () => {
+  const view = readHarmony('views/WebAppView.ets');
+  assert.match(view, /new SystemBarsBridge\(\)/, 'WebAppView 没有创建 SystemBarsBridge');
+  assert.match(view, /this\.systemBarsBridge\.attach\(this\.controller, WindowChrome\.getWindow\(\)\)/, 'SystemBarsBridge 没有绑定窗口与控制器');
+  assert.match(
+    view,
+    /registerJavaScriptProxy\(this\.systemBarsBridge, 'EngramSystemBars', \['insets', 'setDark'\]\)/,
+    'WebAppView 没有注册 EngramSystemBars（insets / setDark）',
+  );
+  assert.match(view, /this\.systemBarsBridge\?\.push\(\)/, 'onPageEnd 后没有补推一次安全区');
+  assert.match(view, /this\.systemBarsBridge\.detach\(\)/, '组件销毁时没有 detach 注销窗口监听');
+
+  const bridge = readHarmony('data/SystemBarsBridge.ets');
+  assert.match(bridge, /AvoidAreaType\.TYPE_SYSTEM/, '没有读取系统状态栏避让区 TYPE_SYSTEM');
+  assert.match(bridge, /AvoidAreaType\.TYPE_CUTOUT/, '没有读取挖孔避让区 TYPE_CUTOUT');
+  assert.match(bridge, /AvoidAreaType\.TYPE_NAVIGATION_INDICATOR/, '没有读取底部手势导航条避让区');
+  assert.match(bridge, /getCutoutInfo\(\)/, '没有读取 display.getCutoutInfo 挖孔矩形兜底');
+  assert.match(bridge, /win\.on\('avoidAreaChange', this\.onAvoidAreaChange\)/, '没有监听 avoidAreaChange（折叠/旋转时安全区不会刷新）');
+  assert.match(bridge, /win\.off\('avoidAreaChange', this\.onAvoidAreaChange\)/, 'off 的回调引用与 on 不一致会注销失败');
+  assert.match(bridge, /win\.on\('windowSizeChange', this\.onWindowSizeChange\)/, '没有监听窗口尺寸变化（分屏/自由窗口）');
+  assert.match(bridge, /window\.__engramSystemBars\(/, '原生没有把安全区推给网页 window.__engramSystemBars');
+  assert.match(bridge, /imeBottom:\s*0/, '鸿蒙不能把键盘高度混进 imeBottom/bottom（viewport 已开 interactive-widget=resizes-content）');
+  // 状态栏 + 挖孔取并集的最大值：左轨/侧栏顶边要落在孔底与状态栏底之下，不被挖孔咬掉一角
+  assert.match(bridge, /Math\.max\(topPx, sys\.topRect\.top \+ sys\.topRect\.height\)/, 'top 没有取系统栏底边');
+  assert.match(bridge, /Math\.max\(topPx, cut\.topRect\.top \+ cut\.topRect\.height\)/, 'top 没有与挖孔 topRect 取并集');
+
+  const chrome = readHarmony('theme/WindowChrome.ets');
+  assert.match(chrome, /static getWindow\(\): window\.Window \| null/, 'WindowChrome 没有暴露 getWindow() 给桥读取窗口避让区');
+  assert.doesNotMatch(chrome, /cutoutLeft|cutoutRight/, '旧的 cutoutLeft/cutoutRight 死代码应清理，统一由 EngramSystemBars 桥下发');
+});
+
+test('网页 systemInsets 识别原生移动壳桥并同步读取 CSS px 安全区', () => {
+  const insets = readSrc('lib/systemInsets.ts');
+  assert.match(insets, /export function hasNativeSystemBars\(\): boolean/, '缺少显式的原生系统栏桥能力判断');
+  assert.match(insets, /nativeBridge\(\)\?\.insets\?\.\(typeof window !== 'undefined' \? window\.innerWidth : 0\)/, '读 insets 时没有把 CSS 视口宽传给原生用于 px 换算');
+  assert.match(insets, /classList\.toggle\('native-system-bars', hasNativeSystemBars\(\)\)/, '没有把桥能力写成 html.native-system-bars 类');
+  assert.match(insets, /window\.__engramSystemBars/, '保留原生推送入口');
+});
+
+test('侧栏顶部分类条不横向裁字：整颗胶囊折行 + 原生桥触屏热区兜底', () => {
+  const sidebar = readSrc('components/Sidebar.vue');
+  const tabs = ruleBody(sidebar, '.dir-tabs');
+  assert.match(tabs, /flex-wrap:\s*wrap/, '.dir-tabs 必须允许折行，窄侧栏靠横向滚动会裁掉「原始资料/归档」');
+  assert.doesNotMatch(tabs, /overflow-x:\s*(auto|scroll)/, '.dir-tabs 不得再开横向滚动（隐藏滚动条且 ArkWeb 下不好滑）');
+
+  const tab = ruleBody(sidebar, '.dir-tab');
+  assert.match(tab, /flex:\s*1 1 auto/, '.dir-tab 宽度基数应为 auto 并允许整颗换行，不能 0 缩把字挤没');
+  assert.match(tab, /white-space:\s*nowrap/, '单个胶囊内文字不断行（要换就整颗胶囊换行）');
+
+  assert.match(ruleBody(sidebar, '.sidebar-titlebar'), /flex-wrap:\s*wrap/, '标题栏在窄侧栏/大按钮下应允许换行，不能挤压或截断');
+  // 不能用部分 :global 前缀：Vue scoped 可能吞掉后代选择器把样式套到 html 上压塌整页
+  assert.doesNotMatch(stripComments(sidebar), /:global\(html\.native-system-bars\)/, '原生壳样式禁止用部分 :global 前缀');
+  assert.match(sidebar, /html\.native-system-bars \.sidebar-multi/, '缺少原生壳桥下的顶栏触屏按钮热区兜底');
+  assert.match(sidebar, /html\.native-system-bars \.dir-tab/, '缺少原生壳桥下的分类胶囊触屏高度兜底');
+});
+
+test('折叠屏左轨与侧栏继续消费 --safe-top/--safe-left，原生壳恢复旧 232 宽度', () => {
+  const home = readSrc('views/Home.vue');
+  assert.match(ruleBody(home, '.rail'), /top:\s*var\(--safe-top\)/, '左轨 top 必须让开 --safe-top');
+  assert.match(ruleBody(home, '.rail'), /left:\s*var\(--safe-left\)/, '左轨 left 必须让开 --safe-left（横屏左侧挖孔/导航栏）');
+  assert.match(ruleBody(home, '.sidebar'), /top:\s*var\(--safe-top\)/, '侧栏 top 必须让开 --safe-top');
+  assert.match(home, /\(isTouchPointer\(\) \|\| hasNativeSystemBars\(\)\) && sidebarWidth\.value < DEFAULT_SIDEBAR/, '鸿蒙 ArkWeb 下也要把旧 232 侧栏宽度恢复为默认宽度');
+  assert.doesNotMatch(stripComments(home), /:global\(html\.native-system-bars\)/, 'Home 同样禁止部分 :global 前缀');
+  assert.match(home, /html\.native-system-bars \.layout\.size-medium \.rail-btn/, '原生壳桥不命中 coarse 时左轨按钮也要有触屏尺寸');
+});
