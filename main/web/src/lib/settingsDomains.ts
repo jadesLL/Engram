@@ -208,7 +208,7 @@ export const SETTINGS_DOMAINS: SettingsDomain[] = [
   {
     id: 'app',
     label: '本机应用',
-    desc: '启动方式、版本信息与卸载。',
+    desc: '本机运行方式、版本信息与应用管理。',
     icon: 'monitor',
     groups: [
       { id: 'panel-app', label: '桌面端应用', icon: 'monitor', need: 'desktop' },

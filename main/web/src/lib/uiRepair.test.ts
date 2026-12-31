@@ -15,9 +15,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const srcRoot = path.resolve(here, '..');
 const read = (rel: string) => fs.readFileSync(path.join(srcRoot, rel), 'utf8');
 
-test('设置页外壳：底部 8px 留白，不再贴视口裁掉圆角', () => {
+test('设置页外壳：左栏贴左轨，底部 ≥8px 留白不贴视口裁圆角', () => {
   const css = read('styles/settings.css');
-  assert.match(css, /\.settings-view\s*\{[\s\S]*?padding:\s*18px 28px 8px;/, '设置页又贴底了：左栏底部圆角会被视口裁掉');
+  assert.match(css, /\.settings-view\s*\{[\s\S]*?padding:\s*16px 28px 10px 20px;/, '设置页外壳内边距变了：需保证左栏贴左轨且底部留白 ≥8px');
 });
 
 test('手机底栏：/settings 时「我的」保持选中', () => {

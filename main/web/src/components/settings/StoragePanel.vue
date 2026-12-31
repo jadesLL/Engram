@@ -13,26 +13,27 @@
     <template v-if="trashItems.length">
       <div class="trash-tools">
         <input v-model="trashQuery" class="trash-filter" placeholder="筛选名称或原路径" aria-label="筛选回收站" />
-        <label class="trash-select-all">
-          <input
-            type="checkbox"
-            :checked="allVisibleTrashSelected"
-            :disabled="!filteredTrash.length"
-            @change="toggleAllTrash"
-          />
-          <span>全选</span>
-        </label>
         <button class="btn" type="button" :disabled="!selectedTrash.size || trashBusy" @click="restoreSelectedTrash">
           <Icon name="restore" :size="14" />
           恢复所选
         </button>
-        <button class="btn danger" type="button" :disabled="!selectedTrash.size || trashBusy" @click="deleteSelectedTrash">
+        <button class="btn danger-outline" type="button" :disabled="!selectedTrash.size || trashBusy" @click="deleteSelectedTrash">
           <Icon name="trash" :size="14" />
           永久删除
         </button>
       </div>
 
       <div v-if="filteredTrash.length" class="trash-list">
+        <!-- 「全选」放在与行勾选框同一列的位置（原先在工具栏偏右，离行勾选框 600px 以上） -->
+        <label class="trash-select-all-row">
+          <input
+            type="checkbox"
+            :checked="allVisibleTrashSelected"
+            :disabled="!filteredTrash.length"
+            @change="toggleAllTrash"
+          />
+          <span>全选当前结果</span>
+        </label>
         <div v-for="item in filteredTrash" :key="item.id" class="trash-row">
           <input
             type="checkbox"
@@ -68,7 +69,7 @@
     <p v-if="trashMsg" class="setting-message" :class="trashOk ? 'ok' : 'err'">{{ trashMsg }}</p>
 
     <div v-if="trashItems.length" class="setting-actions trash-footer">
-      <button class="btn danger" type="button" :disabled="trashBusy" @click="emptyTrash">
+      <button class="btn danger-outline" type="button" :disabled="trashBusy" @click="emptyTrash">
         <Icon name="trash" :size="14" />
         清空回收站
       </button>
@@ -100,11 +101,11 @@
         <div class="trash-main">
           <div class="trash-name-line">
             <span class="trash-name" v-tooltip.auto="item.name">{{ item.name }}</span>
-            <span class="legacy-tag">{{ item.unassigned ? '未归属' : '未被引用' }}</span>
+            <span v-if="item.unassigned" class="legacy-tag">未归属</span>
           </div>
           <div class="trash-meta" v-tooltip="item.path">
             <span>{{ formatBytes(item.size) }}</span>
-            <span>{{ item.unassigned ? '没有父项' : '原父项 ' + (item.parentTitle || item.parentId) }}</span>
+            <span>{{ item.unassigned ? '没有来源条目' : (item.parentTitle ? '来源：' + item.parentTitle : '来源：未知条目') }}</span>
           </div>
         </div>
         <div class="trash-actions">
@@ -134,7 +135,7 @@
     <p v-if="assetMsg" class="setting-message" :class="assetOk ? 'ok' : 'err'">{{ assetMsg }}</p>
 
     <div v-if="orphanTotal" class="setting-actions asset-footer">
-      <button class="btn danger" type="button" :disabled="assetBusy" @click="deleteAllOrphans">
+      <button class="btn danger-outline" type="button" :disabled="assetBusy" @click="deleteAllOrphans">
         <Icon name="trash" :size="14" />
         全部清理
       </button>
@@ -504,13 +505,28 @@ onMounted(() => {
   align-items: center;
   gap: 6px;
 }
+/* 去掉列表外框套框（盒中盒）：直接由行间细线分层 */
 .trash-list {
   max-height: 520px;
   overflow-y: auto;
   margin: 12px 0 0;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+.trash-select-all-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+.trash-select-all-row input[type='checkbox'] {
+  margin: 0;
+  accent-color: var(--accent);
 }
 .trash-row {
   display: grid;
@@ -554,7 +570,7 @@ onMounted(() => {
   border-radius: 7px;
   background: var(--bg-tertiary);
   color: var(--text-faint);
-  font-size: 9px;
+  font-size: var(--fs-caption);
 }
 .trash-meta {
   display: flex;
@@ -563,7 +579,7 @@ onMounted(() => {
   min-width: 0;
   margin-top: 3px;
   color: var(--text-faint);
-  font-size: 10px;
+  font-size: var(--fs-caption);
 }
 .trash-meta span:first-child {
   min-width: 0;

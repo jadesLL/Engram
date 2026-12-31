@@ -102,6 +102,8 @@
   --link-v6-soft: var(--success-soft);
   --link-v4-soft: var(--warn-soft);
   --link-off-soft: var(--danger-soft);
+  /* 开启态开关圆钮固定纯白（不随深色主题 --on-accent 变暗，保证蓝轨道+白圆钮一致） */
+  --switch-thumb-on: #ffffff;
   /* Fluent 标准控件：白底 + 底缘深色描边（ControlElevationBorder） */
   --control-bg: #ffffff;
   --control-bg-hover: #f5f3f1;
@@ -815,7 +817,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
   box-shadow: none;
 }
 .switch-control input:checked + span::after {
-  background: var(--on-accent);
+  /* 2026-12-31：开关圆钮用固定白令牌，不消费深色主题下变成深墨色的 --on-accent（修蓝底黑圆点） */
+  background: var(--switch-thumb-on);
   transform: translateX(20px);
 }
 .switch-control input:checked:hover + span {
@@ -1377,7 +1380,12 @@ html.kb-open .content {
   border-color: var(--border);
   box-shadow: var(--shadow-card);
 }
-#app .settings-nav { border-radius: var(--r-panel); }
+/* 2026-12-31：设置左栏补回真实 1px 细框（原先只写 border-color、border-style 为 none，成了一块无边白片） */
+#app .settings-nav {
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  box-shadow: none;
+}
 
 /* ⑥ 收纳区说明文字行高：1.2 挤成两行贴在一起，抬到 1.5 */
 #app .inbox-view .intake small { line-height: 1.5; }

@@ -46,11 +46,32 @@ test('左栏承担搜索、当前大类二级分组与状态：页头不再占�
   assert.match(view, /class="settings-nav-subitem"[\s\S]{0,240}?jumpToGroup\(group\.id\)/, '二级分组没有接到 jumpToGroup');
   assert.match(view, /<nav[^>]*settings-nav[\s\S]*?<SettingsStatusStrip[\s\S]*?<\/nav>/, '状态总览没有落进左栏底部');
   assert.match(css, /\.settings-nav-search \{[^}]*height:\s*34px/, '左栏搜索入口高度变了（应与输入框同高）');
-  // 2026-11-18 选中态：accent-soft 平涂改成 1px 主色细环（不铺面）
-  assert.match(css, /\.settings-nav-subitem\.active \{[^}]*box-shadow:\s*inset 0 0 0 1px color-mix/, '二级分组缺少当前项细环');
-  assert.doesNotMatch(css, /\.settings-nav-subitem\.active \{[^}]*background:\s*var\(--accent-soft\)/, '二级分组又铺回 accent-soft 底色');
-  // 卡片式版式：卡片圆角 16px、卡头无底色带、分隔线只出现在行之间
-  assert.match(css, /\.group-card \{[^}]*border-radius:\s*16px/, '分组不再是 16px 圆角卡片');
+  // 2026-12-31 用户确认原型回改：淡蓝洗底选中（1px 细空心环与键盘焦点框分不清，已废弃）
+  assert.match(css, /\.settings-nav-subitem\.active \{[^}]*background:\s*var\(--accent-soft\)/, '二级分组缺少淡蓝洗底选中');
+  assert.doesNotMatch(css, /\.settings-nav-subitem\.active \{[^}]*box-shadow:\s*inset 0 0 0 1px/, '二级分组又铺回细空心环选中');
+  // 卡片式版式：卡片圆角收敛到 DESIGN.md 的 --r-panel（10px）、卡头无底色带、分隔线只出现在行之间
+  assert.match(css, /\.group-card \{[^}]*border-radius:\s*var\(--r-panel\)/, '分组卡片圆角未收敛到 --r-panel（10px）');
   assert.match(css, /\.group-band \{[^}]*background:\s*transparent/, '卡头又铺了底色带');
   assert.match(css, /\.settings-native \.setting-row \{[^}]*border-top:\s*1px solid/, '行分隔线没有改成行间细线');
+});
+
+test('2026-12-31 视觉收口：左栏真 1px 边框、开关白圆钮令牌、窄屏开关行不换行', () => {
+  const mainCss = fs.readFileSync(path.resolve(here, '..', 'styles', 'main.css'), 'utf8');
+  assert.match(mainCss, /#app \.settings-nav \{[^}]*border:\s*1px solid var\(--border\)/, '设置左栏缺少真实 1px 细框（只设 border-color 不会画出边框）');
+  assert.match(mainCss, /--switch-thumb-on:\s*#ffffff/, '缺少固定白开关圆钮令牌');
+  assert.match(mainCss, /\.switch-control input:checked \+ span::after \{[^}]*background:\s*var\(--switch-thumb-on\)/, '开关开启圆钮仍在消费深色下变暗的 --on-accent');
+  assert.match(css, /\.segmented \{[^}]*background:\s*var\(--bg-tertiary\)/, '分段控件缺少轨道灰底');
+  assert.match(css, /\.settings-native \.setting-control \{[^}]*width:\s*340px/, '统一右列控件宽度不再是 340px');
+});
+
+test('手机端开关行保持两列行内布局、列表摘要写内容而非「N 个分组」', () => {
+  const here2 = path.dirname(fileURLToPath(import.meta.url));
+  const view = fs.readFileSync(path.resolve(here2, '..', 'views', 'SettingsView.vue'), 'utf8');
+  const syncPanel = fs.readFileSync(path.resolve(here2, '..', 'components', 'settings', 'SyncPanel.vue'), 'utf8');
+  assert.match(css, /@media \(max-width: 768px\) \{[\s\S]*?\.settings-native \.setting-row \{\s*grid-template-columns: minmax\(0, 1fr\) auto/, '手机端 .setting-row 又被一刀切回单列：开关会掉到说明左下方');
+  assert.match(css, /@media \(max-width: 768px\) \{[\s\S]*?\.settings-native \.switch-control \{[^}]*width:\s*fit-content/, '手机端开关 label 仍被拉伸整行');
+  assert.doesNotMatch(view, /domain\.groups\.length \+ ' 个分组'/, '手机列表副标又回到「N 个分组」结构术语');
+  assert.doesNotMatch(view, /可配置'/, '手机列表行尾又出现零信息量的「可配置」');
+  assert.doesNotMatch(syncPanel, /width:\s*min\(340px,\s*100%\)\s*;/, '同步表单宽度又写回 min(340px,100%) 声明：会在 grid auto 列坍缩成默认字符宽');
+  assert.doesNotMatch(syncPanel, /setting-row-toggle sync-category-row/, '同步内容又变回左勾选框 + 右状态文字的双编码');
 });

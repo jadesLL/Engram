@@ -51,8 +51,8 @@ test('设置目录：展开提示、父项降级与 0fr 展开', () => {
   );
   assert.match(
     ruleBody(css, '.settings-nav-domain.is-expanded .settings-nav-item.active'),
-    /background:\s*transparent/,
-    '展开后父项仍画白卡：父项和二级项会同时像「选中」',
+    /background:\s*var\(--accent-soft\)/,
+    '展开后父项没有轻洗底：用户看不出当前所在的大类',
   );
   assert.match(
     ruleBody(css, '.settings-nav-sub-wrap'),
@@ -74,27 +74,27 @@ test('设置目录：展开提示、父项降级与 0fr 展开', () => {
     /\.settings-nav-sub-wrap(?:\.open)?::before/,
     '二级目录又加回紧贴左沿的竖向导引线：与 1px 细环选中圆角冲突',
   );
-  // 2026-11-18：二级选中从「蓝底 + 竖条」收敛成一条 1px 细环，避免两套选中信号同屏
+  // 2026-12-31 用户确认原型回改：二级选中回到淡蓝洗底（细空心环与键盘焦点框难区分）
   assert.match(
     ruleBody(css, '.settings-nav-subitem.active'),
-    /box-shadow:\s*inset 0 0 0 1px color-mix/,
-    '二级项选中没有细环：又回到平涂/竖条那套信号',
+    /background:\s*var\(--accent-soft\)/,
+    '二级项选中缺少淡蓝洗底',
   );
-  assert.doesNotMatch(css, /\.settings-nav-subitem::before/, '二级项又加回竖条：细环选中会多出第二套信号');
+  assert.doesNotMatch(css, /\.settings-nav-subitem::before/, '二级项又加回竖条：与洗底选中叠加成两套信号');
 });
 
-test('分段控件与左栏共用细环选中', () => {
+test('分段控件恢复浅灰轨道 + 白底选中块（2026-12-31 用户确认原型）', () => {
   assert.match(
     ruleBody(css, '.segmented button.active'),
-    /box-shadow:\s*inset 0 0 0 1px color-mix/,
-    '分段选中没有细环：白盒滑块又回来了',
-  );
-  assert.doesNotMatch(
-    ruleBody(css, '.segmented button.active'),
     /background:\s*var\(--card-bg\)/,
-    '分段选中又铺回白底：选中感会重新变「重」',
+    '分段选中缺少面板底色块：在轨道里看不出当前选哪档',
   );
-  assert.match(ruleBody(css, '.segmented'), /background:\s*transparent/, '分段轨道又铺了灰底：选中环会被盒子包住');
+  assert.match(
+    ruleBody(css, '.segmented button.active'),
+    /color:\s*var\(--accent-text\)/,
+    '分段选中缺少高对比点缀文字色',
+  );
+  assert.match(ruleBody(css, '.segmented'), /background:\s*var\(--bg-tertiary\)/, '分段轨道缺少浅灰底（透明轨道会让选项像散落文字）');
 });
 
 test('设置目录：展开后把当前大类带回列表视野', () => {

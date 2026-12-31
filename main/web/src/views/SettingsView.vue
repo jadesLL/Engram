@@ -139,29 +139,6 @@
       >
         <DomainHead :domain="domainOf('interface')" />
         <AppearanceSection />
-        <SettingsGroup
-          v-if="mobileLayout"
-          class="settings-native"
-          title="触觉反馈"
-          hint="动作确认反馈"
-          flush
-        >
-          <div class="setting-row">
-            <div class="setting-copy">
-              <strong>轻振确认</strong>
-              <span>入库、删除、切换底栏时轻振一下。</span>
-            </div>
-            <label class="switch-control">
-              <input
-                type="checkbox"
-                :checked="hapticsOn"
-                :aria-label="'触觉反馈，' + (hapticsOn ? '已开启' : '已关闭')"
-                @change="toggleHaptics"
-              />
-              <span aria-hidden="true"></span>
-            </label>
-          </div>
-        </SettingsGroup>
       </section>
 
       <section
@@ -337,8 +314,6 @@ import {
 } from '../lib/settingsDomains';
 import { expandGroup } from '../lib/settingsCollapse';
 import { registerBackHandler } from '../lib/androidBack';
-import { haptic, isHapticsEnabled, setHapticsEnabled } from '../lib/haptics';
-import { notify } from '../lib/notify';
 import { useAppStore } from '../stores/app';
 import { useAppUpdateStore } from '../stores/appUpdate';
 import { useSyncStore } from '../stores/sync';
@@ -436,17 +411,6 @@ const mobileSection = ref<SettingsDomainId | null>(null);
 const mobileListVisible = computed(() => mobileLayout.value && mobileSection.value === null);
 const mobileSubpageVisible = computed(() => mobileLayout.value && mobileSection.value !== null);
 
-/* ---------- 外观子页：触觉反馈开关（2026-11 安卓改版） ---------- */
-const hapticsOn = ref(isHapticsEnabled());
-
-function toggleHaptics(event: Event) {
-  const on = (event.target as HTMLInputElement).checked;
-  hapticsOn.value = on;
-  setHapticsEnabled(on);
-  if (on) haptic('tap');
-  notify.success(on ? '触觉反馈：已开启' : '触觉反馈：已关闭');
-}
-
 const app = useAppStore();
 const sync = useSyncStore();
 const serverUpdate = useServerUpdateStore();
@@ -482,17 +446,12 @@ function updateRowStatus(): string {
   return 'v' + APP_VERSION;
 }
 
-function agentRowStatus(): string {
-  return capabilities.value.features.agentConsole ? '可配置' : '';
-}
-
 function mobileStatusOf(id: SettingsDomainId): string {
   if (id === 'account') return '已登录';
   if (id === 'sync') return syncRowStatus();
   if (id === 'interface') return themeLabel.value;
-  if (id === 'agent') return agentRowStatus();
   if (id === 'update') return updateRowStatus();
-  if (id === 'app') return 'v' + APP_VERSION;
+  /* 「可配置」零信息量；「本机应用」不再重复挂一遍版本号（版本号只在「版本与更新」右侧出现） */
   return '';
 }
 
@@ -556,13 +515,13 @@ function domainOf(id: SettingsDomainId): SettingsDomain | undefined {
 }
 
 /* 手机列表与桌面共用同一套分类：名字、顺序、可见性都来自 visibleSettingsDomains（2026-11 版式评审 P0-2）。
-   二级在列表行里以「N 个分组」暴露，点进子页就是这些分组。 */
+   副标题直接写子项内容摘要（2026-12-31），不再用「N 个分组」界面结构术语。 */
 const mobileRows = computed(() => domains.value.map((domain) => ({
   id: domain.id,
   label: domain.label,
   icon: domain.icon,
   status: mobileStatusOf(domain.id),
-  summary: domain.groups.length + ' 个分组',
+  summary: domain.groups.slice(0, 2).map((group) => group.label).join(' · '),
 })));
 
 const mobileSectionLabel = computed(() => {

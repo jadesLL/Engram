@@ -103,11 +103,11 @@
       </div>
 
       <div class="setting-actions tools-actions">
-        <button class="btn ghost" type="button" @click="copyCommandSheet">复制命令清单</button>
+        <button class="btn" type="button" @click="copyCommandSheet">复制命令清单</button>
         <button class="btn" type="button" title="《Agent 作业指南》" @click="loadGuide">
           {{ guideOpen ? '收起作业指南' : '查看作业指南' }}
         </button>
-        <button class="btn ghost" type="button" @click="copy(guide)">复制指南全文</button>
+        <button class="btn" type="button" @click="copy(guide)">复制指南全文</button>
       </div>
       <pre v-if="guideOpen" class="guide-pre">{{ guide || '加载中…' }}</pre>
     </SettingsGroup>
@@ -298,20 +298,23 @@ async function copy(text: string) {
   font-weight: 600;
 }
 .tool-row {
-  padding: 9px 0;
-  border-top: 1px solid var(--border);
-}
-.tool-row:first-of-type {
-  border-top: none;
+  padding: 11px 0 12px;
 }
 /* 命令可能很长（含参数说明）：占满一行、允许换行，不把卡片撑出横向滚动 */
 .tool-name {
   display: block;
-  width: fit-content;
+  width: 100%;
   max-width: 100%;
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: var(--r-row);
+  background: var(--bg-tertiary);
   font-weight: 600;
   white-space: normal;
   overflow-wrap: anywhere;
+  /* 命令中的 -- 必须显示成两横，禁止等宽连字并成一根长横线 */
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
 }
 .tool-summary {
   margin: 4px 0 0;

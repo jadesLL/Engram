@@ -167,7 +167,8 @@ test('分组间距唯一：折叠后相邻分组的间距必须处处一样', ()
 test('实时状态走状态条：不再是灰色小字，说明也不贴住上方设置', () => {
   const strip = ruleBody(css, '.state-strip');
   assert.match(strip, /border:\s*1px solid var\(--border\)/, '状态条没有底框：它和灰色说明文字又会混在一起');
-  assert.match(strip, /background:\s*var\(--bg-secondary\)/, '状态条没有底色：看不出这是「查出来的状态」');
+  // 2026-12-31：--bg-secondary 在本主题是纯白（像只读输入框），改轨道灰 --bg-tertiary
+  assert.match(strip, /background:\s*var\(--bg-tertiary\)/, '状态条底色应是轨道灰 --bg-tertiary，不应与白色输入框同底');
   const sync = fs.readFileSync(syncPanelPath, 'utf8');
   assert.match(
     sync,
@@ -176,8 +177,8 @@ test('实时状态走状态条：不再是灰色小字，说明也不贴住上�
   );
   assert.match(
     ruleBody(css, '.group-body'),
-    /padding:\s*2px 22px 8px/,
-    '分组内容区内边距被改掉：卡片式版式的行内边距会与卡片左右缘对不齐',
+    /padding:\s*0 20px 8px/,
+    '分组内容区内边距变了（2026-12-31 收敛为 0 20px 8px）：卡头与行内边距需对齐',
   );
   assert.match(
     ruleBody(css, '.settings-native .setting-copy span'),
