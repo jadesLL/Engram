@@ -61,7 +61,7 @@
            停止就挂在胶囊右边——输入框右下角固定留给「发送」，运行中照样能发消息 -->
       <span v-if="liveRun" class="head-live">
         <AppSpinner :size="11" />
-        <span class="head-live-text">回复中 <LiveDuration :from="liveRun?.createdAt" /></span>
+        <span class="head-live-text">{{ liveConversionRun ? '转换中' : '回复中' }} <LiveDuration :from="liveRun?.createdAt" /></span>
         <span v-if="queuedCount" class="head-live-queued">排队 {{ queuedCount }}</span>
       </span>
       <span v-else-if="conversionActive" class="head-live">
@@ -72,7 +72,7 @@
         class="btn small head-stop"
         type="button"
         :disabled="stopping"
-        v-tooltip="'立即停止这一轮（排队中的消息会退回输入框）'"
+        v-tooltip="liveConversionRun ? '立即停止本次收集箱转换' : '立即停止这一轮（排队中的消息会退回输入框）'"
         @click="stopRun()"
       >
         <Icon name="square" :size="12" /> {{ stopping ? '停止中…' : '停止' }}
@@ -367,7 +367,12 @@
           type="button"
           @click="chat.retry(terminalRun.id)"
         >重试</button>
-        <button v-if="terminalRun.status === 'completed'" class="btn small" type="button" @click="ingest">
+        <button
+          v-if="terminalRun.status === 'completed' && !isConversionRun(terminalRun)"
+          class="btn small"
+          type="button"
+          @click="ingest"
+        >
           沉淀对话到原始资料
         </button>
         <span v-if="terminalRun.ingestedPath" class="faint small">已沉淀：{{ terminalRun.ingestedPath }}</span>
@@ -388,7 +393,7 @@
       <!-- 常驻运行状态：只要这一轮还在跑就贴在转录区底部（滚到哪都看得见），收口即消失 -->
       <div v-if="liveRun" class="run-live" role="status" aria-live="polite">
         <AppSpinner :size="13" />
-        <b class="run-live-title">{{ agentName }} 正在回复</b>
+        <b class="run-live-title">{{ liveConversionRun ? '收集箱正在转换' : `${agentName} 正在回复` }}</b>
         <span class="run-live-detail">{{ liveDetail }}</span>
         <!-- 缓存命中率：每一步（一次模型请求）结束都会随快照刷新，跑动中就能看到往上走 -->
         <span v-if="liveUsageText" class="run-live-usage" v-tooltip="liveUsageTip">{{ liveUsageText }}</span>
@@ -396,7 +401,7 @@
         <span v-if="queuedCount" class="run-live-queued">排队 {{ queuedCount }} 条</span>
         <span class="run-live-time"><LiveDuration :from="liveRun?.createdAt" /></span>
       </div>
-      <div v-else-if="conversionActive" class="run-live" role="status" aria-live="polite">
+      <div v-else-if="legacyConversionActive" class="run-live" role="status" aria-live="polite">
         <AppSpinner :size="13" />
         <b class="run-live-title">收集箱正在转换</b>
         <span class="run-live-detail">{{ conversionDetail }}</span>
@@ -669,7 +674,7 @@
           />
         </div>
         <!-- 运行中发出去的消息不会丢：服务端排队，当前这轮一收口自动接着回复 -->
-        <span v-if="chat.currentRun" class="composer-hint">
+        <span v-if="chat.currentRun && !liveConversionRun" class="composer-hint">
           运行中发送会排队，这轮跑完自动接着回复
         </span>
         <button
@@ -678,7 +683,7 @@
           :disabled="!canSend"
           @click="send()"
         >
-          <Icon name="send" :size="13" /> {{ chat.currentRun ? '排队发送' : '发送' }}
+          <Icon name="send" :size="13" /> {{ chat.currentRun && !liveConversionRun ? '排队发送' : '发送' }}
         </button>
       </div>
       </div>
@@ -1336,9 +1341,19 @@ const terminalRun = computed<ChatRun | null>(() => {
 const conversionSession = computed(() =>
   chat.messages.some((message) => Number(message.metadata?.inboxConversionJobId) > 0)
 );
-const conversionActive = computed(() =>
+function isConversionRun(run: ChatRun | null): boolean {
+  if (!run) return false;
+  return chat.messages.some(
+    (message) => message.runId === run.id && Number(message.metadata?.inboxConversionJobId) > 0
+  );
+}
+/** 当前正在 SSE 流式运行的收集箱转换轮次（无需轮询） */
+const liveConversionRun = computed(() => isConversionRun(chat.currentRun));
+/** 兼容旧会话（没有 assistant_runs 记录的在途转换任务），仅此时才启用低频轮询兜底 */
+const legacyConversionActive = computed(() =>
   conversionSession.value && Boolean(chat.snapshot?.session.running) && !chat.currentRun
 );
+const conversionActive = computed(() => liveConversionRun.value || legacyConversionActive.value);
 
 /** 输入框占位文案：触屏设备不写键盘提示（Enter 发送 / Shift+Enter 换行是桌面语境） */
 const composerPlaceholder = computed(() => {
@@ -1352,7 +1367,7 @@ const conversionDetail = computed(() => {
   return step?.content?.replace(/\*\*/g, '') || '等待处理';
 });
 let conversionPollTimer: number | undefined;
-watch(conversionActive, (active) => {
+watch(legacyConversionActive, (active) => {
   if (conversionPollTimer !== undefined) {
     window.clearInterval(conversionPollTimer);
     conversionPollTimer = undefined;
@@ -1522,6 +1537,17 @@ const liveRun = computed<ChatRun | null>(() => chat.currentRun);
  */
 const liveDetail = computed(() => {
   if (!liveRun.value) return '';
+  if (liveConversionRun.value) {
+    const runningTool = [...chat.sessionToolCalls].reverse().find((item) => item.status === 'running');
+    if (runningTool) {
+      const summary = toolCallSummary(runningTool.args, 28);
+      return `执行 ${toolLabel(runningTool.name)}${summary ? ` · ${summary}` : ''}`;
+    }
+    if (chat.statusText) return chat.statusText;
+    const stage = conversionDetail.value;
+    const phase = isThinkingLast() ? '思考中' : '正在流式生成';
+    return stage && stage !== '等待处理' ? `${stage} · ${phase}` : phase;
+  }
   return agentActivityText({
     subagents: chat.runningSubagents,
     toolCalls: chat.sessionToolCalls,
@@ -1881,6 +1907,16 @@ const TOOL_ICONS: Record<string, string> = {
   write_inbox_markdown: 'file-plus',
   convert_inbox_item: 'ai',
   add_inbox_file: 'file-plus',
+  // 收集箱流式转换管线阶段
+  inbox_stage_read: 'file',
+  inbox_stage_images: 'eye',
+  inbox_stage_title: 'pencil',
+  inbox_stage_write: 'file-plus',
+  inbox_stage_video_link: 'globe',
+  inbox_stage_video_fetch: 'activity',
+  inbox_stage_subtitle: 'book-open',
+  inbox_stage_asr: 'activity',
+  inbox_stage_prepare: 'clipboard',
   // dsh 原生工具：聊天抽屉与内置 Agent 工作台同一套工具面（v1.5.10 起）
   pwsh: 'wrench',
   bash: 'wrench',

@@ -116,7 +116,7 @@ const handlers: Record<string, JobHandler> = {
     // 转换链路（pdfjs / xlsx / mammoth / 模型客户端）只在任务真正开跑时加载
     const [
       { convertCapability, convertInboxItem },
-      { recordInboxConversionStep },
+      { recordInboxConversionStep, recordInboxStreamEvent },
     ] = await Promise.all([loadInboxConvert(), loadInboxConversation()]);
     // 视频（链接占位稿 / 音视频原件）走视频理解管线，其余仍走文档语义转换：
     // 两者产物位置与「入库」流程完全一致，只是内容来源不同。
@@ -124,6 +124,7 @@ const handlers: Record<string, JobHandler> = {
       const { convertVideoInboxItem } = await loadInboxVideo();
       const result = await convertVideoInboxItem(relPath, {
         signal: context.signal,
+        onStreamEvent: (event) => recordInboxStreamEvent(context.jobId, event),
         onProgress: (stage, detail) => {
           const progress =
             stage === '解析链接' ? 8
@@ -143,16 +144,19 @@ const handlers: Record<string, JobHandler> = {
         },
       });
       update({ stage: '写入结果', progress: 95, detail: result.derivedPath });
+      recordInboxConversionStep(context.jobId, '写入结果', result.derivedPath);
       return;
     }
     const result = await convertInboxItem(relPath, {
       signal: context.signal,
+      onStreamEvent: (event) => recordInboxStreamEvent(context.jobId, event),
       onProgress: (stage, detail) => {
         update({ stage, progress: stage === '读取原件' ? 15 : stage === '提炼文件名' ? 85 : 60, detail });
         recordInboxConversionStep(context.jobId, stage, detail);
       },
     });
     update({ stage: '写入结果', progress: 95, detail: result.derivedPath });
+    recordInboxConversionStep(context.jobId, '写入结果', result.derivedPath);
   },
 };
 

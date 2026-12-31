@@ -470,3 +470,51 @@ test('长文分段转换：第二段 prompt 注入上一段大纲上下文', asy
   assert.match(receivedUsers[0], /高保真整理模式/);
   assert.match(receivedUsers[1], /## 第一章 现状剖析/, '第二段必须携带上一段建立的标题大纲');
 });
+
+test('传入 onStreamEvent 时走 SSE 流式请求并实时回调思考与正文增量', async () => {
+  const rel = plant('流式报表.csv', '区域,出货量\n京津,128\n华东,256\n');
+  const streamEvents: import('./inboxConvert.js').InboxStreamEvent[] = [];
+  const encoder = new TextEncoder();
+  const fetchImpl = (async (_url: string, init: any) => {
+    const body = JSON.parse(init.body);
+    const sys = String(body.messages?.[0]?.content || '');
+    if (sys.includes('资料归档员')) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: '区域出货报表' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    assert.equal(body.stream, true, '有 onStreamEvent 时语义转换必须开启 stream: true');
+    const frames = [
+      `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: '核对两行数据' } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: '# 区域出货报表\n\n' } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: '| 区域 | 出货量 |\n| --- | --- |\n| 京津 | 128 |' }, finish_reason: 'stop' }] })}\n\n`,
+      'data: [DONE]\n\n',
+    ];
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const f of frames) controller.enqueue(encoder.encode(f));
+        controller.close();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+    });
+  }) as unknown as typeof fetch;
+
+  const result = await convertInboxItem(rel, {
+    fetchImpl,
+    config,
+    onStreamEvent: (event) => streamEvents.push(event),
+  });
+  assert.match(result.derivedPath, /区域出货报表\.md$/);
+  assert.equal(streamEvents[0]?.kind, 'segment-start');
+  assert.ok(streamEvents.some((e) => e.kind === 'reasoning-delta' && e.text === '核对两行数据'));
+  assert.ok(streamEvents.some((e) => e.kind === 'reasoning-end' && e.ms > 0));
+  assert.equal(
+    streamEvents.filter((e): e is Extract<typeof e, { kind: 'text-delta' }> => e.kind === 'text-delta').map((e) => e.text).join(''),
+    '# 区域出货报表\n\n| 区域 | 出货量 |\n| --- | --- |\n| 京津 | 128 |',
+  );
+  assert.equal(streamEvents[streamEvents.length - 1]?.kind, 'segment-end');
+});

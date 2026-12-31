@@ -173,3 +173,67 @@ test('没有关联会话的任务记录进度是空操作', () => {
   assert.doesNotThrow(() => conversation.recordInboxConversionStep(job, '获取视频', '已下载 1 MB'));
   assert.doesNotThrow(() => conversation.finishInboxConversation(job));
 });
+
+test('流式过程：建会话即带运行轮次，实时推送思考、正文与阶段卡，收口总结落在末尾', async () => {
+  const { subscribeRun } = await import('../assistant/events.js');
+  const job = makeJob();
+  const sessionId = conversation.createInboxConversation(job, '收集箱/京津区出货.xlsx');
+  const runs = repo.listRuns(sessionId);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].status, 'running');
+  const runId = runs[0].id;
+
+  const events: Array<{ event: string; data: any }> = [];
+  const unsub = subscribeRun(runId, (event, data) => events.push({ event, data }));
+  try {
+    conversation.recordInboxConversionStep(job, '读取原件');
+    conversation.recordInboxStreamEvent(job, {
+      kind: 'segment-start',
+      label: '表格保真提炼',
+      index: 1,
+      total: 2,
+    });
+    conversation.recordInboxStreamEvent(job, { kind: 'reasoning-delta', text: '先核对表头' });
+    conversation.recordInboxStreamEvent(job, { kind: 'reasoning-delta', text: '与日期口径' });
+    conversation.recordInboxStreamEvent(job, { kind: 'reasoning-end', ms: 420 });
+    conversation.recordInboxStreamEvent(job, { kind: 'text-delta', text: '| 区域 | 数量 |\n' });
+    conversation.recordInboxStreamEvent(job, { kind: 'text-delta', text: '| 京津 | 128 |' });
+    conversation.recordInboxStreamEvent(job, { kind: 'segment-end' });
+    conversation.recordInboxConversionStep(job, '提炼文件名', '根据转换正文提炼核心内容');
+
+    // 落盘前通过 flushInboxConversationBySession 刷新快照
+    conversation.flushInboxConversationBySession(sessionId);
+    const midSnap = repo.snapshot(sessionId)!;
+    assert.ok(midSnap.toolCalls.some((c) => c.name === 'inbox_stage_read' && c.status === 'completed'));
+    assert.ok(midSnap.toolCalls.some((c) => c.name === 'inbox_stage_title' && c.status === 'running'));
+
+    db.prepare(`UPDATE jobs SET status = 'done', detail = ? WHERE id = ?`)
+      .run('收集箱/转换结果/2026.12.31_京津区出货.md', job);
+    conversation.finishInboxConversation(job);
+  } finally {
+    unsub();
+  }
+
+  // SSE 推到了思考增量、正文增量、状态文本和完成信号
+  assert.ok(events.some((e) => e.event === 'delta' && e.data?.kind === 'reasoning' && e.data?.text === '先核对表头'));
+  assert.ok(events.some((e) => e.event === 'delta' && !e.data?.kind && e.data?.text === '| 京津 | 128 |'));
+  assert.ok(events.some((e) => e.event === 'status'));
+  assert.ok(events.some((e) => e.event === 'completed'));
+
+  // 落库消息顺序：用户 → 思考段 → 流式正文（带分段头）→ 终态完成消息（隐藏占位已清理）
+  const rows = messagesOf(sessionId);
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].role, 'user');
+  assert.equal(metaOf(rows[1]).kind, 'reasoning');
+  assert.equal(rows[1].content, '先核对表头与日期口径');
+  assert.equal(metaOf(rows[1]).ms, 420);
+  assert.equal(metaOf(rows[2]).inboxConversionStream, true);
+  assert.match(rows[2].content, /第 1\/2 段/);
+  assert.match(rows[2].content, /\| 京津 \| 128 \|/);
+  assert.equal(metaOf(rows[3]).inboxConversionFinal, true);
+  assert.match(rows[3].content, /收集箱\/转换结果\/2026\.12\.31_京津区出货\.md/);
+
+  const finalRun = repo.getRun(runId)!;
+  assert.equal(finalRun.status, 'completed');
+  assert.ok(repo.listToolCalls(sessionId).every((c) => c.status === 'completed'));
+});

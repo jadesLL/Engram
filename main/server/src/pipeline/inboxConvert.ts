@@ -7,6 +7,7 @@ import { emit } from '../lib/events.js';
 import { noteAppWrite } from '../lib/appWrites.js';
 import {
   completeText,
+  streamText,
   ModelOutputTruncatedError,
   ModelUnavailableError,
   type ChatMessage,
@@ -558,38 +559,71 @@ async function completeWithCandidates(
     fetchImpl?: typeof fetch;
     onProgress?: (stage: string, detail?: string) => void;
     stage?: string;
+    onTextDelta?: (text: string) => void;
+    onReasoningDelta?: (text: string) => void;
+    onReasoningEnd?: (ms: number) => void;
+    onFallback?: (detail: string) => void;
   },
 ): Promise<{ text: string; model: string }> {
+  const useStream = Boolean(options.onTextDelta || options.onReasoningDelta);
+  const runOne = async (config: AgentConfig): Promise<{ text: string; model: string }> => {
+    if (!useStream) {
+      return completeText(messages, {
+        maxTokens: options.maxTokens,
+        temperature: options.temperature,
+        signal: options.signal,
+        fetchImpl: options.fetchImpl,
+        config,
+      });
+    }
+    let reasoningStartAt = 0;
+    const closeReasoning = () => {
+      if (!reasoningStartAt) return;
+      const ms = Math.max(1, Date.now() - reasoningStartAt);
+      reasoningStartAt = 0;
+      options.onReasoningEnd?.(ms);
+    };
+    try {
+      return await streamText(messages, {
+        maxTokens: options.maxTokens,
+        temperature: options.temperature,
+        signal: options.signal,
+        fetchImpl: options.fetchImpl,
+        config,
+        onReasoningDelta: (chunk) => {
+          if (!reasoningStartAt) reasoningStartAt = Date.now();
+          options.onReasoningDelta?.(chunk);
+        },
+        onDelta: (chunk) => {
+          closeReasoning();
+          options.onTextDelta?.(chunk);
+        },
+      });
+    } finally {
+      closeReasoning();
+    }
+  };
+
   if (!candidates.length) {
-    return completeText(messages, {
-      maxTokens: options.maxTokens,
-      temperature: options.temperature,
-      signal: options.signal,
-      fetchImpl: options.fetchImpl,
-      config: { apiKey: '' } as AgentConfig,
-    });
+    return runOne({ apiKey: '' } as AgentConfig);
   }
   let lastError: unknown;
   for (let index = 0; index < candidates.length; index += 1) {
     const candidate = candidates[index];
     options.signal?.throwIfAborted();
     try {
-      return await completeText(messages, {
-        maxTokens: options.maxTokens,
-        temperature: options.temperature,
-        signal: options.signal,
-        fetchImpl: options.fetchImpl,
-        config: candidate.config,
-      });
+      return await runOne(candidate.config);
     } catch (error) {
       options.signal?.throwIfAborted();
       if (error instanceof ModelOutputTruncatedError || error instanceof ModelUnavailableError) throw error;
       lastError = error;
       if (index + 1 < candidates.length) {
+        const detail = `${candidate.label}（${candidate.config.model || '未命名模型'}）暂不可用，回退下一模型`;
         options.onProgress?.(
           options.stage || '语义转换',
-          `${candidate.label}（${candidate.config.model || '未命名模型'}）暂不可用，回退下一模型`,
+          detail,
         );
+        options.onFallback?.(detail);
       }
     }
   }
@@ -617,6 +651,15 @@ async function convertChunk(
   part?: { index: number; total: number }
 ): Promise<{ text: string; model: string }> {
   options.signal?.throwIfAborted();
+  const label = profileLabel(base.profile);
+  const stream = options.onStreamEvent;
+  stream?.({
+    kind: 'segment-start',
+    label,
+    index: base.index,
+    total: base.total,
+    ...(part ? { part } : {}),
+  });
   try {
     const result = await completeWithCandidates(
       buildMessages({ ...base, chunk, ...(part ? { part } : {}) }),
@@ -628,14 +671,36 @@ async function convertChunk(
         fetchImpl: options.fetchImpl,
         onProgress: options.onProgress,
         stage: '语义转换',
+        ...(stream
+          ? {
+              onReasoningDelta: (text) => stream({ kind: 'reasoning-delta', text }),
+              onReasoningEnd: (ms) => stream({ kind: 'reasoning-end', ms }),
+              onTextDelta: (text) => stream({ kind: 'text-delta', text }),
+              onFallback: (detail) => {
+                stream({ kind: 'segment-end' });
+                stream({ kind: 'note', text: detail });
+                stream({
+                  kind: 'segment-start',
+                  label,
+                  index: base.index,
+                  total: base.total,
+                  ...(part ? { part } : {}),
+                });
+              },
+            }
+          : {}),
       }
     );
+    stream?.({ kind: 'segment-end' });
     return { text: result.text.trim(), model: result.model };
   } catch (error) {
+    stream?.({ kind: 'segment-end' });
     if (!(error instanceof ModelOutputTruncatedError) || depth >= MAX_SPLIT_DEPTH) throw error;
     const halves = splitForRetry(chunk);
     if (halves.length < 2) throw error;
-    options.onProgress?.('语义转换', `第 ${base.index}/${base.total} 段输出被截断，拆成 ${halves.length} 小段重试`);
+    const retryNote = `第 ${base.index}/${base.total} 段输出被截断，拆成 ${halves.length} 小段重试`;
+    options.onProgress?.('语义转换', retryNote);
+    stream?.({ kind: 'note', text: retryNote });
     const texts: string[] = [];
     let model = '';
     for (let index = 0; index < halves.length; index += 1) {
@@ -676,10 +741,27 @@ function localDate(date = new Date()): string {
 export interface InboxConvertOptions {
   signal?: AbortSignal;
   onProgress?: (stage: string, detail?: string) => void;
+  /** 可选：接收转换过程的实时流式事件（分段起止、思考增量、正文增量、回退说明） */
+  onStreamEvent?: (event: InboxStreamEvent) => void;
   /** 仅供测试注入：模型请求与配置 */
   fetchImpl?: typeof fetch;
   config?: AgentConfig;
 }
+
+/** 收集箱语义转换 / 视频提炼对外发出的流式过程事件 */
+export type InboxStreamEvent =
+  | {
+      kind: 'segment-start';
+      label: string;
+      index?: number;
+      total?: number;
+      part?: { index: number; total: number };
+    }
+  | { kind: 'reasoning-delta'; text: string }
+  | { kind: 'reasoning-end'; ms: number }
+  | { kind: 'text-delta'; text: string }
+  | { kind: 'segment-end' }
+  | { kind: 'note'; text: string };
 
 /** 把调用方给的额外元数据拼成 frontmatter 行；键限中文/字母开头，值压成单行并截断，避免注入坏 YAML */
 function frontmatterExtras(input: Record<string, string> | undefined): string[] {

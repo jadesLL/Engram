@@ -4,12 +4,12 @@
     class="agent-pill"
     :class="{ 'above-beautify': editorAi.pillVisible }"
     type="button"
-    :aria-label="busy ? `${agentName} 正在回复，打开对话` : `${agentName} 已最小化，打开对话`"
+    :aria-label="busy ? (isConversion ? '收集箱正在转换，打开对话' : `${agentName} 正在回复，打开对话`) : `${agentName} 已最小化，打开对话`"
     @click="open"
   >
     <AppSpinner v-if="busy" :size="12" />
     <Icon v-else name="ai" :size="14" />
-    <span class="txt">{{ busy ? `${agentName} 回复中` : `${agentName} 已最小化` }}</span>
+    <span class="txt">{{ busy ? (isConversion ? '收集箱转换中' : `${agentName} 回复中`) : `${agentName} 已最小化` }}</span>
     <span class="detail">{{ busy ? detail : '点此继续对话' }}</span>
     <span v-if="liveRun" class="time">{{ elapsed }}</span>
     <span v-if="liveRun" class="go">查看</span>
@@ -53,6 +53,13 @@ const clock = ref(Date.now());
 let timer: number | undefined;
 
 const liveRun = computed(() => chat.currentRun);
+const isConversion = computed(() => {
+  const run = liveRun.value;
+  if (!run) return false;
+  return chat.messages.some(
+    (message) => message.runId === run.id && Number(message.metadata?.inboxConversionJobId) > 0
+  );
+});
 /** 是否有任意会话在跑（后台会话也算：本端没开抽屉也可能有活儿） */
 const busy = computed(() => chat.hasRunning);
 const hint = computed(

@@ -1,5 +1,5 @@
 import type { AgentConfig } from '../assistant/config.js';
-import { completeText, type ChatContentPart, type ChatMessage } from './modelClient.js';
+import { completeText, streamText, type ChatContentPart, type ChatMessage } from './modelClient.js';
 import {
   VIDEO_MAX_TOKENS,
   getVideoConfig,
@@ -30,6 +30,10 @@ export interface VideoCompleteOptions {
   maxTokens?: number;
   /** 测试/调用方显式指定模型；缺省读 dsh 配置 */
   model?: ResolvedVideoModel;
+  /** 可选：流式接收正文增量 */
+  onDelta?: (text: string) => void;
+  /** 可选：流式接收思考增量 */
+  onReasoningDelta?: (text: string) => void;
 }
 
 export interface VideoCompleteResult {
@@ -46,14 +50,21 @@ export async function completeVideo(
   const hint = videoConfigHint(getVideoConfig(), model);
   if (hint) throw new Error(hint);
   const messages: ChatMessage[] = [{ role: 'user', content: parts }];
-  const result = await completeText(messages, {
+  const common = {
     maxTokens: options.maxTokens ?? VIDEO_MAX_TOKENS,
     temperature: 0.2,
     signal: options.signal,
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs ?? 600_000,
     config: videoAgentConfig(model),
-  });
+  };
+  const result = options.onDelta || options.onReasoningDelta
+    ? await streamText(messages, {
+        ...common,
+        onDelta: options.onDelta,
+        onReasoningDelta: options.onReasoningDelta,
+      })
+    : await completeText(messages, common);
   return { text: result.text, model: result.model };
 }
 

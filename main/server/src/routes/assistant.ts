@@ -1,9 +1,13 @@
 import { FastifyInstance } from 'fastify';
+import fs from 'node:fs';
 import { requireAuth } from './auth.js';
 import { sse } from '../lib/sse.js';
+import { safeJoin } from '../lib/vault.js';
 import { saveChat } from '../lib/chat.js';
 import { subscribeRun } from '../assistant/events.js';
 import { AgentNotConfiguredError, cancelRun, isRunning, RunConflictError, submitMessage } from '../assistant/runner.js';
+import { cancelJob, enqueue } from '../jobs.js';
+import { attachInboxConversionRetry, flushInboxConversationBySession } from '../pipeline/inboxConversation.js';
 import { agentRuntimeStatus } from '../assistant/nativeRuntime.js';
 import { chatModelsPayload } from '../assistant/chatModels.js';
 import { AgentQuestionError, answerAgentQuestion } from '../assistant/questions.js';
@@ -266,7 +270,9 @@ export async function assistantRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/assistant/sessions/:id', async (req, reply) => {
-    const snap = repo.snapshot((req.params as any).id);
+    const sessionId = (req.params as any).id;
+    flushInboxConversationBySession(sessionId);
+    const snap = repo.snapshot(sessionId);
     if (!snap) return reply.code(404).send({ error: '会话不存在' });
     return snap;
   });
@@ -396,6 +402,7 @@ export async function assistantRoutes(app: FastifyInstance) {
 
     const channel = sse(reply);
     const unsubscribe = subscribeRun(runId, (event, data) => channel.send(event, data));
+    flushInboxConversationBySession(run.sessionId);
     const snap = repo.snapshot(run.sessionId);
     if (snap) channel.send('snapshot', snap);
     if (TERMINAL.includes(run.status)) channel.send('completed', {});
@@ -418,6 +425,20 @@ export async function assistantRoutes(app: FastifyInstance) {
     const runId = (req.params as any).id;
     const run = repo.getRun(runId);
     if (!run) return reply.code(404).send({ error: '运行不存在' });
+    const conversionJobId = Number(repo.runContext(runId)?.inboxConversionJobId || 0);
+    if (conversionJobId > 0) {
+      let stopped = false;
+      try {
+        const outcome = cancelJob(conversionJobId);
+        stopped = outcome.status === 'cancelled' || outcome.status === 'cancelling';
+      } catch {
+        stopped = false;
+      }
+      if (!stopped && !TERMINAL.includes(run.status)) {
+        repo.updateRun(runId, { status: 'cancelled' });
+      }
+      return { ok: true, stopped, released: [] };
+    }
     const stopped = await cancelRun(runId);
     if (!stopped && !TERMINAL.includes(run.status) && run.status !== 'queued') {
       // 进程不在本进程内（例如服务重启后残留）：直接落终态，避免一直挂 running。
@@ -432,6 +453,21 @@ export async function assistantRoutes(app: FastifyInstance) {
     const runId = (req.params as any).id;
     const run = repo.getRun(runId);
     if (!run) return reply.code(404).send({ error: '运行不存在' });
+    const existingContext = repo.runContext(run.id);
+    const conversionSource = typeof existingContext?.inboxConversionSource === 'string'
+      ? existingContext.inboxConversionSource
+      : '';
+    if (conversionSource) {
+      if (!fs.existsSync(safeJoin(conversionSource))) {
+        return reply.code(400).send({ error: '原件已不存在，无法重新转换' });
+      }
+      const jobId = enqueue('inbox_convert', { path: conversionSource }, { dedupeRecent: false });
+      if (!jobId) {
+        return reply.code(409).send({ error: '这份原件已在转换队列中' });
+      }
+      const next = attachInboxConversionRetry(run.sessionId, jobId, conversionSource);
+      return reply.code(202).send({ run: next, queued: false });
+    }
     const message = repo.getMessage(run.userMessageId);
     if (!message) return reply.code(400).send({ error: '原消息已不存在' });
     let context: InterfaceContext | undefined;
