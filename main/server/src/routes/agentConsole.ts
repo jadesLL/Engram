@@ -40,6 +40,14 @@ import { markAgentProviderDeleted, mirrorAgentModelConfig } from '../sync/agentM
 const API_PROTOCOLS: ModelWireApi[] = ['openai-completions', 'openai-responses', 'anthropic-messages'];
 const SERVER_STARTED_AT = Date.now();
 const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/** 模型级 token 上限（上下文窗口 / 最大输出）：只接受有限正数，空值/非法值视为未设置；上限 10M */
+function positiveTokenLimit(value: unknown): number | undefined {
+  const parsed = typeof value === 'number'
+    ? value
+    : (typeof value === 'string' && value.trim() ? Number(value) : Number.NaN);
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  return Math.min(Math.round(parsed), 10_000_000);
+}
 
 let configRevision = 1;
 function bumpRevision(): number {
@@ -91,6 +99,8 @@ function modelsPayload() {
       models: p.models.map((m) => ({
         id: m.id,
         name: m.name || m.id,
+        ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
+        ...(typeof m.maxTokens === 'number' && m.maxTokens > 0 ? { maxTokens: m.maxTokens } : {}),
         ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
       })),
       revision: configRevision,
@@ -364,7 +374,7 @@ function advancedPayload() {
   };
 }
 
-async function discoverOpenAiModels(baseURL: string, apiKey: string): Promise<Array<{ id: string; name: string }>> {
+async function discoverOpenAiModels(baseURL: string, apiKey: string): Promise<Array<{ id: string; name: string; contextWindow?: number; maxTokens?: number }>> {
   const clean = baseURL.trim().replace(/\/+$/, '');
   if (!clean) throw new Error('请先填写提供商 Base URL');
   const url = /\/models$/i.test(clean) ? clean : `${clean}/models`;
@@ -384,7 +394,20 @@ async function discoverOpenAiModels(baseURL: string, apiKey: string): Promise<Ar
       const name = typeof item === 'object' && typeof item?.display_name === 'string' && item.display_name.trim()
         ? item.display_name.trim()
         : id;
-      return { id, name };
+      const record = item && typeof item === 'object' ? item as Record<string, unknown> : {};
+      const topProvider = record.top_provider && typeof record.top_provider === 'object'
+        ? record.top_provider as Record<string, unknown>
+        : {};
+      const contextWindow = positiveTokenLimit(record.contextWindow ?? record.context_window ?? record.context_length);
+      const maxTokens = positiveTokenLimit(
+        record.maxTokens ?? record.max_tokens ?? record.max_completion_tokens ?? topProvider.max_completion_tokens
+      );
+      return {
+        id,
+        name,
+        ...(contextWindow != null ? { contextWindow } : {}),
+        ...(maxTokens != null ? { maxTokens } : {}),
+      };
     })
     .filter((m) => m.id)
     .slice(0, 200);
@@ -501,11 +524,17 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
     const models = Array.isArray(body.models)
       ? body.models
           .filter((m: any) => m && typeof m.id === 'string' && m.id.trim())
-          .map((m: any) => ({
-            id: m.id.trim(),
-            name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : m.id.trim(),
-            ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
-          }))
+          .map((m: any) => {
+            const contextWindow = positiveTokenLimit(m.contextWindow);
+            const maxTokens = positiveTokenLimit(m.maxTokens);
+            return {
+              id: m.id.trim(),
+              name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : m.id.trim(),
+              ...(contextWindow != null ? { contextWindow } : {}),
+              ...(maxTokens != null ? { maxTokens } : {}),
+              ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
+            };
+          })
       : existing?.models ?? [];
 
     const apiRaw = typeof body.api === 'string' ? body.api.trim() : (existing?.api || 'openai-completions');

@@ -312,7 +312,7 @@
         <div class="field-block">
           <div class="block-head">
             <span class="block-title">模型</span>
-            <span class="faint small">{{ editingProvider ? '至少一个；模型 ID 由提供商规定' : '至少一个；保存后可再用「获取可用模型」' }}</span>
+            <span class="faint small">{{ editingProvider ? '至少一个；每个模型可单独设置窗口与输出上限' : '至少一个；保存后可再用「获取可用模型」' }}</span>
             <button
               class="btn small block-action"
               type="button"
@@ -324,31 +324,61 @@
             </button>
           </div>
           <div class="model-rows">
-            <div v-for="row in providerModels" :key="row.key" class="model-row two-col">
-              <input v-model="row.id" placeholder="模型 ID" aria-label="模型 ID" spellcheck="false" :disabled="savingProvider" />
-              <input v-model="row.name" placeholder="显示名称" aria-label="显示名称" :disabled="savingProvider" />
-              <div class="modality-chips" role="group" :aria-label="row.id ? row.id + ' 的输入类型' : '输入类型'">
-                <label
-                  v-for="option in MODEL_INPUT_OPTIONS"
-                  :key="option.value"
-                  class="modality-chip"
-                  :class="{ checked: row.input.includes(option.value), 'is-disabled': savingProvider }"
-                >
+            <div v-for="row in providerModels" :key="row.key" class="model-entry">
+              <div class="model-entry-main">
+                <input v-model="row.id" placeholder="模型 ID" aria-label="模型 ID" spellcheck="false" :disabled="savingProvider" />
+                <input v-model="row.name" placeholder="显示名称" aria-label="显示名称" :disabled="savingProvider" />
+                <button class="btn icon" type="button" aria-label="删除模型" :disabled="savingProvider" @click="removeProviderModel(row.key)">
+                  <Icon name="trash" :size="14" />
+                </button>
+              </div>
+              <div class="model-entry-limits">
+                <label class="model-limit-field">
+                  <span>上下文窗口（Token）</span>
                   <input
-                    type="checkbox"
-                    :checked="row.input.includes(option.value)"
+                    v-model="row.contextWindow"
+                    type="number"
+                    min="0"
+                    step="1024"
+                    placeholder="留空用全局默认（128K）"
+                    aria-label="自定义模型上下文窗口"
                     :disabled="savingProvider"
-                    @change="toggleModality($event, row.input, option.value)"
                   />
-                  <span>{{ option.label }}</span>
+                </label>
+                <label class="model-limit-field">
+                  <span>最大输出 token</span>
+                  <input
+                    v-model="row.maxTokens"
+                    type="number"
+                    min="0"
+                    step="1024"
+                    placeholder="留空默认 8192"
+                    aria-label="自定义模型最大输出 token"
+                    :disabled="savingProvider"
+                  />
                 </label>
               </div>
-              <button class="btn icon" type="button" aria-label="删除模型" :disabled="savingProvider" @click="removeProviderModel(row.key)">
-                <Icon name="trash" :size="14" />
-              </button>
+              <div class="model-entry-inputs">
+                <div class="modality-chips" role="group" :aria-label="row.id ? row.id + ' 的输入类型' : '输入类型'">
+                  <label
+                    v-for="option in MODEL_INPUT_OPTIONS"
+                    :key="option.value"
+                    class="modality-chip"
+                    :class="{ checked: row.input.includes(option.value), 'is-disabled': savingProvider }"
+                  >
+                    <input
+                      type="checkbox"
+                      :checked="row.input.includes(option.value)"
+                      :disabled="savingProvider"
+                      @change="toggleModality($event, row.input, option.value)"
+                    />
+                    <span>{{ option.label }}</span>
+                  </label>
+                </div>
+              </div>
             </div>
           </div>
-          <p class="faint small modality-hint">勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。</p>
+          <p class="faint small modality-hint">上下文窗口留空时使用「搜索与工具 → 推理循环与上下文治理」里的默认窗口；最大输出 token 留空时默认 8192。勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。</p>
           <div class="row-actions">
             <button class="btn small" type="button" :disabled="savingProvider" @click="addProviderModel">+ 添加模型</button>
           </div>
@@ -656,6 +686,10 @@ interface ModelRow {
   key: number;
   id: string;
   name: string;
+  /** 单模型上下文窗口（token）；空串 = 用全局默认上下文窗口 */
+  contextWindow: string;
+  /** 单模型最大输出 token；空串 = 用运行时默认（8192） */
+  maxTokens: string;
   /** pi-ai 提供者的 input 字段；界面至少保留一种 */
   input: ModelInputModality[];
 }
@@ -681,6 +715,11 @@ const protocolOptions = computed<SelectOption[]>(() => {
 
 function protocolLabel(api: string): string {
   return PROTOCOL_LABELS[api] || api || '未指定协议';
+}
+
+function positiveLimitOf(value: string): number | null {
+  const parsed = Number(value);
+  return value.trim() && Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null;
 }
 
 const declaredProviderOptions = computed(() => data.value.declaredProviders.map((item) => ({
@@ -710,10 +749,12 @@ function openProviderModal(provider?: CustomProviderPayload): void {
       key: index + 1,
       id: model.id,
       name: model.name,
+      contextWindow: model.contextWindow ? String(model.contextWindow) : '',
+      maxTokens: model.maxTokens ? String(model.maxTokens) : '',
       // 旧条目没有 input：按「文本 + 图片」回填，避免保存时把已有图片能力意外关掉
       input: model.input?.length ? [...model.input] : ['text', 'image'],
     }))
-    : [{ key: 1, id: '', name: '', input: ['text', 'image'] }];
+    : [{ key: 1, id: '', name: '', contextWindow: '', maxTokens: '', input: ['text', 'image'] }];
   rowSeq = Math.max(rowSeq, providerModels.value.length);
   providerApiKey.value = '';
   providerMode.value = 'custom';
@@ -728,7 +769,7 @@ function closeProviderModal(): void {
 
 function addProviderModel(): void {
   rowSeq += 1;
-  providerModels.value.push({ key: rowSeq, id: '', name: '', input: ['text', 'image'] });
+  providerModels.value.push({ key: rowSeq, id: '', name: '', contextWindow: '', maxTokens: '', input: ['text', 'image'] });
 }
 
 function removeProviderModel(key: number): void {
@@ -744,10 +785,14 @@ async function saveProvider(): Promise<void> {
   const models: CustomProviderModelEntry[] = providerModels.value
     .map((row) => {
       const modelId = row.id.trim();
+      const contextWindow = positiveLimitOf(row.contextWindow);
+      const maxTokens = positiveLimitOf(row.maxTokens);
       const input = normalizeInputModalities(row.input);
       return {
         id: modelId,
         name: row.name.trim() || modelId,
+        ...(contextWindow != null ? { contextWindow } : {}),
+        ...(maxTokens != null ? { maxTokens } : {}),
         ...(input.length ? { input } : {}),
       };
     })
@@ -804,7 +849,12 @@ async function discoverProviderModels(): Promise<void> {
       apiKey: providerApiKey.value.trim() || undefined,
     });
     const discovered = (Array.isArray(result?.models) ? result.models : [])
-      .map((model) => ({ id: String(model?.id ?? '').trim(), name: String(model?.name ?? '').trim() }))
+      .map((model) => ({
+        id: String(model?.id ?? '').trim(),
+        name: String(model?.name ?? '').trim(),
+        contextWindow: positiveLimitOf(String(model?.contextWindow ?? '')),
+        maxTokens: positiveLimitOf(String(model?.maxTokens ?? '')),
+      }))
       .filter((model) => Boolean(model.id));
     if (!discovered.length) {
       notify.info('没有获取到可用模型，请检查 API 地址与密钥');
@@ -815,10 +865,19 @@ async function discoverProviderModels(): Promise<void> {
       const existing = providerModels.value.find((row) => row.id.trim() === model.id);
       if (existing) {
         if (!existing.name.trim()) existing.name = model.name || model.id;
+        if (!existing.contextWindow.trim() && model.contextWindow != null) existing.contextWindow = String(model.contextWindow);
+        if (!existing.maxTokens.trim() && model.maxTokens != null) existing.maxTokens = String(model.maxTokens);
         continue;
       }
       rowSeq += 1;
-      providerModels.value.push({ key: rowSeq, id: model.id, name: model.name || model.id, input: ['text', 'image'] });
+      providerModels.value.push({
+        key: rowSeq,
+        id: model.id,
+        name: model.name || model.id,
+        contextWindow: model.contextWindow != null ? String(model.contextWindow) : '',
+        maxTokens: model.maxTokens != null ? String(model.maxTokens) : '',
+        input: ['text', 'image'],
+      });
       added += 1;
     }
     notify.success(added ? `已添加 ${added} 个可用模型` : '模型目录已包含全部可用模型');
@@ -1072,12 +1131,52 @@ function handleMutationError(error: unknown): void {
   gap: 8px;
   align-items: center;
 }
-.model-row.two-col {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(120px, auto) 32px;
-}
 .model-row input {
   min-width: 0;
   font-size: var(--fs-small);
+}
+.model-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+}
+.model-entry-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 32px;
+  gap: 8px;
+  align-items: center;
+}
+.model-entry-main input {
+  min-width: 0;
+  font-size: var(--fs-small);
+}
+.model-entry-limits {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.model-limit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 150px;
+  min-width: 0;
+  color: var(--text-faint);
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+}
+.model-limit-field input {
+  width: 100%;
+  min-width: 0;
+  font-size: var(--fs-small);
+}
+.model-entry-inputs {
+  min-width: 0;
 }
 
 /* 输入类型勾选（文本 / 图片）：胶囊式 checkbox，窄屏可换行 */
@@ -1246,12 +1345,6 @@ function handleMutationError(error: unknown): void {
   .model-row .modality-chips {
     grid-column: 1;
   }
-  .model-row.two-col {
-    grid-template-columns: minmax(0, 1fr) 32px;
-  }
-  .model-row.two-col input:nth-child(2) {
-    grid-column: 1 / -1;
-  }
   .provider-row,
   .recommended-head {
     flex-direction: column;
@@ -1259,6 +1352,24 @@ function handleMutationError(error: unknown): void {
   .provider-actions {
     width: 100%;
     flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 600px) {
+  .model-entry-main {
+    grid-template-columns: minmax(0, 1fr) 32px;
+  }
+  .model-entry-main input:nth-child(1) {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .model-entry-main input:nth-child(2) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .model-entry-main .btn.icon {
+    grid-column: 2;
+    grid-row: 1;
   }
 }
 

@@ -52,7 +52,7 @@ interface SyncedAgentModelConfig {
     api?: string;                 // 默认 openai-completions
     baseURL?: string;
     apiKeyEnv?: string;           // 缺省 = <ID>_API_KEY
-    models: Array<{ id: string; name?: string; contextWindow?: number; input?: string[] }>;
+    models: Array<{ id: string; name?: string; contextWindow?: number; maxTokens?: number; input?: string[] }>;
   }>;
   /** 默认模型：历史字段，**不参与同步**（解析时一律清空、写回时不碰 agent-default-model） */
   default: { provider: string; model: string; reasoningEffort?: string };

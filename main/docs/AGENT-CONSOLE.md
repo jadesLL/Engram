@@ -54,8 +54,8 @@ Engram 原生进程内引擎（assistant/nativeRuntime.ts）
 | GET | `/api/agent-console/models` | 归一化模型视图：默认模型、DeepSeek 官方卡、自定义提供商、可添加的声明式提供商、协议列表 |
 | PUT | `/api/agent-console/models/default` | 保存默认模型（provider/model[/reasoningEffort]，带 expectedRevision） |
 | PUT | `/api/agent-console/models/official` | 保存 DeepSeek 官方 Key / API 地址 / 模型目录 / 最大输出 token |
-| PUT/DELETE | `/api/agent-console/models/providers/:id` | 新增/编辑/删除第三方或自定义提供商（含密钥） |
-| POST | `/api/agent-console/models/discover` | 调 `llm/discoverModels` 探测可用模型 |
+| PUT/DELETE | `/api/agent-console/models/providers/:id` | 新增/编辑/删除第三方或自定义提供商（含密钥与按模型 `contextWindow` / `maxTokens` / `input`） |
+| POST | `/api/agent-console/models/discover` | 拉取可用模型（网关返回 `context_length` / `context_window` / `max_tokens` 等元数据时一并预填） |
 | GET | `/api/agent-console/plugins` | 插件卡（子智能体/网页搜索/Agent 循环/终端）+ 实验性插件 + 插件清单 |
 | PATCH | `/api/agent-console/plugins/config/:cardKey` | 保存某个内置插件配置卡（web-search 的开关与动态字段在服务端归一化） |
 | PATCH | `/api/agent-console/plugins/toggle` | 实验性插件/插件包开关（setBundleEnabled / setPluginEnabled） |
@@ -67,6 +67,8 @@ Engram 原生进程内引擎（assistant/nativeRuntime.ts）
 | GET | `/api/agent-console/settings/:ns` | 兜底：按 namespace 读原始设置视图（schema+value+revision） |
 
 所有写接口都带 `expectedRevision`（读视图里返回），DSH 报修改冲突时 BFF 映射为 409，页面刷新后重试。
+
+**自定义模型的窗口与输出预算**：每个自定义提供商模型的 `contextWindow`（上下文窗口）与 `maxTokens`（最大输出 token）均可按模型单独设置，留空则分别回退到「推理循环与上下文治理 → 默认上下文窗口」（默认 128000）和运行时默认输出预算（8192）。两字段在 SQLite 真源（`native_agent_models`）、控制台读写接口、前端归一化与 `agent_model_config` 同步/YAML 解析中全程保留；聊天流式请求在 OpenAI Chat、OpenAI Responses、Anthropic Messages 三种协议下分别用它们作为窗口预算与 `max_tokens` / `max_output_tokens` 默认值。
 
 ## 手机端（Android）：经中枢窄代理远程配置（v1.5.1）
 
@@ -136,7 +138,7 @@ dsh 0.2.x（含 0.2.2）的 SDK 会话不读它。
 > 用户确认后，把「内置 Agent 控制台 → 模型」里的提供商 / 官方 DeepSeek 配置 / 相关 API Key 纳入多端同步的**设置**分类，视频理解随之在每端可用。完整契约见 [`AGENT-MODEL-SYNC.md`](./AGENT-MODEL-SYNC.md)。
 > **2026-11-29 起**：默认模型（`agent-default-model`）与对话模型不再同步——各端自己选默认模型，对话里切换的模型只存本机会话行。
 
-- **同步什么**：自定义提供商（`llm-pi-ai` 的 `config.providers.*`：displayName / api / baseURL / apiKeyEnv / models）、官方 DeepSeek 配置（`llm-deepseek` 的 apiKeyEnv / baseURL / maxTokens / models），以及**只被这些提供商引用到的** Key（`.credentials.yaml` 的 `refs`）。**默认模型不同步**（每端按自己的控制台选择跑）；插件 / Agent 预设 / 权限模式 / dsh 的其它凭据仍各端自配。
+- **同步什么**：自定义提供商（`llm-pi-ai` 的 `config.providers.*`：displayName / api / baseURL / apiKeyEnv / models[含 id / name / contextWindow / maxTokens / input]）、官方 DeepSeek 配置（`llm-deepseek` 的 apiKeyEnv / baseURL / maxTokens / models），以及**只被这些提供商引用到的** Key（`.credentials.yaml` 的 `refs`）。**默认模型不同步**（每端按自己的控制台选择跑）；插件 / Agent 预设 / 权限模式 / dsh 的其它凭据仍各端自配。
 - **走哪条管道**：偏好项 `agent_model_config`（JSON 字符串，`version: 1`），归属「设置」分类——设置 → 多端同步 → 同步内容 里关掉「设置」就不再收发；分类开关按设备保存。`video_config` 的开关同样登记进偏好项，两端开着视频理解才一致。
 - **合并口径：并集 + 删除墓碑**。本机独有内容保留；同 provider id / 同 Key 引用远端胜；official 只在远端有值时才覆盖；`default` 恒为空（不同步，旧载荷里的 default 也会被丢弃）。**删除提供商跨端生效**：在模型面板删除提供商时，BFF 先写墓碑（`removedProviders[id]`）再镜像，其它端收到后会把该提供商连同它专用的 Key 一起移除；本机重新添加同 id 提供商后墓碑作废。只删单个 Key、保留提供商的操作仍不存在（界面只提供删除整个提供商）。应用远端后把合并结果写回同一偏好项，并用 digest（设置 `agent_model_sync_digest`）抑制回声——只有「合并结果与远端不同」时才回推一次，收敛即停。注意：群组里未升级的一端仍会按并集把它还持有的提供商推回来，删除语义要各端都更新后才完整。
 - **写入本机的方式**：不在同步回调里起 dsh，直接改它读的两个文件——`profiles/web/cordis.patch.yml`（只动 `llm-pi-ai` / `llm-deepseek` 两个顶层条目，其余条目 / 注释 / 缩进逐字保留；**不碰 `agent-default-model`**）与 `.credentials.yaml`（只重写顶层 `refs:` 段），写前各留一份 `*.engram-bak`。写完若控制台在跑就重启它；聊天运行时按配置指纹变化在下一轮自动重开。写失败不打断同步轮：payload 暂存设置 `agent_model_sync_pending`，下次启动 / 读取 / 保存时重试。

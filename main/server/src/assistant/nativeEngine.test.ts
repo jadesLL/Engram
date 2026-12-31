@@ -122,6 +122,55 @@ test('llmStream (anthropic-messages)：支持 thinking、text 与 tool_use 流�
   assert.equal(result.usage?.outputTokens, 80);
 });
 
+test('llmStream：自定义端点 maxTokens 透传到三种协议请求体，显式 options.maxTokens 优先，未配置回退 8192', async () => {
+  const bodies: Array<Record<string, any>> = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    bodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, any>);
+    const url = String(input);
+    if (url.endsWith('/responses')) {
+      return sseResponse(['event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n']);
+    }
+    if (url.endsWith('/messages')) {
+      return sseResponse(['event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}\n\n']);
+    }
+    return sseResponse([
+      'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+      'data: [DONE]\n\n',
+    ]);
+  };
+
+  for (const [api, baseUrl, field] of [
+    ['openai-completions', 'https://gw.example/v1', 'max_tokens'],
+    ['anthropic-messages', 'https://anthropic.example', 'max_tokens'],
+    ['openai-responses', 'https://gw.example/v1', 'max_output_tokens'],
+  ] as const) {
+    const endpoint: ResolvedAgentEndpoint = {
+      ...baseEndpoint,
+      api,
+      baseUrl,
+      model: 'custom-model',
+      maxTokens: 16384,
+    };
+    await streamLlmStep({ endpoint, messages: [{ role: 'user', content: 'hi' }], fetchImpl: fakeFetch });
+    assert.equal(bodies[bodies.length - 1][field], 16384, `${api} 请求体 ${field} 应使用 endpoint.maxTokens`);
+  }
+
+  await streamLlmStep({
+    endpoint: { ...baseEndpoint, maxTokens: 16384 },
+    messages: [{ role: 'user', content: 'hi' }],
+    maxTokens: 2048,
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(bodies[bodies.length - 1].max_tokens, 2048, '调用方显式传入的 maxTokens 优先');
+
+  await streamLlmStep({
+    endpoint: { ...baseEndpoint, maxTokens: undefined },
+    messages: [{ role: 'user', content: 'hi' }],
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(bodies[bodies.length - 1].max_tokens, 8192, '未配置 maxTokens 时默认 8192');
+});
+
 test('webTools：SSRF 防护、HTML 提取与免 Key 公共搜索解析', async () => {
   assert.equal(isBlockedFetchHost('127.0.0.1'), true);
   assert.equal(isBlockedFetchHost('169.254.169.254'), true);

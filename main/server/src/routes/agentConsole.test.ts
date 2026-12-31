@@ -81,12 +81,19 @@ test('原生控制台状态常驻就绪且可直接读写模型与联网搜索�
       api: 'openai-completions',
       baseURL: 'https://api.example.com/v1',
       apiKey: 'sk-custom-456',
-      models: [{ id: 'gpt-4.1', name: 'GPT-4.1', input: ['text', 'image'] }],
+      models: [
+        { id: 'gpt-4.1', name: 'GPT-4.1', contextWindow: 256000, maxTokens: 16384, input: ['text', 'image'] },
+        { id: 'bad-limits', name: '坏上限', contextWindow: -5, maxTokens: 'not-a-number', input: ['text'] },
+      ],
     },
   });
   assert.equal(added.statusCode, 200);
   const custom = added.json().customProviders.find((p: any) => p.id === 'my-gateway');
   assert.equal(custom?.apiKeyConfigured, true);
+  assert.equal(custom?.models[0].contextWindow, 256000, '自定义模型上下文窗口必须在读视图返回');
+  assert.equal(custom?.models[0].maxTokens, 16384, '自定义模型最大输出 token 必须在读视图返回');
+  assert.equal('contextWindow' in custom.models[1], false, '非法上下文窗口不写入模型目录');
+  assert.equal('maxTokens' in custom.models[1], false, '非法最大输出 token 不写入模型目录');
 
   const def = await app.inject({
     method: 'PUT',
@@ -97,6 +104,33 @@ test('原生控制台状态常驻就绪且可直接读写模型与联网搜索�
   assert.equal(def.statusCode, 200);
   assert.equal(def.json().default.provider, 'my-gateway');
   assert.equal(def.json().default.model, 'gpt-4.1');
+
+  // 运行时端点解析：自定义模型声明的上下文窗口与最大输出 token 真正进入聊天请求预算
+  const { resolveNativeModelEndpoint } = await import('../assistant/nativeConfig.js');
+  const resolved = resolveNativeModelEndpoint();
+  assert.equal(resolved?.model, 'gpt-4.1');
+  assert.equal(resolved?.contextWindow, 256000, '运行时应使用自定义模型声明的上下文窗口');
+  assert.equal(resolved?.maxTokens, 16384, '运行时应使用自定义模型声明的最大输出 token');
+
+  // 清空（提交时不带字段）后恢复默认：不残留旧覆盖值
+  const cleared = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/providers/my-gateway',
+    headers: authHeaders(),
+    payload: {
+      displayName: '我的网关',
+      api: 'openai-completions',
+      baseURL: 'https://api.example.com/v1',
+      models: [{ id: 'gpt-4.1', name: 'GPT-4.1', input: ['text'] }],
+    },
+  });
+  assert.equal(cleared.statusCode, 200);
+  const clearedModel = cleared.json().customProviders.find((p: any) => p.id === 'my-gateway').models[0];
+  assert.equal('contextWindow' in clearedModel, false);
+  assert.equal('maxTokens' in clearedModel, false);
+  const clearedEndpoint = resolveNativeModelEndpoint();
+  assert.equal(clearedEndpoint?.contextWindow, 0, '未声明窗口时回到运行时默认兜底');
+  assert.equal(clearedEndpoint?.maxTokens, undefined, '未声明 maxTokens 时回到 llmStream 默认 8192');
 
   // 联网搜索配置读写
   const webPatch = await app.inject({

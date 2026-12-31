@@ -181,10 +181,14 @@ function normalizeCustomProvider(value: unknown) {
         const model = record(item);
         const modelId = trimmed(model.id);
         if (!modelId) return null;
+        const contextWindow = optionalNumber(model.contextWindow);
+        const maxTokens = optionalNumber(model.maxTokens);
         const input = normalizeInputModalities(model.input);
         return {
           id: modelId,
           name: trimmed(model.name) || modelId,
+          ...(contextWindow != null && contextWindow > 0 ? { contextWindow: Math.trunc(contextWindow) } : {}),
+          ...(maxTokens != null && maxTokens > 0 ? { maxTokens: Math.trunc(maxTokens) } : {}),
           ...(input.length ? { input } : {}),
         };
       })

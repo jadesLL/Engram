@@ -203,6 +203,56 @@ test('readAgentModelConfig：块状 refs 也能读；读不到文件时返回空
   assert.equal(hasAgentModelConfig(missing), false);
 });
 
+test('自定义模型的 contextWindow / maxTokens 在归一化、合并与 YAML 写回解析间完整保留', () => {
+  const normalized = normalizeAgentModelConfig({
+    version: 1,
+    official: {},
+    providers: {
+      gateway: {
+        displayName: '自定义网关',
+        api: 'openai-completions',
+        baseURL: 'https://gw.example/v1',
+        apiKeyEnv: 'GATEWAY_API_KEY',
+        models: [
+          { id: 'long-model', name: '长窗口', contextWindow: 512000, maxTokens: 32768, input: ['text', 'image'] },
+          { id: 'fallback-limits', name: '用默认', contextWindow: 0, maxTokens: -1 },
+        ],
+      },
+    },
+    default: { provider: '', model: '' },
+    keys: { GATEWAY_API_KEY: 'sk-gw' },
+  }) as SyncedAgentModelConfig;
+  assert.ok(normalized);
+  assert.deepEqual(normalized.providers.gateway.models[0], {
+    id: 'long-model',
+    name: '长窗口',
+    contextWindow: 512000,
+    maxTokens: 32768,
+    input: ['text', 'image'],
+  });
+  assert.deepEqual(normalized.providers.gateway.models[1], { id: 'fallback-limits', name: '用默认' });
+
+  const merged = mergeAgentModelConfig(normalized, normalized);
+  assert.equal(merged.providers.gateway.models[0].contextWindow, 512000);
+  assert.equal(merged.providers.gateway.models[0].maxTokens, 32768);
+
+  const nextPatch = applyAgentModelConfigToPatch('', normalized);
+  assert.match(nextPatch, /contextWindow: 512000/);
+  assert.match(nextPatch, /maxTokens: 32768/);
+
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-agent-model-limits-'));
+  try {
+    fs.mkdirSync(path.dirname(patchPath(target)), { recursive: true });
+    fs.writeFileSync(patchPath(target), nextPatch, 'utf8');
+    const parsed = readAgentModelConfig(target);
+    assert.equal(parsed.providers.gateway.models[0].contextWindow, 512000);
+    assert.equal(parsed.providers.gateway.models[0].maxTokens, 32768);
+    assert.equal(parsed.providers.gateway.models[1].maxTokens, undefined);
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+});
+
 test('readAgentModelConfig：凭据文件缺 ref 时回退同名环境变量（与 resolveVideoModel 同口径）', () => {
   const envHome = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-agent-model-env-'));
   try {

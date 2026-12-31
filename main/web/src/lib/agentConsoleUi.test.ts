@@ -433,6 +433,38 @@ test('ModelsPanel：DeepSeek 与自定义提供商融合为同一卡片，优先
   assert.ok(recIndex > 0 && customIndex > recIndex, 'DeepSeek 推荐项必须排在自定义提供商列表之前');
 });
 
+test('normalizeModels：自定义模型的 contextWindow 与 maxTokens 在客户端归一化时不被滤掉', () => {
+  const models = normalizeModels({
+    customProviders: [{
+      id: 'my-gw',
+      models: [
+        { id: 'm1', name: 'M1', contextWindow: 256000.7, maxTokens: '16384' },
+        { id: 'm2', name: 'M2', contextWindow: 0, maxTokens: -5 },
+        { id: 'm3', name: 'M3' },
+      ],
+    }],
+  });
+  const list = models.customProviders[0]?.models ?? [];
+  assert.deepEqual(list[0], { id: 'm1', name: 'M1', contextWindow: 256000, maxTokens: 16384 });
+  assert.deepEqual(list[1], { id: 'm2', name: 'M2' });
+  assert.deepEqual(list[2], { id: 'm3', name: 'M3' });
+});
+
+test('ModelsPanel：自定义提供商模型行可配置上下文窗口与最大输出并在保存/回填时保留', () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const src = fs.readFileSync(path.resolve(here, '..', 'components', 'agentConsole', 'ModelsPanel.vue'), 'utf8');
+  assert.match(src, /v-model="row\.contextWindow"/, '自定义模型行缺少上下文输入框');
+  assert.match(src, /v-model="row\.maxTokens"/, '自定义模型行缺少最大输出 token 输入框');
+  assert.match(src, /aria-label="自定义模型上下文窗口"/);
+  assert.match(src, /aria-label="自定义模型最大输出 token"/);
+  assert.match(src, /contextWindow: model\.contextWindow \? String\(model\.contextWindow\) : ''/);
+  assert.match(src, /maxTokens: model\.maxTokens \? String\(model\.maxTokens\) : ''/);
+  assert.match(src, /const contextWindow = positiveLimitOf\(row\.contextWindow\);/);
+  assert.match(src, /const maxTokens = positiveLimitOf\(row\.maxTokens\);/);
+  assert.match(src, /\.\.\.\(contextWindow != null \? \{ contextWindow \} : \{\}\)/);
+  assert.match(src, /\.\.\.\(maxTokens != null \? \{ maxTokens \} : \{\}\)/);
+});
+
 test('PluginsPanel：搜索与引擎配置行按钮覆盖全局胶囊圆角，统一使用发丝状态环', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const raw = fs.readFileSync(path.resolve(here, '..', 'components', 'agentConsole', 'PluginsPanel.vue'), 'utf8');

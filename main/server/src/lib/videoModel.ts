@@ -38,6 +38,8 @@ export interface DshProviderModel {
   name?: string;
   /** 上下文窗口（dsh 设置页可填；只读解析，写回时按原样保留） */
   contextWindow?: number;
+  /** 单模型最大输出 token（dsh 设置页可填；只读解析，写回时按原样保留） */
+  maxTokens?: number;
   /** pi-ai 的输入能力字段 `input`（text / image / …）；与官方 inputModalities 同义、字段名不同 */
   input?: string[];
   /** 官方 DeepSeek 模型条目的输入能力字段名 */
@@ -212,9 +214,12 @@ export function parseDshProviders(patchText: string): DshProvider[] {
               const rawValue = field[2];
               if (fieldKey === 'name') {
                 last.name = unquoteScalar(rawValue);
-              } else if (fieldKey === 'contextWindow') {
+              } else if (fieldKey === 'contextWindow' || fieldKey === 'maxTokens') {
                 const parsed = Number(unquoteScalar(rawValue));
-                if (Number.isFinite(parsed)) last.contextWindow = parsed;
+                if (Number.isFinite(parsed) && parsed > 0) {
+                  if (fieldKey === 'contextWindow') last.contextWindow = parsed;
+                  else last.maxTokens = Math.round(parsed);
+                }
               } else if (fieldKey === 'input' || fieldKey === 'inputModalities') {
                 const inline = parseStringList(rawValue);
                 if (inline.length) {

@@ -88,6 +88,7 @@ test('parseDshProviders：认出 llm-pi-ai 里的提供商、地址与模型列�
   assert.equal(dashscope!.apiKeyEnv, 'DASHSCOPE_API_KEY');
   assert.equal(dashscope!.baseURL, VIDEO_PROVIDER_BASE_URL, '带引号的 YAML 标量要去引号');
   assert.deepEqual(dashscope!.models.map((model) => model.id), [VIDEO_MODEL_ID]);
+  assert.equal(dashscope!.models[0].maxTokens, 8192, '自定义模型的 maxTokens 要读出，迁移/同步不能丢输出上限');
 
   const commandcode = providers.find((provider) => provider.id === 'commandcode');
   assert.ok(commandcode);
