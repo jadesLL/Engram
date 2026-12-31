@@ -5,19 +5,22 @@
       :badge="badge"
       :badge-tone="badgeTone"
       title="视频理解模型"
-      hint="收集箱「提炼视频」的开关与当前配置"
-      help="已预置 DashScope 与 qwen3.8-omni-flash，只需填 API Key；配置随「设置」同步，本机 Key 优先且页面不回显。素材会发送至所配模型服务，文章里的时间戳与数据需人工复核。"
+      hint="当内置 Agent 当前模型不支持看视频时，使用此处保留的视频理解模型做兜底"
+      help="若内置 Agent 当前默认模型已勾选「视频」输入能力，收集箱提炼视频会直接复用 Agent 模型，不再需要单独的视频模型；仅当 Agent 模型不具备视频能力时才回退使用此处配置。配置随「设置」同步，本机 Key 优先且页面不回显。"
     >
       <p v-if="!loaded && loading" class="setting-note">正在读取视频理解模型配置…</p>
       <p v-else-if="!loaded" class="setting-note tone-warn">
         读取失败：刷新设置页重试；读到当前状态前不能切换开关。
       </p>
+      <p v-else-if="status.agentSupportsVideo" class="setting-note">
+        当前内置 Agent 默认模型（{{ status.agentModelLabel || status.activeModel }}）已具备视频能力，收集箱提炼视频会直接复用该模型，无需启用下方兜底视频模型。
+      </p>
 
       <!-- 开关：变化即保存（不再有单独的保存按钮）；状态交给卡头徽标，开关旁不再写「已启用」 -->
       <div class="setting-row">
         <div class="setting-copy">
-          <strong>提炼视频</strong>
-          <span>关闭后视频条目仍可保存，但不会调用模型。</span>
+          <strong>启用兜底视频理解模型</strong>
+          <span>当 Agent 默认模型不支持视频时，由下方保留的视频模型先提取观看笔记再交 Agent 成文。</span>
         </div>
         <label class="switch-control">
           <input
@@ -34,7 +37,7 @@
       <!-- 当前配置的模型与 Key 来源：读服务端状态，页面不回显 API Key（只有来源，没有 Key 本身） -->
       <div class="value-list">
         <div class="value-row">
-          <span class="value-label">当前模型</span>
+          <span class="value-label">兜底视频模型</span>
           <span v-if="!loaded" class="value-text is-muted">—</span>
           <span v-else-if="modelLabel" class="value-text">{{ modelLabel }}</span>
           <span v-else class="value-text is-muted">未配置</span>
@@ -45,11 +48,35 @@
         </div>
       </div>
 
+      <!-- B站视频提炼方式：字幕优先 vs 画面优先（从已移除的收集箱独立提炼弹窗收敛至此） -->
+      <div class="setting-row">
+        <div class="setting-copy">
+          <strong>B站视频提炼方式</strong>
+          <span>{{ bilibiliStrategy === 'video-first' ? '始终下载视频由多模态模型观看画面并配关键帧。' : '有 CC 字幕时优先按字幕提炼（不下载视频，更快更省流量）。' }}</span>
+        </div>
+        <div class="setting-actions">
+          <button
+            class="btn sm"
+            :class="{ primary: bilibiliStrategy === 'subtitle-first' }"
+            type="button"
+            :disabled="savingStrategy || !loaded"
+            @click="saveBilibiliStrategy('subtitle-first')"
+          >字幕优先</button>
+          <button
+            class="btn sm"
+            :class="{ primary: bilibiliStrategy === 'video-first' }"
+            type="button"
+            :disabled="savingStrategy || !loaded"
+            @click="saveBilibiliStrategy('video-first')"
+          >画面优先</button>
+        </div>
+      </div>
+
       <!-- 入口：模型与密钥都在内置 Agent 控制台的「模型」页，不再在设置页填写 -->
       <div class="setting-row">
         <div class="setting-copy">
           <strong>模型与 API Key</strong>
-          <span>在「内置 Agent 控制台 → 模型」里配置。</span>
+          <span>在「内置 Agent 控制台 → 模型」里配置模型能力与 API Key。</span>
         </div>
         <div class="setting-actions">
           <button
@@ -111,6 +138,12 @@ interface VideoStatus {
   keySource?: VideoKeySource;
   /** 旧服务端没有 keySource 时的降级依据：有没有 Key（有就只可能是本机配的） */
   hasKey?: boolean;
+  /** 内置 Agent 当前默认模型是否本身支持视频能力 */
+  agentSupportsVideo?: boolean;
+  agentModelLabel?: string;
+  activeSource?: 'agent' | 'fallback' | 'none';
+  activeModel?: string;
+  bilibiliStrategy?: 'subtitle-first' | 'video-first';
 }
 
 interface VideoConfigResponse {
@@ -127,6 +160,11 @@ const EMPTY_STATUS: VideoStatus = {
   missing: [],
   keySource: 'none',
   hasKey: false,
+  agentSupportsVideo: false,
+  agentModelLabel: '',
+  activeSource: 'none',
+  activeModel: '',
+  bilibiliStrategy: 'subtitle-first',
 };
 
 const router = useRouter();
@@ -136,9 +174,11 @@ const isAndroidLocal = computed(() => isLocalShellRuntime(capabilities.value.run
 
 const status = ref<VideoStatus>({ ...EMPTY_STATUS });
 const enabled = ref(false);
+const bilibiliStrategy = ref<'subtitle-first' | 'video-first'>('subtitle-first');
 const loaded = ref(false);
 const loading = ref(true);
 const saving = ref(false);
+const savingStrategy = ref(false);
 
 const configured = computed(() => status.value.configured);
 const modelLabel = computed(() => {
@@ -176,11 +216,13 @@ function normalizeKeySource(raw: Partial<VideoStatus> | undefined): VideoKeySour
 /** 卡头徽标：状态只在这里出现一处（开关旁不再写「已启用 / 未启用」） */
 const badge = computed(() => {
   if (!loaded.value) return '';
+  if (status.value.agentSupportsVideo) return 'Agent 直连';
   if (!enabled.value) return '未启用';
   return configured.value ? '已启用' : '未配置 API Key';
 });
 
 const badgeTone = computed<'ok' | 'warn' | 'muted'>(() => {
+  if (status.value.agentSupportsVideo) return 'ok';
   if (!enabled.value) return 'muted';
   return configured.value ? 'ok' : 'warn';
 });
@@ -196,6 +238,11 @@ function normalizeStatus(raw: Partial<VideoStatus> | undefined): VideoStatus {
     missing: Array.isArray(raw.missing) ? raw.missing.map(String) : [],
     keySource: normalizeKeySource(raw),
     hasKey: raw.hasKey === true,
+    agentSupportsVideo: raw.agentSupportsVideo === true,
+    agentModelLabel: typeof raw.agentModelLabel === 'string' ? raw.agentModelLabel : '',
+    activeSource: raw.activeSource === 'agent' || raw.activeSource === 'fallback' ? raw.activeSource : 'none',
+    activeModel: typeof raw.activeModel === 'string' ? raw.activeModel : '',
+    bilibiliStrategy: raw.bilibiliStrategy === 'video-first' ? 'video-first' : 'subtitle-first',
   };
 }
 
@@ -223,6 +270,7 @@ async function load(showError = true): Promise<void> {
     const next = normalizeStatus(data?.status);
     status.value = next;
     enabled.value = data?.status ? next.enabled : savedEnabled(data?.settings?.video_config);
+    bilibiliStrategy.value = next.bilibiliStrategy || 'subtitle-first';
     loaded.value = true;
   } catch (error: any) {
     if (showError) notify.error(errorText(error, '读取视频理解模型配置失败'));
@@ -254,6 +302,22 @@ async function saveEnabled(next: boolean): Promise<void> {
 function onToggle(event: Event): void {
   const input = event.target as HTMLInputElement | null;
   void saveEnabled(Boolean(input?.checked));
+}
+
+async function saveBilibiliStrategy(next: 'subtitle-first' | 'video-first'): Promise<void> {
+  if (savingStrategy.value || bilibiliStrategy.value === next) return;
+  const previous = bilibiliStrategy.value;
+  bilibiliStrategy.value = next;
+  savingStrategy.value = true;
+  try {
+    await api.put('/api/settings/video-config', { bilibiliStrategy: next });
+    notify.success(next === 'video-first' ? '已切换为 B站画面优先（含关键帧配图）' : '已切换为 B站字幕优先');
+  } catch (error: any) {
+    bilibiliStrategy.value = previous;
+    notify.error(errorText(error, '保存 B站视频提炼方式失败'));
+  } finally {
+    savingStrategy.value = false;
+  }
 }
 
 /** 模型与密钥去控制台的「模型」页配（该页默认就是模型分区） */

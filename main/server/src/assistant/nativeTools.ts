@@ -53,7 +53,11 @@ import {
 import { executeWebFetch, executeWebSearch } from './webTools.js';
 import type { LlmToolDefinition } from './llmStream.js';
 import { agentPermissionMode, bundledDshHome } from './config.js';
-import { getNativeRuntimeSettings, getNativeWebSearchConfig } from './nativeConfig.js';
+import {
+  getNativeRuntimeSettings,
+  getNativeWebSearchConfig,
+  type ResolvedAgentEndpoint,
+} from './nativeConfig.js';
 import { DOXENT_API_SCRIPT, doxentSkillRoot, probePython } from '../lib/doxent.js';
 
 const execFileAsync = promisify(execFile);
@@ -80,6 +84,7 @@ export interface NativeToolResult {
 export interface NativeToolContext {
   signal?: AbortSignal;
   supportsImage?: boolean;
+  endpoint?: ResolvedAgentEndpoint;
 }
 
 interface NativeToolSpec {
@@ -734,11 +739,13 @@ function buildAllTools(): NativeToolSpec[] {
     {
       definition: {
         name: 'inbox_read',
-        description: '读取收集箱原件或本轮对话附件（文本类返回提取文字，图片类直接返回视觉图像供模型查看）。',
+        description: '读取收集箱原件或本轮对话附件（文档/表格/PDF/网页返回提取正文并支持 offset/limit 分段读取，图片直接返回视觉图像；音视频与视频链接请改用 inbox_video_extract）。',
         parameters: {
           type: 'object',
           properties: {
             path: { type: 'string', description: '收集箱相对路径，如 收集箱/合同.pdf 或 收集箱/.对话附件/...' },
+            offset: { type: 'integer', description: '可选字符起始偏移（默认 0，超长文件分段续读时使用）' },
+            limit: { type: 'integer', description: '可选单次最大返回字符数（默认 28000，上限 60000）' },
           },
           required: ['path'],
         },
@@ -758,13 +765,75 @@ function buildAllTools(): NativeToolSpec[] {
         const imgMime = imageMimeOf(rel);
         if (imgMime) return readImagePayload(abs, imgMime, rel, ctx.supportsImage);
         try {
-          const { extractInboxText } = await import('../pipeline/inboxConvert.js');
+          const { convertCapability, extractInboxText } = await import('../pipeline/inboxConvert.js');
+          if (convertCapability(rel) === 'video') {
+            return {
+              ok: false,
+              text: `${rel} 是音视频或视频链接：请调用 inbox_video_extract 提取字幕/语音转写或视频观看笔记，再由你整理后通过 inbox_write 落盘。`,
+            };
+          }
           const text = await extractInboxText(rel);
-          return { ok: true, text: clipText(`# 原件：${rel}\n\n${text}`) };
+          const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+          const limit = Math.min(Math.max(Math.floor(Number(args.limit) || MAX_TOOL_TEXT_CHARS), 2000), 60_000);
+          if (offset >= text.length && text.length > 0) {
+            return { ok: true, text: `# 原件：${rel}\n\n（已读至文末，全文共 ${text.length} 字）` };
+          }
+          const slice = text.slice(offset, offset + limit);
+          const end = offset + slice.length;
+          const remain = Math.max(0, text.length - end);
+          const header = offset === 0 && remain === 0
+            ? `# 原件：${rel}（共 ${text.length} 字）`
+            : `# 原件：${rel}（第 ${offset + 1}–${end} 字 / 共 ${text.length} 字）`;
+          const footer = remain > 0
+            ? `\n\n…[还有 ${remain} 字未读：如需读取后续内容，请传 offset=${end} 再次调用 inbox_read]`
+            : '';
+          return { ok: true, text: `${header}\n\n${slice}${footer}` };
         } catch (error: any) {
           const { capabilityHint } = await import('../pipeline/inboxConvert.js');
           const hint = capabilityHint(rel);
           return { ok: false, text: hint ? `${rel}：${hint}` : `${rel} 读取失败：${error?.message || String(error)}` };
+        }
+      },
+    },
+    {
+      definition: {
+        name: 'inbox_video_extract',
+        description: '提取收集箱音视频文件或 B站 / 抖音视频链接的素材证据（优先字幕 / 语音转写；需要观看画面时优先使用具备视频能力的当前 Agent 模型，否则自动回退保留的视频理解模型）。提取后由你整理成文并调用 inbox_write 落盘。',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: '收集箱音视频或视频链接占位稿路径' },
+          },
+          required: ['path'],
+        },
+      },
+      execute: async (args, ctx) => {
+        const rel = cleanRel(args.path);
+        if (!isInboxPath(rel) || isInboxDerivedPath(rel) || isChatAttachmentPath(rel)) {
+          return { ok: false, text: `只能提取 收集箱/ 下的音视频或视频链接原件：${rel}` };
+        }
+        let abs: string;
+        try {
+          abs = safeJoin(rel);
+        } catch {
+          return { ok: false, text: `路径无效：${rel}` };
+        }
+        if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+          return { ok: false, text: `原件不存在：${rel}` };
+        }
+        const { convertCapability } = await import('../pipeline/inboxConvert.js');
+        if (convertCapability(rel) !== 'video') {
+          return { ok: false, text: `${rel} 不是音视频或视频链接，请改用 inbox_read 读取。` };
+        }
+        try {
+          const { extractVideoInboxEvidence } = await import('../pipeline/inboxVideo.js');
+          const extracted = await extractVideoInboxEvidence(rel, {
+            signal: ctx.signal,
+            agentEndpoint: ctx.endpoint ?? null,
+          });
+          return { ok: true, text: clipText(extracted.evidenceMarkdown, 48_000) };
+        } catch (error: any) {
+          return { ok: false, text: `${rel} 视频素材提取失败：${error?.message || String(error)}` };
         }
       },
     },
@@ -808,7 +877,7 @@ function buildAllTools(): NativeToolSpec[] {
           required: ['path', 'markdown'],
         },
       },
-      execute: async (args) => {
+      execute: async (args, ctx) => {
         const rel = cleanRel(args.path);
         if (!isInboxPath(rel) || isInboxDerivedPath(rel) || isChatAttachmentPath(rel)) {
           return { ok: false, text: `只能写入 收集箱/ 下原件的转换产物：${rel}` };
@@ -817,10 +886,26 @@ function buildAllTools(): NativeToolSpec[] {
         if (!fs.existsSync(abs)) return { ok: false, text: `原件不存在：${rel}` };
         const markdown = String(args.markdown || '');
         if (!markdown.trim()) return { ok: false, text: 'markdown 不能为空' };
+        const { hasPreparedVideoContext, finalizeVideoInboxWrite } = await import('../pipeline/inboxVideo.js');
+        if (hasPreparedVideoContext(rel)) {
+          const finalized = await finalizeVideoInboxWrite(rel, markdown, {
+            title: typeof args.title === 'string' ? args.title : undefined,
+            note: typeof args.note === 'string' ? args.note : undefined,
+            model: ctx.endpoint?.model,
+            signal: ctx.signal,
+          });
+          if (finalized) {
+            return {
+              ok: true,
+              text: `已写入 ${finalized.derivedPath}（${finalized.chars} 字${finalized.images ? `，含 ${finalized.images} 张配图` : ''}），产物留在收集箱等待用户确认入库。`,
+            };
+          }
+        }
         const { writeInboxMarkdown } = await import('../pipeline/inboxConvert.js');
         const { localizeInboxMarkdown } = await import('../lib/inboxImages.js');
         const localized = await localizeInboxMarkdown(markdown);
         const result = writeInboxMarkdown(rel, localized.markdown, typeof args.note === 'string' ? args.note : undefined, {
+          model: ctx.endpoint?.model,
           title: typeof args.title === 'string' ? args.title : undefined,
           ...(localized.parentId ? { extraFrontmatter: { id: localized.parentId } } : {}),
         });
@@ -828,44 +913,6 @@ function buildAllTools(): NativeToolSpec[] {
           ok: true,
           text: `已写入 ${result.derivedPath}（${result.chars} 字），产物留在收集箱等待用户确认入库。`,
         };
-      },
-    },
-    {
-      write: true,
-      definition: {
-        name: 'inbox_convert',
-        description: '触发服务端内置管线将收集箱原件（文档/PDF/网页/音视频）一键转换为 Markdown 产物（留在收集箱，不入库）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            path: { type: 'string', description: '收集箱原件路径' },
-          },
-          required: ['path'],
-        },
-      },
-      execute: async (args) => {
-        const rel = cleanRel(args.path);
-        if (!isInboxPath(rel) || isInboxDerivedPath(rel) || isChatAttachmentPath(rel)) {
-          return { ok: false, text: `只能转换 收集箱/ 下的原件：${rel}` };
-        }
-        const abs = safeJoin(rel);
-        if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-          return { ok: false, text: `原件不存在：${rel}` };
-        }
-        const { capabilityHint, convertCapability, convertInboxItem } = await import('../pipeline/inboxConvert.js');
-        const cap = convertCapability(rel);
-        if (cap === 'video') {
-          const { videoConfigHint, videoConfigReady } = await import('../lib/videoConfig.js');
-          if (!videoConfigReady()) return { ok: false, text: `${rel}：${videoConfigHint()}` };
-          const { convertVideoInboxItem } = await import('../pipeline/inboxVideo.js');
-          const res = await convertVideoInboxItem(rel);
-          return { ok: true, text: `视频已转换为 ${res.derivedPath}（${res.chars} 字，留在收集箱）。` };
-        }
-        if (cap === 'agent-only' || cap === 'unsupported') {
-          return { ok: false, text: `${rel}：${capabilityHint(rel) || '该格式请用 inbox_read 读取后自行整理再用 inbox_write 写回'}` };
-        }
-        const res = await convertInboxItem(rel);
-        return { ok: true, text: `已转换为 ${res.derivedPath}（${res.chars} 字，留在收集箱）。` };
       },
     },
 

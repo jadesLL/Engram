@@ -39,6 +39,7 @@ import {
   type RunDto,
 } from './repository.js';
 import { recordSessionChange } from '../sync/index.js';
+import { emit } from '../lib/events.js';
 
 /**
  * 一轮对话的编排：落库 + 实时逐字流式事件透传 + 终态收口。
@@ -419,6 +420,10 @@ function beginRun(input: {
     touchSession(input.sessionId);
     recordSessionChange(input.sessionId);
     clearRun(run.id);
+    const ctx = runContext(run.id);
+    if (typeof ctx?.inboxDistillPath === 'string' && ctx.inboxDistillPath.trim()) {
+      emit('file-changed', { path: ctx.inboxDistillPath.trim() });
+    }
   }
 
   running.set(run.id, { turn, finish });

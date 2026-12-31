@@ -7,6 +7,7 @@
 
 import path from 'node:path';
 import { findPlaybook, findPlaybookById } from './playbooks.js';
+import { findSkill } from '../content/skills/index.js';
 import {
   INBOX_DIR,
   isChatAttachmentPath,
@@ -156,6 +157,8 @@ export interface InterfaceContext {
   selection?: string;
   /** 随消息附上的对话附件 / 收集箱文件（规整口径见 normalizeInboxFiles；按路径区分两类） */
   inboxFiles?: ChatInboxFile[];
+  /** 收集箱一键提炼的原件路径：自动向本轮注入内置 inbox-semantic-to-md Skill 规范，并用于收集箱实时追踪运行态 */
+  inboxDistillPath?: string;
   /** 随消息引用的知识库文件（整份交给 Agent 读，必要时按知识库规则修改） */
   libraryFiles?: ChatLibraryFile[];
   /**
@@ -289,7 +292,7 @@ const NATIVE_SYSTEM_PROMPT = [
   '   - 作业规范与技能：需要完整页面契约或作业流程时先调用 get_guide；专项作业手法用 list_skills / read_skill 按需查阅',
   '   - Wiki 页面：pages_list / pages_read / pages_related / pages_evidence / pages_asset_read / pages_write / pages_rename / pages_move / pages_delete',
   '   - 原始资料：files_list（pending=true 看待提炼）/ files_read / files_add（仅用户明确要求新建原始资料时使用）；原始资料固定三个二级目录：文档、对话、灵感碎片',
-  '   - 收集箱：inbox_list / inbox_read / inbox_write / inbox_add / inbox_convert（收集箱内容未入库，不作证据也不建 Wiki 页面）',
+  '   - 收集箱：inbox_list / inbox_read / inbox_video_extract / inbox_write / inbox_add（收集箱内容未入库，不作证据也不建 Wiki 页面）',
   '   - 公司全名核验：names_check / names_propose / names_list / names_audit / names_answer',
   '   - 客户调研：research_begin / research_submit',
   '   - 对话沉积：chat_save（仅在用户明确要求保存本次对话时调用）',
@@ -363,10 +366,18 @@ export function buildNativePromptBundle(
     userParts.push('（对话附件为临时输入：非图片附件请用 inbox_read 读取，图片已自动随消息提供或可调用 inbox_read 查看；不要转存、不要写回收集箱或建页。）');
   }
   if (inboxFiles.length) {
-    userParts.push('（收集箱文件请用 inbox_read 读取，需转换时用 inbox_convert 或 inbox_write 写回收集箱；产物留在收集箱，不要入库也不要当作证据写进 Wiki 页面。）');
+    userParts.push('（收集箱文件请用 inbox_read 读取，音视频或视频链接请用 inbox_video_extract 提取证据，整理后用 inbox_write 写回收集箱；产物留在收集箱，不要入库也不要当作证据写进 Wiki 页面。）');
   }
   if (libraryFiles.length) {
     userParts.push('（引用的知识库文件请用 pages_read / files_read 读取；Wiki 可按规则修改，原始资料默认只读。）');
+  }
+  if (typeof context?.inboxDistillPath === 'string' && context.inboxDistillPath.trim()) {
+    const skill = findSkill('inbox-semantic-to-md');
+    if (skill) {
+      userParts.push(
+        `【本轮内置 Skill：${skill.name}（${skill.title}）】\n（请严格按以下规范整理，并使用内置工具 inbox_read / inbox_video_extract / inbox_write 完成落盘，勿调用外部命令行）\n\n${skill.body}`,
+      );
+    }
   }
   if (playbook) {
     userParts.push(

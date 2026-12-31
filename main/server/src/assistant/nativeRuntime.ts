@@ -277,6 +277,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           const outcome = await registry.execute(call.name, call.arguments, {
             signal: controller.signal,
             supportsImage: endpoint.supportsImage,
+            endpoint,
           });
           emitSafe(options.onEvent, {
             kind: 'tool-result',

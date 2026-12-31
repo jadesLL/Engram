@@ -15,7 +15,7 @@ import {
   type SyncedProviderModel,
 } from '../lib/agentModelConfig.js';
 import { modelKeyRef, parseCredentialRefs, VIDEO_MODEL_API, VIDEO_MODEL_ID, VIDEO_PROVIDER_BASE_URL, VIDEO_PROVIDER_DISPLAY_NAME, VIDEO_PROVIDER_ID, VIDEO_PROVIDER_KEY_ENV } from '../lib/videoModel.js';
-import { normalizeInputModalities } from './modelCapabilities.js';
+import { inferVideoSupport, normalizeInputModalities } from './modelCapabilities.js';
 
 /**
  * Engram 原生内置 Agent 的统一配置真源（存于 SQLite settings 表）。
@@ -80,6 +80,7 @@ export interface ResolvedAgentEndpoint {
   maxTokens?: number;
   contextWindow: number;
   supportsImage: boolean;
+  supportsVideo?: boolean;
   reasoningEffort?: string;
 }
 
@@ -105,7 +106,7 @@ export const PROVIDER_PRESET_TEMPLATES: ProviderPresetTemplate[] = [
     baseURL: VIDEO_PROVIDER_BASE_URL,
     apiKeyEnv: VIDEO_PROVIDER_KEY_ENV,
     defaultModels: [
-      { id: VIDEO_MODEL_ID, name: 'Qwen3.8 Omni Flash（视频/图文）', contextWindow: 128000, input: ['text', 'image'] },
+      { id: VIDEO_MODEL_ID, name: 'Qwen3.8 Omni Flash（视频/图文）', contextWindow: 128000, input: ['text', 'image', 'video'] },
       { id: 'qwen-plus', name: 'Qwen Plus', contextWindow: 128000, input: ['text'] },
     ],
   },
@@ -532,6 +533,7 @@ function resolveForProvider(
       ...(models.official.maxTokens ? { maxTokens: models.official.maxTokens } : {}),
       contextWindow: meta?.contextWindow || 128000,
       supportsImage: modalities.includes('image'),
+      supportsVideo: modalities.includes('video'),
       ...(reasoningEffort ? { reasoningEffort } : {}),
     };
   }
@@ -548,6 +550,9 @@ function resolveForProvider(
   if (!effectiveKey) return null;
   const meta = provider.models.find((m) => m.id === pickedId);
   const modalities = meta?.input || ['text'];
+  const supportsVideo = Array.isArray(meta?.input) && meta.input.length > 0
+    ? meta.input.includes('video')
+    : inferVideoSupport(pickedId, meta?.name);
   return {
     provider: providerId,
     providerLabel: provider.displayName || providerId,
@@ -557,6 +562,7 @@ function resolveForProvider(
     apiKey: effectiveKey,
     contextWindow: meta?.contextWindow || 128000,
     supportsImage: modalities.includes('image'),
+    supportsVideo,
     ...(reasoningEffort ? { reasoningEffort } : {}),
   };
 }

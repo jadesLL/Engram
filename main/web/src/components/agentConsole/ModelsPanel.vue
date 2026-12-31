@@ -200,7 +200,7 @@
                     </div>
                   </div>
                   <p v-else class="empty-hint">模型目录为空：点「+ 添加模型」手动填写模型 ID（官方提供商不支持自动获取模型列表）。</p>
-                  <p class="faint small modality-hint">勾选「图片」后内置 Agent 才能读取图片 / 截图；文本与图片至少保留一种。</p>
+                  <p class="faint small modality-hint">勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。</p>
                   <div class="row-actions">
                     <button class="btn small" type="button" :disabled="!writable || savingOfficial" @click="addOfficialModel">+ 添加模型</button>
                     <span class="faint small">填好模型 ID 与显示名称后点「保存」生效</span>
@@ -348,7 +348,7 @@
               </button>
             </div>
           </div>
-          <p class="faint small modality-hint">勾选「图片」后内置 Agent 才能读取图片 / 截图；文本与图片至少保留一种。</p>
+          <p class="faint small modality-hint">勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。</p>
           <div class="row-actions">
             <button class="btn small" type="button" :disabled="savingProvider" @click="addProviderModel">+ 添加模型</button>
           </div>
@@ -517,10 +517,11 @@ interface OfficialRow {
   modalities: ModelInputModality[];
 }
 
-/** 输入类型勾选项：勾「图片」后内置 Agent 才能读图；至少保留一种 */
+/** 输入类型勾选项：勾「图片」可识图，勾「视频」后提炼视频直接复用 Agent 模型；至少保留一种 */
 const MODEL_INPUT_OPTIONS: Array<{ value: ModelInputModality; label: string }> = [
   { value: 'text', label: '文本' },
   { value: 'image', label: '图片' },
+  { value: 'video', label: '视频' },
 ];
 
 /**
@@ -538,7 +539,7 @@ function toggleModality(event: Event, list: ModelInputModality[], modality: Mode
   if (index < 0) return;
   if (list.length <= 1) {
     if (input) input.checked = true;
-    notify.info('至少保留一种输入类型（文本 / 图片）');
+    notify.info('至少保留一种输入类型');
     return;
   }
   list.splice(index, 1);

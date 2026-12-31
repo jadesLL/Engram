@@ -33,6 +33,7 @@ export const TOOL_LABELS: Record<string, string> = {
   chat_save: '沉淀对话',
   inbox_list: '列出收集箱',
   inbox_read: '读取收集箱原件',
+  inbox_video_extract: '提取视频素材证据',
   inbox_add: '新建收集箱文件',
   inbox_write: '写收集箱转换产物',
   inbox_convert: '一键转换收集箱原件',

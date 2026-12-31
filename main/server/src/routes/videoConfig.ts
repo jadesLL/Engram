@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { requireAssistantAccess } from '../assistant/access.js';
 import { ensureVideoProviderSeeded } from '../assistant/videoModelDefaults.js';
 import { applyVideoConfigInput, normalizeStoredVideoConfig, videoConfigForClient, videoConfigStatus } from '../lib/videoConfig.js';
+import { applyInboxDistillConfigInput, INBOX_DISTILL_CONFIG_KEY } from '../lib/inboxConfig.js';
 import { mirrorAgentModelConfig } from '../sync/agentModelSync.js';
 import { requestOrigin } from '../lib/requestOrigin.js';
 import { stampPreference } from '../sync/preferences.js';
@@ -48,10 +49,19 @@ export async function videoConfigRoutes(app: FastifyInstance) {
 
   app.put('/api/settings/video-config', async (req) => {
     const body = (req.body || {}) as Record<string, unknown>;
-    const { changed } = applyVideoConfigInput(body['video_config']);
+    const { changed } = 'video_config' in body
+      ? applyVideoConfigInput(body['video_config'])
+      : { changed: false };
     if (changed) {
       stampPreference('video_config', currentNodeId());
       recordLocalChange('preference', 'video_config');
+    }
+    if (typeof body['bilibiliStrategy'] === 'string') {
+      const strategyResult = applyInboxDistillConfigInput({ bilibiliStrategy: body['bilibiliStrategy'] });
+      if (strategyResult.changed) {
+        stampPreference(INBOX_DISTILL_CONFIG_KEY, currentNodeId());
+        recordLocalChange('preference', INBOX_DISTILL_CONFIG_KEY);
+      }
     }
     // 打开开关时顺手补一次播种（幂等；失败不影响保存，面板下次 GET 会再试）
     if (changed) await ensureVideoProviderSeeded(requestOrigin(req)).catch(() => null);

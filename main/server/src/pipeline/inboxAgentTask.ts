@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { db } from '../lib/db.js';
 import { safeJoin } from '../lib/vault.js';
+import { emit } from '../lib/events.js';
 import { isInboxPath, isInboxDerivedPath } from '../lib/brainPaths.js';
 import { createSession } from '../assistant/repository.js';
 import { submitMessage } from '../assistant/runner.js';
@@ -8,11 +10,11 @@ import { capabilityHint, convertCapability } from './inboxConvert.js';
 import { agentModelConfigured } from '../assistant/config.js';
 
 /**
- * 「让内置 Agent 直接处理收集箱文件」的服务端入口。
+ * 收集箱统一提炼入口：自动把内置 Skill（inbox-semantic-to-md）与待提炼的原件/链接推送给内置 Agent。
  *
- * 用户不必先点收集箱的转换按钮：点一下入口（或从别的界面调这个端点）就建一个
- * 普通 Agent 会话并起一轮——Agent 自己用 `engram inbox` 命令读原件、总结、按语义整理，
- * 过程与结果都留在对话里，用户还能继续追问。
+ * 收集箱不再维护独立的“服务端直调文本模型”模式：文档/表格/PDF/网页/图片/音视频与视频链接
+ * 一律由这里创建真实 Agent 会话并启动一轮执行，完全沿用内置 Agent 的模型配置与工具能力。
+ * 过程与结果都留在对话里，用户可实时查看工具调用与流式输出，并在同一对话里继续追问。
  */
 
 /** 内置 Agent 没配模型时提前失败（避免先建一个永远跑不起来的空会话） */
@@ -40,8 +42,8 @@ export function formatSize(size: number): string {
 
 /**
  * 本轮交给 Agent 的任务文本。
- * 统一使用现行 `engram` CLI 命令，具体转换规范从 `engram skill show inbox-semantic-to-md` 获取，
- * 避免两处各写一套口径。
+ * 内置 Skill（`inbox-semantic-to-md`）已随本轮 `context.inboxDistillPath` 自动注入提示词，
+ * 这里直接指引 Agent 调用原生进程内工具（`inbox_read` / `inbox_video_extract` / `inbox_write`）完成提炼。
  */
 export function inboxAgentTaskMessage(relPath: string): string {
   const name = path.posix.basename(relPath);
@@ -58,31 +60,29 @@ export function inboxAgentTaskMessage(relPath: string): string {
 
   if (kind === 'agent-only') {
     return [
-      `收集箱里有一份待整理文件：${meta}。`,
-      `这个格式服务端转换通道处理不了（${capabilityHint(relPath, kind)}），请直接走 Agent 通道：`,
-      `1. 先用 \`engram inbox raw ${quoted} --out <本地临时路径>\` 拉出原图并直接查看内容；`,
-      '2. 先用 3–5 条要点告诉我里面是什么、关键信息有哪些（看不清或不确定的地方标出来，不要猜）；',
-      `3. 需要落成 Markdown 时，先读 \`engram skill show inbox-semantic-to-md\` 的规范，再用 \`engram inbox write ${quoted} --file <md文件> --title "<核心标题>"\` 写入产物；`,
+      `请直接提炼收集箱里的图片原件：${meta}（不要先反问我）：`,
+      `1. 查看随本轮附带的图片（或调用 \`inbox_read\` 读取 ${quoted}）；若当前模型未启用图片输入能力，请如实提示我到「内置 Agent 控制台 → 模型」勾选图片能力或切换支持图片的模型，不要猜图编造；`,
+      `2. 按本轮附带的 \`inbox-semantic-to-md\` 规范整理为清晰的 Markdown，并调用 \`inbox_write\`（参数 \`path: ${quoted}\`、\`markdown\`、\`title\`）写入收集箱产物；`,
+      '3. 写完后用 3–5 条要点向我汇报核心内容与产物路径（看不清或不确定的地方标出来）；',
       '4. 产物留在收集箱，不要入库、不要写 Wiki 页面——入库由我在收集箱界面上确认。',
     ].join('\n');
   }
 
   if (kind === 'video') {
     return [
-      `收集箱里有一份音视频内容：${meta}。`,
-      `这是音视频（或视频链接）：请调用 \`engram inbox convert ${quoted}\` 走服务端的「视频理解 / 语音转写」提炼（产物写进 \`收集箱/转换结果/\`）。`,
-      '如果命令返回「视频理解模型还缺 API Key」之类的可读原因，请原样转告我、让我去 设置 → Agent 与自动化 → 视频理解模型 检查开关并在 内置 Agent 控制台 → 模型 里填 DashScope API Key；不要编造内容。',
-      '提炼完成后用 `engram inbox read <产物路径>` 读出产物，给我 3–5 条要点并说明产物路径。',
-      '产物留在收集箱，不要入库、不要写 Wiki 页面——入库由我在收集箱界面上确认。',
+      `请直接提炼收集箱里的音视频 / 视频链接：${meta}（不要先反问我）：`,
+      `1. 先调用 \`inbox_video_extract\`（参数 \`path: ${quoted}\`）提取视频证据（工具会优先获取字幕/语音转写；需要观看画面时会自动优先使用具备视频能力的当前 Agent 模型，否则回退到保留的视频理解模型）；`,
+      '2. 若工具返回模型未配置或链接提取失败等可读原因，请原样转告我，不要编造内容；',
+      `3. 拿到证据后，严格按本轮附带的 \`inbox-semantic-to-md\` 规范和视频成文提示，由你亲自写成高质量、主题清晰的 Markdown 解读文章（正文不夹杂 \`[mm:ss]\`；如有关键演示画面可在对应段落后插 2–4 个 \`![画面说明](frame:MM:SS)\`），再调用 \`inbox_write\`（参数 \`path: ${quoted}\`、\`markdown\`、\`title\`）落盘（系统会自动抽取关键帧、补封面与时间点）；`,
+      '4. 落盘后给我 3–5 条要点总结并说明产物路径；产物留在收集箱，不要入库、不要写 Wiki 页面——入库由我在收集箱界面上确认。',
     ].join('\n');
   }
 
   return [
-    `收集箱里有一份待整理文件：${meta}。`,
-    '请直接处理它，不要先反问我：',
-    `1. 先用 \`engram inbox read ${quoted}\` 读取原件正文并查阅 \`engram skill show inbox-semantic-to-md\` 的分体裁规范（大文件不要整份贴进回答）；`,
-    `2. 对常规篇幅的文档/文章，优先由你亲自按规范高质量整理后用 \`engram inbox write ${quoted} --file <md文件> --title "<核心标题>"\` 落盘（文章保持高保真，不要嚼碎成干瘪要点）；若原件极大（如超长表格/上百页文档），再调用 \`engram inbox convert ${quoted}\` 走服务端分块转换，完成后用 \`engram inbox read <产物路径>\` 检查结果；`,
-    '3. 给我 3–5 条要点总结（核心主题、时间范围、关键数字与结论），并说明产物路径和需要我确认的问题；',
+    `请直接提炼收集箱里的原件：${meta}（不要先反问我）：`,
+    `1. 先调用 \`inbox_read\`（参数 \`path: ${quoted}\`）读取原件正文；若提示还有未读内容，请按提示传 \`offset\` 分段读完（大文件不要整份照抄贴在聊天回复里）；`,
+    `2. 严格按本轮附带的 \`inbox-semantic-to-md\` 分体裁规范高质量整理（文章/网页保持高保真完整段落与图片引用；杂乱记录/会议/PPT/合同按结构重组；Excel/CSV 完整保留表格明细与关键指标摘要，不漏行、不改数），然后调用 \`inbox_write\`（参数 \`path: ${quoted}\`、\`markdown\`、\`title\`）写入收集箱产物；`,
+    '3. 落盘后给我 3–5 条要点总结（核心主题、时间范围、关键数字与结论），并说明产物路径和需要我确认的问题；',
     '4. 产物留在收集箱，不要入库、不要写 Wiki 页面——入库由我在收集箱界面上确认。',
   ].join('\n');
 }
@@ -91,6 +91,30 @@ export interface InboxAgentTaskResult {
   sessionId: string;
   runId: string;
   queued: boolean;
+  reused?: boolean;
+}
+
+/** 若该原件已有正在运行或排队中的内置 Agent 提炼轮次，直接复用（避免重复起会话） */
+export function findActiveInboxDistillRun(relPath: string): { sessionId: string; runId: string } | null {
+  const rows = db
+    .prepare(
+      `SELECT id, session_id, context FROM assistant_runs
+       WHERE status IN ('queued', 'running') AND context LIKE '%"inboxDistillPath"%'
+       ORDER BY rowid DESC LIMIT 100`,
+    )
+    .all() as Array<{ id: string; session_id: string; context: string | null }>;
+  for (const row of rows) {
+    if (!row.context) continue;
+    try {
+      const parsed = JSON.parse(row.context) as { inboxDistillPath?: unknown };
+      if (parsed?.inboxDistillPath === relPath) {
+        return { sessionId: row.session_id, runId: row.id };
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 /** 建会话并起一轮 Agent；返回会话与轮次，前端据此打开对话抽屉接上事件流 */
@@ -111,11 +135,20 @@ export function createInboxAgentTask(relPath: string): InboxAgentTaskResult {
   }
 
   assertAgentConfigured();
+  const active = findActiveInboxDistillRun(relPath);
+  if (active) {
+    return { sessionId: active.sessionId, runId: active.runId, queued: false, reused: true };
+  }
   const name = path.posix.basename(relPath);
-  const session = createSession(`收集箱处理：${name}`);
+  const session = createSession(`收集箱提炼：${name}`);
   const { run, queued } = submitMessage({
     sessionId: session.id,
     message: inboxAgentTaskMessage(relPath),
+    context: {
+      inboxDistillPath: relPath,
+      inboxFiles: [{ path: relPath, name, source: 'inbox' }],
+    },
   });
+  emit('file-changed', { path: relPath });
   return { sessionId: session.id, runId: run.id, queued };
 }

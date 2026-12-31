@@ -83,25 +83,24 @@ test('默认配置：跟随控制台默认模型，B站字幕优先', () => {
   });
 });
 
-test('保存与解析：独立模型路由和 B站画面优先策略可正常读写并归一化非法值', () => {
+test('保存与解析：忽略历史独立模型覆盖，只保留 B站提炼策略', () => {
   const { changed, next } = applyInboxDistillConfigInput({
     modelRoute: { provider: 'anthropic-gw', model: 'claude-sonnet-4' },
     bilibiliStrategy: 'video-first',
   });
   assert.equal(changed, true);
   assert.deepEqual(next, {
-    modelRoute: { provider: 'anthropic-gw', model: 'claude-sonnet-4' },
+    modelRoute: null,
     bilibiliStrategy: 'video-first',
   });
   assert.deepEqual(getInboxDistillConfig(), next);
 
-  // 清空 modelRoute 回到跟随默认模型
-  setInboxDistillConfig({ modelRoute: null });
+  setInboxDistillConfig({ bilibiliStrategy: 'subtitle-first' });
   assert.equal(getInboxDistillConfig().modelRoute, null);
-  assert.equal(getInboxDistillConfig().bilibiliStrategy, 'video-first');
+  assert.equal(getInboxDistillConfig().bilibiliStrategy, 'subtitle-first');
 });
 
-test('inboxEditorCandidates：配置的独立提炼模型排在控制台默认模型之前，并正确解析凭据', () => {
+test('inboxEditorCandidates：统一跟随内置 Agent 控制台默认模型，不受历史 modelRoute 影响', () => {
   seedDshModels();
   const custom = resolveModelRouteConfig({ provider: 'anthropic-gw', model: 'claude-sonnet-4' }, { home: dshHome, env: {} });
   assert.equal(custom?.model, 'claude-sonnet-4');
@@ -110,15 +109,7 @@ test('inboxEditorCandidates：配置的独立提炼模型排在控制台默认�
 
   setInboxDistillConfig({ modelRoute: { provider: 'anthropic-gw', model: 'claude-sonnet-4' } });
   const chain = inboxEditorCandidates({ home: dshHome, env: {}, fallback: {} });
-  assert.equal(chain.length, 2);
-  assert.equal(chain[0].label, '收集箱提炼模型');
-  assert.equal(chain[0].config.model, 'claude-sonnet-4');
-  assert.equal(chain[1].label, '控制台默认模型');
-  assert.equal(chain[1].config.model, 'deepseek-flash');
-
-  // 独立模型失效（提供商不存在）时静默回退到控制台默认模型
-  setInboxDistillConfig({ modelRoute: { provider: 'missing-provider', model: 'x' } });
-  const fallbackChain = inboxEditorCandidates({ home: dshHome, env: {}, fallback: {} });
-  assert.equal(fallbackChain.length, 1);
-  assert.equal(fallbackChain[0].config.model, 'deepseek-flash');
+  assert.equal(chain.length, 1);
+  assert.equal(chain[0].label, '控制台默认模型');
+  assert.equal(chain[0].config.model, 'deepseek-flash');
 });

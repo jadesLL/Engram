@@ -58,6 +58,9 @@ beforeEach(() => {
   fs.rmSync(path.join(BRAIN_DIR, '原始资料'), { recursive: true, force: true });
   fs.mkdirSync(path.join(BRAIN_DIR, '收集箱', '转换结果'), { recursive: true });
   db.prepare(`DELETE FROM jobs WHERE kind = 'inbox_convert'`).run();
+  db.prepare(`DELETE FROM assistant_runs`).run();
+  db.prepare(`DELETE FROM assistant_messages`).run();
+  db.prepare(`DELETE FROM assistant_sessions`).run();
 });
 
 test('失败任务之后 Agent 通道补写了产物：列表显示已转换，不再显示失败', () => {
@@ -244,4 +247,31 @@ test('历史遗留的收集箱页面行只标删：磁盘产物与入库副本�
   assert.equal(row.deleted, 1);
   assert.ok(fs.existsSync(path.join(BRAIN_DIR, ...productRel.split('/'))), '磁盘上的产物不能动');
   assert.ok(fs.existsSync(path.join(BRAIN_DIR, ...rel.split('/'))), '原文不能动');
+});
+
+test('内置 Agent 提炼运行态：running 时列表显示 converting 并带 sessionId，failed 且无产物时显示 failed', () => {
+  const rel = plant('业绩明细.xlsx', 'xlsx');
+  const ts = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO assistant_sessions(id, title, title_source, created_at, updated_at)
+     VALUES('sess-distill-1', '收集箱提炼：业绩明细.xlsx', 'user', ?, ?)`,
+  ).run(ts, ts);
+  db.prepare(
+    `INSERT INTO assistant_messages(id, session_id, role, content, created_at)
+     VALUES('msg-1', 'sess-distill-1', 'user', '提炼业绩明细', ?)`,
+  ).run(ts);
+  db.prepare(
+    `INSERT INTO assistant_runs(id, session_id, user_message_id, status, context, created_at, updated_at)
+     VALUES('run-distill-1', 'sess-distill-1', 'msg-1', 'running', ?, ?, ?)`,
+  ).run(JSON.stringify({ inboxDistillPath: rel }), ts, ts);
+
+  const runningItem = listInboxItems().items.find((entry) => entry.path === rel);
+  assert.equal(runningItem?.status, 'converting');
+  assert.equal(runningItem?.assistantSessionId, 'sess-distill-1');
+
+  db.prepare(`UPDATE assistant_runs SET status = 'failed', error = '模型超时' WHERE id = 'run-distill-1'`).run();
+  const failedItem = listInboxItems().items.find((entry) => entry.path === rel);
+  assert.equal(failedItem?.status, 'failed');
+  assert.equal(failedItem?.error, '模型超时');
+  assert.equal(failedItem?.assistantSessionId, 'sess-distill-1');
 });

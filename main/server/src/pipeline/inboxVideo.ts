@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { DATA_DIR } from '../config.js';
 import type { AgentConfig } from '../assistant/config.js';
+import type { ResolvedAgentEndpoint } from '../assistant/nativeConfig.js';
 import { safeJoin, notifySyncChange } from '../lib/vault.js';
 import { emit } from '../lib/events.js';
 import { noteAppWrite } from '../lib/appWrites.js';
@@ -18,8 +19,8 @@ import {
 import { completeVideo } from '../lib/videoModelClient.js';
 import {
   getVideoConfig,
+  resolveEffectiveVideoModel,
   videoConfigHint,
-  videoModelConfig,
   VIDEO_DOUYIN_BROWSER,
   VIDEO_QUALITY,
   type VideoConfig,
@@ -668,7 +669,7 @@ async function replaceVideoFramePlaceholders(
     ffmpegPath?: string;
     downloadFfmpeg?: boolean;
     link?: string;
-    model: ResolvedVideoModel;
+    model?: ResolvedVideoModel;
     noteTimepoints?: number[];
     frameChooser?: (parts: ChatContentPart[]) => Promise<string>;
     fetchImpl?: typeof fetch;
@@ -929,9 +930,18 @@ export async function convertVideoInboxItem(
   options: VideoConvertOptions = {}
 ): Promise<VideoConvertResult> {
   const config = options.config ?? getVideoConfig();
-  const model = options.model ?? videoModelConfig().provider;
-  const hint = videoConfigHint(config, model);
-  if (hint) throw new Error(hint);
+  let model = options.model;
+  if (model) {
+    const hint = videoConfigHint(config, model);
+    if (hint) throw new Error(hint);
+  } else {
+    const effective = resolveEffectiveVideoModel({ config });
+    if (!effective.configured) {
+      const hint = videoConfigHint(config);
+      throw new Error(hint || '视频理解模型尚未配置');
+    }
+    model = effective.provider;
+  }
   if (!isInboxPath(relPath)) throw new Error('只能提炼收集箱内的音视频文件');
   options.signal?.throwIfAborted();
 
@@ -1421,5 +1431,572 @@ export async function convertVideoInboxItem(
         /* 图片临时目录清理失败不影响结果 */
       }
     }
+  }
+}
+
+/* ========================================================================== *
+ * 内置 Agent 视频提炼辅助通道：
+ *   1) extractVideoInboxEvidence：为 Agent 获取链接/字幕/ASR/观看笔记，
+ *      优先复用具备视频能力的 Agent 模型，不支持视频时才回退保留的视频理解模型；
+ *   2) finalizeVideoInboxWrite：Agent 成文后调 inbox_write 时自动补齐封面、
+ *      frame:MM:SS 关键帧截图、图文附图、来源区块与视频 frontmatter，并清理临时文件。
+ * ========================================================================== */
+
+interface PreparedVideoWriteContext {
+  relPath: string;
+  assetParentId: string;
+  source: VideoConvertResult['source'];
+  mediaPlatform: string;
+  info: VideoLinkInfo | null;
+  prepared: PreparedVideo | null;
+  imagePost: PreparedImagePost | null;
+  subtitle: BilibiliSubtitle | null;
+  finalMeta: VideoPromptMeta;
+  evidenceText: string;
+  notesModel: string;
+  notesTruncated: boolean;
+  watchModel: ResolvedVideoModel | null;
+  coverUrl?: string;
+  imageUrls: string[];
+  tempFiles: string[];
+  tempDirs: string[];
+  createdAt: number;
+}
+
+const PREPARED_VIDEO_TTL_MS = 30 * 60_000;
+const preparedVideoContexts = new Map<string, PreparedVideoWriteContext>();
+
+function cleanupPreparedContext(ctx: PreparedVideoWriteContext): void {
+  for (const file of ctx.tempFiles) {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch { /* ignore */ }
+  }
+  for (const dir of ctx.tempDirs) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch { /* ignore */ }
+  }
+}
+
+function pruneExpiredVideoContexts(): void {
+  const nowMs = Date.now();
+  for (const [key, ctx] of preparedVideoContexts.entries()) {
+    if (nowMs - ctx.createdAt > PREPARED_VIDEO_TTL_MS) {
+      preparedVideoContexts.delete(key);
+      cleanupPreparedContext(ctx);
+    }
+  }
+}
+
+export function hasPreparedVideoContext(relPath: string): boolean {
+  pruneExpiredVideoContexts();
+  return preparedVideoContexts.has(relPath);
+}
+
+export interface ExtractVideoEvidenceOptions {
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  agentEndpoint?: ResolvedAgentEndpoint | null;
+  config?: VideoConfig;
+  model?: ResolvedVideoModel;
+  asrConfig?: SpeechAsrConfig | null;
+  bilibiliStrategy?: BilibiliVideoStrategy;
+  ffmpegPath?: string;
+  assetParentId?: string;
+}
+
+export interface ExtractedVideoEvidence {
+  source: VideoConvertResult['source'];
+  watchModelSource: 'agent' | 'fallback' | 'none';
+  watchModelName: string;
+  platform: string;
+  title: string;
+  link: string;
+  durationSec: number;
+  coverUrl?: string;
+  imageCount: number;
+  evidenceMarkdown: string;
+}
+
+/**
+ * 为内置 Agent 提取音视频或视频链接的素材证据（字幕 / ASR / 视频观看笔记）：
+ *  - B站有 CC 字幕（字幕优先模式）或纯音频可用 ASR 时，无需调用视频视觉模型；
+ *  - 需要视觉理解画面/图文时，优先使用当前具备视频能力的 Agent 模型，
+ *    若 Agent 模型不支持视频，再回退到保留的视频理解模型。
+ */
+export async function extractVideoInboxEvidence(
+  relPath: string,
+  options: ExtractVideoEvidenceOptions = {},
+): Promise<ExtractedVideoEvidence> {
+  pruneExpiredVideoContexts();
+  if (!isInboxPath(relPath)) throw new Error('只能提取收集箱内的音视频或视频链接');
+  options.signal?.throwIfAborted();
+
+  const config = options.config ?? getVideoConfig();
+  const effective = options.model
+    ? {
+        provider: options.model,
+        missing: [],
+        providerFound: true,
+        configured: true,
+        keySource: 'local' as const,
+        source: 'fallback' as const,
+        agentSupportsVideo: false,
+        agentModelLabel: '',
+      }
+    : resolveEffectiveVideoModel({ agentEndpoint: options.agentEndpoint, config });
+
+  const requireWatchModel = (): ResolvedVideoModel => {
+    if (effective.configured) return effective.provider;
+    const hint = videoConfigHint(config, undefined, options.agentEndpoint);
+    throw new Error(
+      hint ||
+        '当前内置 Agent 模型未启用视频能力，且兜底视频理解模型未配置：请在 内置 Agent 控制台 → 模型 为当前模型勾选「视频」能力，或配置 DashScope 兜底视频理解模型',
+    );
+  };
+
+  const name = path.posix.basename(relPath);
+  const inlineLimit = videoInlineLimitBytes();
+  const tempFiles: string[] = [];
+  const tempDirs: string[] = [];
+  const assetParentId = options.assetParentId || crypto.randomUUID();
+  const distillConfig = getInboxDistillConfig();
+  const bilibiliStrategy = options.bilibiliStrategy ?? distillConfig.bilibiliStrategy;
+
+  let keepTempForWrite = false;
+
+  try {
+    let prepared: PreparedVideo | null = null;
+    let imagePost: PreparedImagePost | null = null;
+    let subtitle: BilibiliSubtitle | null = null;
+    let info: VideoLinkInfo | null = null;
+
+    if (isVideoLinkPlaceholder(relPath)) {
+      const markdown = fs.readFileSync(safeJoin(relPath), 'utf8');
+      const parsed = parseVideoLinkMarkdown(markdown);
+      if (!parsed) throw new Error('这条视频链接占位稿已损坏：请在收集箱删除后重新粘贴视频链接');
+      info = await resolveVideoLink(parsed.link, { fetchImpl: options.fetchImpl, signal: options.signal });
+      const tempDir = path.join(DATA_DIR, 'tmp');
+      fs.mkdirSync(tempDir, { recursive: true });
+      const tempPath = path.join(tempDir, 'video-' + crypto.randomUUID() + '.mp4');
+      tempFiles.push(tempPath);
+
+      if (info.platform === 'bilibili') {
+        if (bilibiliStrategy === 'subtitle-first') {
+          try {
+            subtitle = await fetchBilibiliSubtitle(info, { fetchImpl: options.fetchImpl, signal: options.signal });
+          } catch {
+            options.signal?.throwIfAborted();
+            subtitle = null;
+          }
+          if (!subtitle || subtitle.text.trim().length < 80) subtitle = null;
+        }
+        if (!subtitle) {
+          requireWatchModel();
+          prepared = await prepareBilibiliMedia(info, {
+            quality: VIDEO_QUALITY,
+            destPath: tempPath,
+            signal: options.signal,
+            fetchImpl: options.fetchImpl,
+          });
+        }
+      } else {
+        requireWatchModel();
+        const awemeId = info.awemeId || '';
+        if (!awemeId) throw new Error('没能从抖音链接解析出视频 id：请重新粘贴视频链接，或改用上传本地视频');
+        const imagesDir = path.join(tempDir, 'douyin-images-' + crypto.randomUUID());
+        tempDirs.push(imagesDir);
+        const post = await captureDouyinPost(awemeId, {
+          destPath: tempPath,
+          signal: options.signal,
+          timeoutMs: 60_000,
+          quality: VIDEO_QUALITY,
+          maxBytes: inlineLimit,
+          imagesDir,
+          allowBrowserFallback: VIDEO_DOUYIN_BROWSER,
+          fetchImpl: options.fetchImpl,
+        });
+        if (post.kind === 'images') {
+          imagePost = post;
+        } else {
+          prepared = post;
+          if (info.title && info.title !== '抖音视频' && prepared.title.indexOf(info.title) < 0) {
+            prepared = { ...prepared, title: info.title };
+          }
+        }
+      }
+    } else {
+      const abs = safeJoin(relPath);
+      const stat = fs.existsSync(abs) ? fs.statSync(abs) : null;
+      if (!stat || !stat.isFile()) throw new Error('文件不存在：请重新拖入或上传这份音视频');
+      prepared = {
+        path: abs,
+        bytes: stat.size,
+        mime: videoMime(relPath),
+        title: stemOf(relPath),
+        author: '',
+        durationSec: 0,
+        platform: 'upload',
+        link: '',
+      };
+    }
+
+    const summaryTarget = (title: string, extra: Partial<VideoPromptMeta> = {}): VideoPromptMeta => ({
+      title,
+      platform: info?.platform || 'upload',
+      link: info?.link,
+      durationSec: info?.durationSec,
+      author: info?.author,
+      ...extra,
+    });
+
+    let source: VideoConvertResult['source'] = 'video';
+    let mediaPlatform = info?.platform || 'upload';
+    let mediaDuration = info?.durationSec || 0;
+    let imageCount = 0;
+    let notesModel = '';
+    let notesTruncated = false;
+    let evidenceText = '';
+    let finalMeta: VideoPromptMeta = summaryTarget(name);
+    let usedWatchModel: ResolvedVideoModel | null = null;
+
+    const watch = async (messages: ChatMessage[]) => {
+      const model = requireWatchModel();
+      usedWatchModel = model;
+      let notes: { text: string; model: string };
+      try {
+        notes = await completeVideo(videoRequestParts(messages), {
+          signal: options.signal,
+          fetchImpl: options.fetchImpl,
+          model,
+          maxTokens: NOTES_MAX_TOKENS,
+        });
+      } catch (error) {
+        if (!(error instanceof ModelOutputTruncatedError) || error.partial.trim().length < 200) throw error;
+        notesTruncated = true;
+        notes = { text: error.partial, model: model.model };
+      }
+      const text = String(notes.text || '').trim();
+      if (!text) throw new Error('视频模型没有返回观看笔记：请重试，或换更短的视频');
+      notesModel = notes.model;
+      return text;
+    };
+
+    if (subtitle) {
+      source = 'subtitle';
+      mediaPlatform = 'bilibili';
+      finalMeta = summaryTarget(info?.title || name);
+      evidenceText = subtitle.text;
+    } else if (imagePost) {
+      source = 'images';
+      mediaPlatform = 'douyin';
+      imageCount = imagePost.images.length;
+      let total = 0;
+      const encoded: { mime: string; base64: string }[] = [];
+      for (const image of imagePost.images) {
+        const buffer = fs.readFileSync(image.path);
+        total += buffer.length;
+        assertVideoInlineable(total, inlineLimit);
+        encoded.push({ mime: image.mime, base64: buffer.toString('base64') });
+      }
+      finalMeta = summaryTarget(imagePost.title || name, { author: imagePost.author });
+      evidenceText = await watch(buildImageMessages(finalMeta, encoded, imagePost.description));
+    } else {
+      if (!prepared) throw new Error('没有拿到可用的视频文件：请重试，或改用上传本地视频');
+      options.signal?.throwIfAborted();
+      const isPureAudio = /^audio\//i.test(prepared.mime);
+      const asrConfig = options.asrConfig !== undefined ? options.asrConfig : getSpeechAsrConfig();
+      const availableFfmpeg = options.ffmpegPath || installedFfmpegPath();
+
+      let asrResult: { text: string; model: string } | null = null;
+      if (isPureAudio && asrConfig) {
+        const asrDir = path.join(DATA_DIR, 'tmp', 'asr-' + crypto.randomUUID());
+        tempDirs.push(asrDir);
+        try {
+          asrResult = await tryTranscribeAudioWithAsr({
+            audioPath: prepared.path,
+            mime: prepared.mime,
+            bytes: prepared.bytes,
+            asrConfig,
+            ffmpegPath: availableFfmpeg,
+            tempDir: asrDir,
+            fetchImpl: options.fetchImpl,
+            signal: options.signal,
+          });
+        } catch {
+          options.signal?.throwIfAborted();
+          asrResult = null;
+        }
+      }
+
+      if (asrResult) {
+        source = 'asr';
+        mediaPlatform = prepared.platform;
+        mediaDuration = prepared.durationSec || 0;
+        notesModel = asrResult.model;
+        finalMeta = summaryTarget(prepared.title || name, {
+          author: prepared.author,
+          durationSec: prepared.durationSec,
+          bytes: prepared.bytes,
+        });
+        evidenceText = asrResult.text;
+      } else {
+        requireWatchModel();
+        source = prepared.platform === 'upload' ? 'upload' : 'video';
+        mediaPlatform = prepared.platform;
+        mediaDuration = prepared.durationSec || 0;
+        finalMeta = summaryTarget(prepared.title || name, {
+          author: prepared.author,
+          durationSec: prepared.durationSec,
+        });
+        const shouldSegment =
+          !isPureAudio &&
+          Boolean(availableFfmpeg) &&
+          (prepared.bytes > inlineLimit || (prepared.durationSec || 0) > LONG_VIDEO_SPLIT_THRESHOLD_SEC);
+        let segmentNotes: string | null = null;
+        if (shouldSegment && availableFfmpeg) {
+          const segDir = path.join(DATA_DIR, 'tmp', 'vseg-' + crypto.randomUUID());
+          tempDirs.push(segDir);
+          try {
+            const segments = await splitVideoIntoSegments(
+              availableFfmpeg,
+              prepared.path,
+              segDir,
+              LONG_VIDEO_SEGMENT_SEC,
+              options.signal,
+            );
+            if (segments.length >= 2 && segments.every((s) => s.bytes <= inlineLimit)) {
+              const allNotes: string[] = [];
+              for (let i = 0; i < segments.length; i += 1) {
+                options.signal?.throwIfAborted();
+                const seg = segments[i];
+                const segBuf = fs.readFileSync(seg.path);
+                const segMeta: VideoPromptMeta = {
+                  ...finalMeta,
+                  title: `${finalMeta.title}（第 ${i + 1}/${segments.length} 段，起始 ${formatFrameTimestamp(seg.offsetSec)}）`,
+                  bytes: segBuf.length,
+                };
+                const rawNote = await watch(
+                  buildVideoMessages(segMeta, { mime: 'video/mp4', base64: segBuf.toString('base64') }),
+                );
+                allNotes.push(shiftNoteTimestamps(rawNote, seg.offsetSec));
+              }
+              segmentNotes = allNotes.join('\n\n');
+            }
+          } catch {
+            options.signal?.throwIfAborted();
+            segmentNotes = null;
+          }
+        }
+
+        if (segmentNotes !== null) {
+          evidenceText = segmentNotes;
+        } else {
+          assertVideoInlineable(prepared.bytes, inlineLimit);
+          const buffer = fs.readFileSync(prepared.path);
+          assertVideoInlineable(buffer.length, inlineLimit);
+          evidenceText = await watch(
+            buildVideoMessages(finalMeta, { mime: prepared.mime, base64: buffer.toString('base64') }),
+          );
+        }
+      }
+    }
+
+    const cover = imagePost
+      ? null
+      : await saveCoverImage({
+          parentId: assetParentId,
+          coverUrl: prepared?.coverUrl || info?.coverUrl,
+          platform: mediaPlatform,
+          fetchImpl: options.fetchImpl ?? fetch,
+          signal: options.signal,
+        });
+    const imageUrls = imagePost ? saveImagePostAssets(imagePost, assetParentId) : [];
+    const coverUrl = imagePost ? imageUrls[0] : cover?.url;
+
+    // 清理同一原件之前的残留准备态，存入新的准备态供 inbox_write 自动收口关键帧与封面
+    const existing = preparedVideoContexts.get(relPath);
+    if (existing) cleanupPreparedContext(existing);
+    preparedVideoContexts.set(relPath, {
+      relPath,
+      assetParentId,
+      source,
+      mediaPlatform,
+      info,
+      prepared,
+      imagePost,
+      subtitle,
+      finalMeta,
+      evidenceText,
+      notesModel,
+      notesTruncated,
+      watchModel: usedWatchModel,
+      coverUrl,
+      imageUrls,
+      tempFiles: [...tempFiles],
+      tempDirs: [...tempDirs],
+      createdAt: Date.now(),
+    });
+    keepTempForWrite = true;
+
+    const watchModelSource: ExtractedVideoEvidence['watchModelSource'] = usedWatchModel
+      ? effective.source === 'agent'
+        ? 'agent'
+        : 'fallback'
+      : 'none';
+    const sourceLabel =
+      source === 'subtitle'
+        ? 'B站 CC 字幕'
+        : source === 'asr'
+          ? `语音转写（${notesModel}）`
+          : source === 'images'
+            ? `抖音图文（${imageCount} 张图 · ${watchModelSource === 'agent' ? 'Agent 模型直看' : '兜底视频模型'} ${notesModel}）`
+            : `视频观看笔记（${watchModelSource === 'agent' ? 'Agent 模型直看' : '兜底视频模型'} ${notesModel}）`;
+
+    const metaLines = [
+      `# 视频素材证据：${finalMeta.title || name}`,
+      `- 原件路径：${relPath}`,
+      `- 平台：${platformLabel(mediaPlatform)}`,
+      ...(finalMeta.author ? [`- 作者 / UP 主：${finalMeta.author}`] : []),
+      ...(mediaDuration > 0 ? [`- 时长：${formatDuration(mediaDuration)}`] : []),
+      ...(finalMeta.link || info?.link ? [`- 原链接：${finalMeta.link || info?.link}`] : []),
+      `- 证据来源：${sourceLabel}`,
+      ...(notesTruncated ? ['- 注意：观看笔记达到输出上限，仅涵盖前半部分，成文时需如实说明。'] : []),
+    ];
+    const writeTips = [
+      '## 成文与配图提示',
+      '- 请按主题重组为清晰、高保真、可读性强的 Markdown 文章（正文不要夹杂 `[mm:ss]` 时间戳）。',
+      ...(source === 'video' || source === 'upload'
+        ? [
+            '- 如需在关键画面/演示步骤/图表处配图，可直接在对应段落后插入 `![画面说明](frame:MM:SS)`（选 2–4 个最有信息量的时间点），调用 `inbox_write` 时系统会自动抽帧并替换为本地图片。',
+          ]
+        : []),
+      ...(source === 'images' && imageUrls.length
+        ? [
+            `- 图文原图已保存到本地（共 ${imageUrls.length} 张，第 1 张会自动作为封面，其余会自动附在文末；如需在正文穿插可用 \`![说明](image:2)\` 等序号占位）。`,
+          ]
+        : []),
+      '- 调用 `inbox_write` 时，系统会自动补齐封面图、来源区块、视频时间点与 frontmatter 元信息。',
+    ];
+
+    const evidenceMarkdown = [
+      metaLines.join('\n'),
+      '',
+      writeTips.join('\n'),
+      '',
+      '## 原始证据正文',
+      '',
+      evidenceText,
+    ].join('\n');
+
+    return {
+      source,
+      watchModelSource,
+      watchModelName: notesModel,
+      platform: mediaPlatform,
+      title: finalMeta.title || name,
+      link: finalMeta.link || info?.link || imagePost?.link || prepared?.link || '',
+      durationSec: mediaDuration,
+      coverUrl,
+      imageCount: imagePost ? imageUrls.length : coverUrl ? 1 : 0,
+      evidenceMarkdown,
+    };
+  } finally {
+    if (!keepTempForWrite) {
+      for (const file of tempFiles) {
+        try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+      }
+      for (const dir of tempDirs) {
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+    }
+  }
+}
+
+/**
+ * 当 Agent 针对已调用 `inbox_video_extract` 的视频条目执行 `inbox_write` 时，
+ * 自动完成关键帧截图（frame:MM:SS）、封面/附图/时间点收口、视频 frontmatter 写入与临时文件清理。
+ * 若该路径没有准备态上下文，返回 null（调用方走普通写入）。
+ */
+export async function finalizeVideoInboxWrite(
+  relPath: string,
+  markdown: string,
+  options: {
+    title?: string;
+    note?: string;
+    model?: string;
+    signal?: AbortSignal;
+    fetchImpl?: typeof fetch;
+    ffmpegPath?: string;
+  } = {},
+): Promise<{ derivedPath: string; chars: number; images: number } | null> {
+  pruneExpiredVideoContexts();
+  const ctx = preparedVideoContexts.get(relPath);
+  if (!ctx) return null;
+  preparedVideoContexts.delete(relPath);
+
+  try {
+    const framed = await replaceVideoFramePlaceholders(markdown, {
+      video: ctx.prepared,
+      parentId: ctx.assetParentId,
+      ffmpegPath: options.ffmpegPath,
+      link: ctx.finalMeta.link || ctx.info?.link || ctx.prepared?.link,
+      model: ctx.watchModel ?? undefined,
+      noteTimepoints: extractTimepoints(ctx.evidenceText)
+        .map((point) => parseFrameTimestamp(point.timestamp))
+        .filter((value): value is number => value !== null),
+      fetchImpl: options.fetchImpl,
+      signal: options.signal,
+    });
+
+    const body = normalizeArticle(framed.article, {
+      notes: ctx.evidenceText,
+      coverUrl: ctx.coverUrl,
+      coverAlt: ctx.imagePost ? '图文封面' : '视频封面',
+      imageUrls: ctx.imagePost ? ctx.imageUrls : undefined,
+      galleryStart: ctx.imagePost && ctx.coverUrl ? 1 : 0,
+      source: {
+        title: ctx.finalMeta.title || options.title || path.posix.basename(relPath),
+        author: ctx.finalMeta.author,
+        platformLabel: platformLabel(ctx.mediaPlatform),
+        link: ctx.finalMeta.link || ctx.info?.link || ctx.imagePost?.link || ctx.prepared?.link,
+      },
+      timepoints: !ctx.imagePost,
+    });
+
+    const imageTotal = ctx.imagePost
+      ? ctx.imageUrls.length
+      : (ctx.coverUrl ? 1 : 0) + framed.count;
+
+    const written = writeInboxMarkdown(relPath, body, options.note, {
+      model: options.model,
+      title: options.title,
+      extraFrontmatter: {
+        id: ctx.assetParentId,
+        ...videoFrontmatter({
+          source: ctx.source,
+          platform: ctx.mediaPlatform,
+          info: ctx.info,
+          prepared: ctx.prepared,
+          imagePost: ctx.imagePost,
+          subtitle: ctx.subtitle,
+        }),
+        ...(ctx.notesModel && ctx.notesModel !== options.model ? { 观看模型: ctx.notesModel } : {}),
+        ...(ctx.notesTruncated ? { 提炼范围: '部分（观看笔记达到输出上限）' } : {}),
+        ...(imageTotal > 0 ? { 配图数量: String(imageTotal) } : {}),
+      },
+    });
+
+    try {
+      removeOldDerivedProducts(
+        ctx.finalMeta.link || ctx.info?.link || ctx.imagePost?.link || '',
+        written.derivedPath,
+      );
+    } catch { /* ignore */ }
+
+    return { derivedPath: written.derivedPath, chars: written.chars, images: imageTotal };
+  } finally {
+    cleanupPreparedContext(ctx);
   }
 }

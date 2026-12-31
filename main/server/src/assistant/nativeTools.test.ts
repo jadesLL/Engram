@@ -221,3 +221,28 @@ test('pages_list：支持 prefix / tag / outdated 组合筛选并返回规则版
   assert.equal(tagData.count, 1);
   assert.equal(tagData.pages[0].path, 'Wiki/概念/旧规则概念.md');
 });
+
+test('收集箱原生工具：inbox_read 支持 offset/limit 分段读取，暴露 inbox_video_extract 且移除旧 inbox_convert', async () => {
+  const registry = nativeTools.resolveNativeToolRegistry();
+  const names = registry.definitions.map((d) => d.name);
+  assert.ok(names.includes('inbox_read'));
+  assert.ok(names.includes('inbox_video_extract'));
+  assert.ok(names.includes('inbox_write'));
+  assert.equal(names.includes('inbox_convert'), false, '不应再保留回退到旧服务端独立模式的 inbox_convert 工具');
+
+  const rel = '收集箱/长文档.txt';
+  const abs = vault.safeJoin(rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  const body = 'A'.repeat(2500) + 'B'.repeat(2500);
+  fs.writeFileSync(abs, body, 'utf8');
+
+  const page1 = await execTool('inbox_read', { path: rel, offset: 0, limit: 2500 });
+  assert.equal(page1.ok, true, page1.text);
+  assert.match(page1.text, /第 1–2500 字 \/ 共 5000 字/);
+  assert.match(page1.text, /offset=2500/);
+
+  const page2 = await execTool('inbox_read', { path: rel, offset: 2500, limit: 2500 });
+  assert.equal(page2.ok, true, page2.text);
+  assert.match(page2.text, /第 2501–5000 字 \/ 共 5000 字/);
+  assert.equal(page2.text.includes('还有'), false);
+});

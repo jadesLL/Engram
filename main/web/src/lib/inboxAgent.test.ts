@@ -30,12 +30,10 @@ function withProduct(
   return { ...item(status, capability), derivedPath };
 }
 
-test('待整理：可转格式给「转换」，agent-only 给「让 Agent 处理」，unsupported 主操作留空', () => {
-  // video（B站/抖音链接占位稿与本地音视频）也走服务端转换，主操作同样是「转换」
-  for (const capability of ['office', 'pdf', 'text', 'video'] as const) {
+test('待整理：所有可提炼格式（含图片与视频）统一给「转换」，unsupported 主操作留空', () => {
+  for (const capability of ['office', 'pdf', 'text', 'video', 'agent-only'] as const) {
     assert.equal(inboxPrimaryKind(item('pending', capability)), 'convert');
   }
-  assert.equal(inboxPrimaryKind(item('pending', 'agent-only')), 'agent');
   assert.equal(inboxPrimaryKind(item('pending', 'unsupported')), 'none');
 });
 
@@ -58,12 +56,11 @@ test('Agent 入口文案与提示固定，避免入口被改得读不懂', () =>
   assert.match(AGENT_ACTION_TIP, /收集箱/);
 });
 
-test('isServerConvertible 与服务端四种可转能力对齐（video 走视频理解管线）', () => {
+test('isServerConvertible 覆盖所有可交给内置 Agent 提炼的格式（含图片 agent-only）', () => {
   assert.deepEqual(
-    (['office', 'pdf', 'text', 'video'] as const).filter(isServerConvertible),
-    ['office', 'pdf', 'text', 'video'],
+    (['office', 'pdf', 'text', 'video', 'agent-only'] as const).filter(isServerConvertible),
+    ['office', 'pdf', 'text', 'video', 'agent-only'],
   );
-  assert.equal(isServerConvertible('agent-only'), false);
   assert.equal(isServerConvertible('unsupported'), false);
   assert.equal(isServerConvertible(''), false);
 });
@@ -79,13 +76,13 @@ test('主操作文案：视频条目是「提炼视频 / 重新提炼」，其�
   }
 });
 
-test('canConvertItem：只有服务端可转且不在转换中才可点，失败可重试', () => {
+test('canConvertItem：可提炼且不在转换中才可点，失败可重试', () => {
   assert.equal(canConvertItem(item('pending', 'text')), true);
   assert.equal(canConvertItem(item('failed', 'pdf')), true);
   assert.equal(canConvertItem(item('pending', 'video')), true);
   assert.equal(canConvertItem(item('failed', 'video')), true);
+  assert.equal(canConvertItem(item('pending', 'agent-only')), true);
   assert.equal(canConvertItem(item('converting', 'office')), false);
-  assert.equal(canConvertItem(item('pending', 'agent-only')), false);
   assert.equal(canConvertItem(item('pending', 'unsupported')), false);
 });
 
@@ -94,18 +91,18 @@ test('canReconvertItem：已转换 / 已入库且产物还在才给「重新转�
   assert.equal(canReconvertItem(withProduct('converted', 'office')), true);
   assert.equal(canReconvertItem(withProduct('converted', 'video')), true);
   assert.equal(canReconvertItem(withProduct('adopted', 'pdf')), true);
+  assert.equal(canReconvertItem(withProduct('converted', 'agent-only')), true);
   // 没有产物没有「旧产物替换」可言；转换中重复提交没有意义
   assert.equal(canReconvertItem(withProduct('pending', 'text', null)), false);
   assert.equal(canReconvertItem(withProduct('converting', 'text')), false);
-  // 不可转格式即使磁盘上有 Agent 补写的产物，也不走服务端重转
-  assert.equal(canReconvertItem(withProduct('converted', 'agent-only')), false);
+  // 不可转格式不开放重新转换
   assert.equal(canReconvertItem(withProduct('adopted', 'unsupported')), false);
 });
 
 test('主操作判定覆盖所有状态 × 能力组合（不出现漏配的空档）', () => {
   const statuses: InboxItem['status'][] = ['pending', 'converting', 'converted', 'adopted', 'failed'];
   const capabilities: InboxItem['capability'][] = ['office', 'pdf', 'text', 'video', 'agent-only', 'unsupported'];
-  const allowed: readonly InboxPrimaryKind[] = ['convert', 'process', 'retry', 'adopt', 'review', 'agent', 'none'];
+  const allowed: readonly InboxPrimaryKind[] = ['convert', 'process', 'retry', 'adopt', 'review', 'none'];
   const seen = new Set<InboxPrimaryKind>();
   for (const status of statuses) {
     for (const capability of capabilities) {
@@ -114,6 +111,6 @@ test('主操作判定覆盖所有状态 × 能力组合（不出现漏配的空�
       seen.add(kind);
     }
   }
-  // 七种主操作都可达：none 用于待整理的 unsupported，agent 用于待整理的 agent-only
+  // 六种主操作都可达：none 用于待整理的 unsupported，其余全部走统一转换/提炼链路
   assert.equal(seen.size, allowed.length);
 });

@@ -227,7 +227,7 @@ test('GET /api/inbox/derived：旧转换稿的微信外链图首次读取就本�
   }
 });
 
-test('已转换的条目支持重新转换：已有完成记录时再调用会新建任务与会话', async () => {
+test('已转换的条目支持重新提炼：统一走内置 Agent 新建会话并挂接运行态', async () => {
   const rel = `${INBOX_DIR_REL}/重转样本.txt`;
   fs.mkdirSync(path.join(BRAIN_DIR, INBOX_DIR_REL), { recursive: true });
   fs.writeFileSync(path.join(BRAIN_DIR, INBOX_DIR_REL, '重转样本.txt'), '第一版正文');
@@ -237,22 +237,45 @@ test('已转换的条目支持重新转换：已有完成记录时再调用会�
     path.join(derivedDir, '2026.09.24_重转样本.md'),
     '---\n标题: 重转样本\n来源: 收集箱/重转样本.txt\n---\n\n# 第一版\n'
   );
-  // 上一次转换已经完成：重新转换不能被 enqueue 的「刚做过」窗口吞掉
-  const previous = db.prepare(
-    `INSERT INTO jobs(kind,payload,status,created_at,updated_at)
-     VALUES('inbox_convert',?,'done',?,?)`
-  ).run(JSON.stringify({ path: rel }), new Date().toISOString(), new Date().toISOString());
+  const { setSetting } = await import('../lib/db.js');
+  const { cancelRun } = await import('../assistant/runner.js');
+  const originalFetch = globalThis.fetch;
+  // 配置临时 Agent 密钥并用离线 mock 拦截模型请求，避免发出外部网络调用
+  setSetting('native_agent_models', JSON.stringify({
+    version: 1,
+    official: { apiKeyEnv: 'DEEPSEEK_API_KEY', models: [{ id: 'deepseek-chat', inputModalities: ['text'] }] },
+    providers: {},
+    default: { provider: 'deepseek-official', model: 'deepseek-chat' },
+    keys: { DEEPSEEK_API_KEY: 'sk-test-inbox-convert' },
+  }));
+  globalThis.fetch = (async () =>
+    new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })) as typeof fetch;
 
-  const res = await app.inject({
-    method: 'POST', url: '/api/inbox/convert', headers: auth(), payload: { paths: [rel] },
-  });
-  assert.equal(res.statusCode, 200, res.body);
-  const queued = res.json().queued as { path: string; jobId: number; sessionId: string }[];
-  assert.equal(queued.length, 1);
-  assert.notEqual(queued[0].jobId, Number(previous.lastInsertRowid), '重新转换应新建任务');
-  const row = db.prepare('SELECT status FROM jobs WHERE id = ?').get(queued[0].jobId) as { status: string };
-  assert.equal(row.status, 'pending');
-  assert.ok(queued[0].sessionId, '重新转换也要有可查看过程的会话');
+  let runId = '';
+  try {
+    const res = await app.inject({
+      method: 'POST', url: '/api/inbox/convert', headers: auth(), payload: { paths: [rel] },
+    });
+    assert.equal(res.statusCode, 200, res.body);
+    const queued = res.json().queued as { path: string; jobId: number; sessionId: string; runId: string }[];
+    assert.equal(queued.length, 1);
+    assert.ok(queued[0].sessionId, '应新建真实 Agent 会话');
+    assert.ok(queued[0].runId, '应返回真实 Agent 运行 ID');
+    runId = queued[0].runId;
+    const runRow = db.prepare('SELECT session_id, context FROM assistant_runs WHERE id = ?').get(runId) as {
+      session_id: string;
+      context: string;
+    };
+    assert.equal(runRow.session_id, queued[0].sessionId);
+    assert.equal(JSON.parse(runRow.context).inboxDistillPath, rel);
+  } finally {
+    if (runId) await cancelRun(runId);
+    globalThis.fetch = originalFetch;
+    db.prepare(`DELETE FROM settings WHERE key = 'native_agent_models'`).run();
+  }
 });
 
 test('入库后状态变 adopted：带回知识库副本，计数进已入库', async () => {

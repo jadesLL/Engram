@@ -38,7 +38,7 @@ export async function ensureVideoProviderSeeded(_origin: string | null): Promise
       api: VIDEO_MODEL_API,
       baseURL: VIDEO_PROVIDER_BASE_URL,
       apiKeyEnv: VIDEO_PROVIDER_KEY_ENV,
-      models: [{ id: VIDEO_MODEL_ID, name: 'Qwen3.8 Omni Flash', contextWindow: 128000, input: ['text', 'image'] }],
+      models: [{ id: VIDEO_MODEL_ID, name: 'Qwen3.8 Omni Flash', contextWindow: 128000, input: ['text', 'image', 'video'] }],
     };
     saveNativeModelsConfig(cfg);
     setSetting(SEEDED_SETTING, '1');

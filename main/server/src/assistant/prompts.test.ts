@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildTask, normalizeInboxFiles, normalizeLibraryFiles } from './prompts.js';
+import { buildNativePromptBundle, buildTask, normalizeInboxFiles, normalizeLibraryFiles } from './prompts.js';
 
 /**
  * 消息附件在任务文本里的口径：
@@ -129,3 +129,17 @@ test('buildTask：知识库文件路径进不可信上下文块，读写口径�
   assert.equal(plain.includes('用户引用了 1 份知识库文件'), false);
 });
 
+test('buildNativePromptBundle：带 inboxDistillPath 时自动注入内置 inbox-semantic-to-md Skill，且不污染静态 systemPrompt', () => {
+  const plain = buildNativePromptBundle('你好');
+  const distill = buildNativePromptBundle('请提炼这份表格', {
+    inboxDistillPath: '收集箱/业绩.xlsx',
+    inboxFiles: [{ path: '收集箱/业绩.xlsx', name: '业绩.xlsx', source: 'inbox' }],
+  });
+  assert.equal(distill.systemPrompt, plain.systemPrompt, 'systemPrompt 必须保持静态以利前缀缓存');
+  assert.match(distill.systemPrompt, /inbox_video_extract/);
+  assert.equal(distill.systemPrompt.includes('inbox_convert'), false);
+  assert.match(distill.userContent, /本轮内置 Skill：inbox-semantic-to-md/);
+  assert.match(distill.userContent, /高保真整理/);
+  assert.match(distill.userContent, /表格保真/);
+  assert.equal(plain.userContent.includes('本轮内置 Skill：inbox-semantic-to-md'), false);
+});
