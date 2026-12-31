@@ -83,7 +83,7 @@ test('GET /api/search?limit= 生效并夹紧到 1-30', async () => {
 test('GET /api/search 空查询返回空数组', async () => {
   const res = await search('?q=');
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.json().hits, []);
+  assert.deepEqual(res.json(), { hits: [], synonyms: [], synonymSource: 'none' });
 });
 
 test('GET /api/search 未授权返回 401', async () => {

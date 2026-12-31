@@ -49,7 +49,6 @@ import {
 const PUBLIC_SETTINGS = [
   'zcode_config',
   'ddns_config',
-  'search_synonyms',
   // 专名勘误表（每行 `错写=正写`）：记灵感的落盘前勘误无条件照它改。
   // 编辑界面属 P3，先支持接口写入（见 lib/textFix.ts 的 parseFixTable）。
   'name_fixes',

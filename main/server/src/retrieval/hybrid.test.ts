@@ -18,13 +18,14 @@ let setSetting: (key: string, value: string) => void;
 let getSetting: (key: string) => string | undefined;
 let writePage: (relPath: string, content: string, extra?: Record<string, any>) => any;
 let indexPage: (pageId: string) => Promise<any>;
-let hybridSearch: (query: string, limit?: number) => Promise<any[]>;
+let hybridSearch: (query: string, limit?: number, deps?: any) => Promise<any[]>;
+let hybridSearchWithMeta: (query: string, limit?: number, deps?: any) => Promise<any>;
 
 before(async () => {
   ({ db, migrate, setSetting, getSetting } = await import('../lib/db.js'));
   ({ writePage } = await import('../lib/vault.js'));
   ({ indexPage } = await import('../pipeline/indexer.js'));
-  ({ hybridSearch } = await import('./hybrid.js'));
+  ({ hybridSearch, hybridSearchWithMeta } = await import('./hybrid.js'));
   migrate();
 });
 
@@ -59,10 +60,35 @@ test('单字检索：搜「器」命中含「服务器」的页面（单字入�
   assert.ok(titlesOf(hits).includes('部署指南'), `实际: ${titlesOf(hits).join(',')}`);
 });
 
-test('同义词展开：配置 部署,上线 后搜「上线」命中「部署指南」', async () => {
-  setSetting('search_synonyms', '部署,上线');
-  const hits = await hybridSearch('怎么上线');
-  assert.ok(titlesOf(hits).includes('部署指南'), `实际: ${titlesOf(hits).join(',')}`);
+test('同义词内置兜底：未配模型时自动用只读内置词表，搜「上线」命中「部署指南」', async () => {
+  // 即使历史 settings 里留着空值，也不影响只读内置词表兜底
+  setSetting('search_synonyms', '');
+  const res = await hybridSearchWithMeta('怎么上线', 12, { resolveEndpoint: () => null });
+  assert.equal(res.synonymSource, 'builtin');
+  assert.ok(res.synonyms.includes('部署'));
+  assert.ok(titlesOf(res.hits).includes('部署指南'), `实际: ${titlesOf(res.hits).join(',')}`);
+});
+
+test('同义词 AI 优先：模型实时扩词可命中内置词表未覆盖的表达', async () => {
+  const res = await hybridSearchWithMeta('蓝绿切换', 12, {
+    resolveEndpoint: () => ({
+      provider: 'deepseek-official',
+      providerLabel: 'DeepSeek',
+      model: 'deepseek-chat',
+      api: 'openai-completions',
+      baseUrl: 'https://api.deepseek.com',
+      apiKey: 'sk-test',
+      contextWindow: 128000,
+      supportsImage: false,
+    }),
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ choices: [{ message: { content: '部署,回滚' } }] }), {
+        status: 200,
+      })) as typeof fetch,
+  });
+  assert.equal(res.synonymSource, 'ai');
+  assert.deepEqual(res.synonyms, ['部署', '回滚']);
+  assert.ok(titlesOf(res.hits).includes('部署指南'), `实际: ${titlesOf(res.hits).join(',')}`);
 });
 
 test('英文词：unicode61 原生分词命中', async () => {

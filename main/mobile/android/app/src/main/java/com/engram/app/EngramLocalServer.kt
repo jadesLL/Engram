@@ -545,7 +545,29 @@ class EngramLocalServer private constructor(private val context: Context) {
 
         get("/api/search") {
             if (!call.authorize()) return@get
-            call.json(JSONObject().put("hits", db.search(call.request.queryParameters["q"].orEmpty())))
+            val q = call.request.queryParameters["q"].orEmpty().trim()
+            if (q.isEmpty()) {
+                call.json(JSONObject().put("hits", JSONArray()).put("synonyms", JSONArray()).put("synonymSource", "none"))
+                return@get
+            }
+            val limitParam = call.request.queryParameters["limit"]?.let { "&limit=${encoded(it)}" }.orEmpty()
+            // 已绑定中枢且在线时优先走中枢检索（方案 C：AI 实时同义词扩展）；
+            // 离线、未绑定或中枢异常时无缝回退本地检索 + 只读内置同义词兜底。
+            if (agent.configured()) {
+                val remote = runCatching {
+                    withContext(Dispatchers.IO) { agent.request("GET", "/api/search?q=${encoded(q)}$limitParam", null) }
+                }.getOrNull()
+                if (remote != null && remote.status in 200..299 && remote.body.isNotEmpty()) {
+                    val type = runCatching { ContentType.parse(remote.contentType) }.getOrDefault(ContentType.Application.Json)
+                    call.response.header(HttpHeaders.CacheControl, "no-store")
+                    call.response.header(HttpHeaders.ContentLength, remote.body.size.toString())
+                    withContext(Dispatchers.IO) {
+                        call.respondOutputStream(type, HttpStatusCode.OK) { write(remote.body) }
+                    }
+                    return@get
+                }
+            }
+            call.json(db.searchWithMeta(q))
         }
         get("/api/graph") {
             if (!call.authorize()) return@get

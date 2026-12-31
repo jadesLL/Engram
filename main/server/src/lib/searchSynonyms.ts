@@ -1,9 +1,12 @@
+import { expandSynonymTerms, parseSynonyms } from './fts.js';
+
 /**
- * 搜索同义词预置表。
+ * 搜索同义词只读内置兜底表。
  *
- * 作用：全文检索按「每行一组、组内词互为同义词」的规则做 OR 扩召回
- * （见 lib/fts.ts 的 parseSynonyms/expandSynonymTerms）。新库首次启动时把本表
- * 写入 settings.search_synonyms 作为起点，用户可自由增删；改过或清空后不再覆盖。
+ * 作用：全文检索优先走 AI 实时同义词扩展（见 retrieval/aiSynonyms.ts）；
+ * 当未配置模型、网络不可用、超时或模型未给出有效同义词时，自动回退本表做 OR 扩召回
+ * （见 lib/fts.ts 的 parseSynonyms/expandSynonymTerms）。本表为纯内置只读兜底，
+ * 不再写入 settings.search_synonyms，也不向用户展示或提供编辑入口。
  *
  * 维护约定：
  *  - 只放**确实同义**的词，不要放相关但不同义的（OR 扩召回会拉进无关结果、掉精度）。
@@ -121,3 +124,11 @@ export const DEFAULT_SEARCH_SYNONYMS = [
   '迁移,搬迁,Migrate',
   '通知,Notification',
 ].join('\n');
+
+/** 预解析的只读内置同义词组（模块加载时解析一次，检索兜底零解析开销） */
+export const BUILTIN_SYNONYM_GROUPS: string[][] = parseSynonyms(DEFAULT_SEARCH_SYNONYMS);
+
+/** 使用只读内置词表展开查询同义词 */
+export function expandBuiltinSynonyms(query: string): string[] {
+  return expandSynonymTerms(query, BUILTIN_SYNONYM_GROUPS);
+}

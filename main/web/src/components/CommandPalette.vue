@@ -196,7 +196,7 @@ const actionItems = computed<PaletteItem[]>(() => {
       kind: 'action',
       tag: '动作',
       title: q ? `在全文搜索页查找“${q}”` : '前往全文搜索页',
-      sub: '搜索正文内容与同义词召回',
+      sub: '搜索正文内容与 AI 同义词召回',
       icon: 'search',
       run: () => {
         void router.push(q ? `/search?q=${encodeURIComponent(q)}` : '/search');

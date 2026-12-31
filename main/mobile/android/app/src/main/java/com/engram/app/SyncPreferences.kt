@@ -11,7 +11,7 @@ class SyncPreferences(private val db: LocalDatabase) {
         val defaults = linkedMapOf("knowledge" to true, "materials" to true, "assets" to true,
             "aiWorkspace" to true, "sessions" to true, "board" to true, "customerResearch" to true,
             "homeCards" to false, "settings" to false)
-        val keys = listOf("home_layout", "search_synonyms", "name_fixes", "show_ai_workspace", "theme", "editor_mode")
+        val keys = listOf("home_layout", "name_fixes", "show_ai_workspace", "theme", "editor_mode")
     }
     fun categories(): JSONObject {
         val saved = runCatching { JSONObject(db.setting("sync_categories") ?: "{}") }.getOrDefault(JSONObject())

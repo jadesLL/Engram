@@ -26,7 +26,6 @@ export interface SettingsSearchEntry {
 /** 分组级别名 / 英文检索词（按 settingsDomains 的 group.id 索引，与分组命中合并） */
 export const SETTINGS_GROUP_KEYWORDS: Readonly<Record<string, string>> = {
   'account-connection': '直连 隧道 IPv6 IPv4 局域网',
-  'data-synonyms': '同义 近义 召回 搜索',
   'data-location': '数据目录 仓库 路径',
   'storage-trash': '删除 恢复 清空 trash',
   'storage-assets': '图片 占用 清理 附件',
@@ -59,7 +58,7 @@ export const SETTINGS_ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   { title: '修改密码', group: 'account-credentials', domain: 'account', keywords: 'password 登录密码 密码' },
   { title: '退出登录', group: 'account-credentials', domain: 'account', keywords: 'logout 登出 会话' },
 
-  // 界面与检索
+  // 界面外观
   { title: '主题', group: 'account-appearance', domain: 'interface', keywords: 'theme 深色 浅色 跟随系统 外观' },
   { title: '界面缩放', group: 'account-appearance', domain: 'interface', keywords: 'zoom 缩放 大小 比例 全局缩放 软件缩放' },
   { title: '悬停提示严格避让', group: 'account-appearance', domain: 'interface', keywords: 'tooltip 提示 悬浮' },
