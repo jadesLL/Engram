@@ -285,7 +285,7 @@ test('同一天两条灵感拟出同一个标题：第二条加序号，且 fron
   );
   assert.equal(secondResult.staged, 'done');
   assert.notEqual(secondResult.path, firstResult.path, '两条灵感不能落同一个文件');
-  assert.match(path.posix.basename(secondResult.path), /^2026\.\d{2}\.\d{2}_北自所样车尺寸待确认( \(\d+\))?\.md$/);
+  assert.match(path.posix.basename(secondResult.path), /^\d{4}\.\d{2}\.\d{2}_北自所样车尺寸待确认( \(\d+\))?\.md$/);
   // frontmatter 标题必须与文件名一致：否则页面标题与文件名分裂（历史 renamePageSafely 撞名分支的老问题）
   const meta = db.prepare(`SELECT title FROM pages WHERE id = ?`).get(second.id) as any;
   assert.equal(meta.title, path.posix.basename(secondResult.path).replace(/\.md$/, ''));

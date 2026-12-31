@@ -12,6 +12,10 @@
 > **2026-12-31 提供商级同步开关**：每个模型提供商（官方 DeepSeek 与每个自定义提供商）可单独勾选「同步」，
 > 缺省 / `sync: true` = 同步；`sync: false` = 该提供商及其全部模型与 Key 只留本机、不上传，
 > 并在其它同步设备移除此前同步过去的整个提供商副本。各设备默认模型固定不变，不受同步开关影响。
+>
+> **2026-12 原生引擎真源升级**：内置 Agent 已全面切换为 Engram 原生进程内引擎，本机模型配置真源改为
+> SQLite `settings.native_agent_models`（`assistant/nativeConfig.ts`），同步落盘不再需要重启任何外部子进程；
+> 下文中关于 `$DSH_HOME/profiles/web/cordis.patch.yml` 与 `.credentials.yaml` 的文件级读写逻辑保留为历史一次性迁移与向后兼容解析器。
 
 ## 目标
 

@@ -1,3 +1,5 @@
+import { redactSecrets } from './redact.js';
+
 /**
  * 三大 LLM 线协议（openai-completions / openai-responses / anthropic-messages）的共享基础原语：
  *  - URL 拼接与响应文本抽取（供 assistant/llmStream、lib/modelClient、assistant/title 共用，消除三套重复实现）；
@@ -90,7 +92,7 @@ export function pickAnthropicText(json: any): string {
   return content.map((block: any) => (typeof block?.text === 'string' ? block.text : '')).join('');
 }
 
-/** 从 HTTP 错误响应体提取人类可读报错 */
+/** 从 HTTP 错误响应体提取人类可读报错（自动脱敏上游回显的密钥/令牌） */
 export function extractHttpErrorText(status: number, bodyText: string): string {
   const trimmed = bodyText.trim();
   if (trimmed) {
@@ -98,12 +100,12 @@ export function extractHttpErrorText(status: number, bodyText: string): string {
       const parsed = JSON.parse(trimmed) as any;
       const msg = parsed?.error?.message || parsed?.message || parsed?.detail;
       if (typeof msg === 'string' && msg.trim()) {
-        return `模型接口返回 HTTP ${status}：${msg.trim()}`;
+        return `模型接口返回 HTTP ${status}：${redactSecrets(msg.trim())}`;
       }
     } catch {
       /* 非 JSON 原文 */
     }
-    return `模型接口返回 HTTP ${status}：${trimmed.slice(0, 300)}`;
+    return `模型接口返回 HTTP ${status}：${redactSecrets(trimmed.slice(0, 300))}`;
   }
   return `模型接口返回 HTTP ${status}`;
 }
@@ -163,20 +165,21 @@ export function classifyHttpError(
 
 /** 判断流式 SSE 错误消息是否可重试（如 Anthropic overloaded_error / rate_limit_error） */
 export function classifySseErrorEvent(message: string, partialEmitted: boolean): LlmStreamError {
-  if (CONTEXT_OVERFLOW_RE.test(message)) {
-    return new LlmStreamError('context_overflow', `模型接口流式错误：${message}`, {
+  const safeMessage = redactSecrets(message);
+  if (CONTEXT_OVERFLOW_RE.test(safeMessage)) {
+    return new LlmStreamError('context_overflow', `模型接口流式错误：${safeMessage}`, {
       retryable: false,
       partialEmitted,
     });
   }
-  if (/rate.?limit|overloaded|temporarily unavailable|server_error|internal error|service unavailable|too many requests/i.test(message)) {
-    const code: LlmErrorCode = /rate.?limit|too many requests/i.test(message) ? 'rate_limit' : 'server_error';
-    return new LlmStreamError(code, `模型接口流式错误：${message}`, {
+  if (/rate.?limit|overloaded|temporarily unavailable|server_error|internal error|service unavailable|too many requests/i.test(safeMessage)) {
+    const code: LlmErrorCode = /rate.?limit|too many requests/i.test(safeMessage) ? 'rate_limit' : 'server_error';
+    return new LlmStreamError(code, `模型接口流式错误：${safeMessage}`, {
       retryable: !partialEmitted,
       partialEmitted,
     });
   }
-  return new LlmStreamError('invalid_request', `模型接口流式错误：${message}`, {
+  return new LlmStreamError('invalid_request', `模型接口流式错误：${safeMessage}`, {
     retryable: false,
     partialEmitted,
   });
@@ -210,7 +213,7 @@ export function classifyRuntimeStreamError(
     }
     return error;
   }
-  const msg = error instanceof Error ? error.message : String(error || '网络异常');
+  const msg = redactSecrets(error instanceof Error ? error.message : String(error || '网络异常'));
   return new LlmStreamError('network_error', `模型请求网络异常：${msg}`, {
     retryable: !opts.partialEmitted,
     partialEmitted: opts.partialEmitted,

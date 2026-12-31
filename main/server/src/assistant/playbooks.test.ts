@@ -10,7 +10,7 @@ import {
   TASK_BOARD_PLAYBOOK,
   WEEKLY_TASKS_QUESTION,
 } from './playbooks.js';
-import { buildTask } from './prompts.js';
+import { buildNativePromptBundle } from './prompts.js';
 
 /**
  * 常驻问题手册是「界面推荐项 → 内置 Agent 作业方式」的翻译层：文案在 web 侧、
@@ -135,42 +135,39 @@ test('看板手册：显式 id 取到、共用同一套取数口径、多一段�
   assert.match(text, /每节最多 8 张卡/);
 });
 
-test('buildTask：context.playbook 显式指定时压过关键词命中（同一个问题两种手册）', () => {
-  const board = buildTask(WEEKLY_TASKS_QUESTION, { playbook: TASK_BOARD_PLAYBOOK }, [], SATURDAY);
+test('buildNativePromptBundle：context.playbook 显式指定时压过关键词命中（同一个问题两种手册）', () => {
+  const board = buildNativePromptBundle(WEEKLY_TASKS_QUESTION, { playbook: TASK_BOARD_PLAYBOOK }, SATURDAY).userContent;
   assert.match(board, /【任务看板：下周的工作任务】/);
   assert.doesNotMatch(board, /【常驻问题/);
   assert.ok(board.endsWith(WEEKLY_TASKS_QUESTION));
 
   // 未知 id 当成没指定：退回按消息命中常驻手册，不会把请求打空
-  const fallback = buildTask(WEEKLY_TASKS_QUESTION, { playbook: '没这个 id' }, [], SATURDAY);
+  const fallback = buildNativePromptBundle(WEEKLY_TASKS_QUESTION, { playbook: '没这个 id' }, SATURDAY).userContent;
   assert.match(fallback, /【常驻问题：下周的工作任务有哪些】/);
 });
 
-test('buildTask：命中常驻问题时在约定之后补手册，用户消息仍在最后', () => {
-  const task = buildTask(WEEKLY_TASKS_QUESTION, undefined, [], SATURDAY);
-  const rulesAt = task.indexOf('【Engram 内置 Agent 约定】');
-  const playbookAt = task.indexOf('【常驻问题：下周的工作任务有哪些】');
-  assert.ok(rulesAt >= 0 && playbookAt > rulesAt, '手册排在约定之后');
-  assert.match(task, /今天是 2026-09-26（周六）/);
-  assert.ok(task.endsWith(WEEKLY_TASKS_QUESTION));
+test('buildNativePromptBundle：命中常驻问题时下发原生手册，用户消息仍在最后，且静态 systemPrompt 不受影响', () => {
+  const weekly = buildNativePromptBundle(WEEKLY_TASKS_QUESTION, undefined, SATURDAY);
+  assert.match(weekly.userContent, /【本轮专项作业手册】/);
+  assert.match(weekly.userContent, /【常驻问题：下周的工作任务有哪些】/);
+  assert.match(weekly.userContent, /今天是 2026-09-26（周六）/);
+  assert.ok(weekly.userContent.endsWith(WEEKLY_TASKS_QUESTION));
 
   // 没命中的问题不带手册（不白花 token，也不把不相干的回答拽成任务清单）
-  const plain = buildTask('这页讲了什么？', undefined, [], SATURDAY);
-  assert.doesNotMatch(plain, /常驻问题/);
-  assert.match(plain, /【Engram 内置 Agent 约定】/);
-  assert.ok(plain.endsWith('这页讲了什么？'));
+  const plain = buildNativePromptBundle('这页讲了什么？', undefined, SATURDAY);
+  assert.doesNotMatch(plain.userContent, /常驻问题/);
+  assert.equal(plain.systemPrompt, weekly.systemPrompt, '静态 systemPrompt 保持字节一致');
+  assert.ok(plain.userContent.endsWith('这页讲了什么？'));
 });
 
-test('buildTask：带界面上下文与历史时手册仍在下发文本里（位置不影响定位）', () => {
-  const task = buildTask(
+test('buildNativePromptBundle：带界面上下文时手册与定位线索并存，用户消息仍在末尾', () => {
+  const task = buildNativePromptBundle(
     WEEKLY_TASKS_QUESTION,
     { currentPage: { id: 'p1', title: '京津区' } },
-    [{ role: 'user', content: '上周做了什么' }],
-    SATURDAY
-  );
+    SATURDAY,
+  ).userContent;
   assert.match(task, /【常驻问题：下周的工作任务有哪些】/);
   assert.match(task, /当前页面：《京津区》（id=p1）/);
-  assert.match(task, /上周做了什么/);
   assert.ok(task.endsWith(WEEKLY_TASKS_QUESTION));
 });
 

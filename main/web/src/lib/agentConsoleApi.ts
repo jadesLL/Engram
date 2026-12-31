@@ -241,7 +241,7 @@ export interface TogglePluginBody {
 export interface AdvancedPayload {
   writable: boolean;
   sessionLog: { enabled: boolean; revision: number };
-  console: { dshVersion: string | null; home: string };
+  console: { dshVersion: string | null; home: string; traceDir?: string };
 }
 
 export interface SessionLogBody {
