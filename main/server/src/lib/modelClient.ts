@@ -386,50 +386,74 @@ function tokenLimitRejected(raw: string): boolean {
 export interface StreamOptions extends CompleteOptions {
   /** 每收到一段正文回调一次（reasoning / 工具帧已过滤，只给要写进正文的文本） */
   onDelta?: (text: string) => void;
+  /** 可选：每收到一段思考增量回调一次（收集箱流式转换等需要展示思考过程的调用方使用） */
+  onReasoningDelta?: (text: string) => void;
 }
 
+interface StreamFramePiece {
+  text: string;
+  reasoning: string;
+}
+
+const EMPTY_PIECE: StreamFramePiece = { text: '', reasoning: '' };
+
 /**
- * 把三种线协议的 SSE 帧翻译成正文增量。
- * 只取「要写进正文」的文本：reasoning_content / thinking / 工具调用一律忽略，
- * 否则推理模型会把思考过程也打进正文。
+ * 把三种线协议的 SSE 帧翻译成正文与思考增量。
+ * 正文与思考严格分离：默认调用方只消费 text，不会把思考过程打进正文；
+ * 需要展示思考过程的调用方再按需订阅 reasoning。
  */
 function streamFrameReader(protocol: ModelProtocol) {
   let streamError = '';
   let truncated = false;
   return {
-    read(_event: string, data: any): string {
-      if (!data || typeof data !== 'object') return '';
+    read(_event: string, data: any): StreamFramePiece {
+      if (!data || typeof data !== 'object') return EMPTY_PIECE;
       if (protocol === 'anthropic-messages') {
         if (data.type === 'error') {
           streamError = data?.error?.message || '上游返回错误';
-          return '';
+          return EMPTY_PIECE;
         }
         if (data.type === 'message_delta' && data?.delta?.stop_reason) {
           if (data.delta.stop_reason === 'max_tokens') truncated = true;
-          return '';
+          return EMPTY_PIECE;
         }
         if (data.type === 'content_block_delta') {
           const delta = data?.delta;
-          if (delta?.type === 'text_delta' && typeof delta.text === 'string') return delta.text;
-          return '';
+          if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
+            return { text: delta.text, reasoning: '' };
+          }
+          if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+            return { text: '', reasoning: delta.thinking };
+          }
+          return EMPTY_PIECE;
         }
         if (data.type === 'content_block_start') {
           const block = data?.content_block;
-          if (block?.type === 'text' && typeof block.text === 'string') return block.text;
+          if (block?.type === 'text' && typeof block.text === 'string') {
+            return { text: block.text, reasoning: '' };
+          }
+          if (block?.type === 'thinking' && typeof block.thinking === 'string') {
+            return { text: '', reasoning: block.thinking };
+          }
         }
-        return '';
+        return EMPTY_PIECE;
       }
       if (protocol === 'openai-responses') {
-        if (data.type === 'response.output_text.delta' && typeof data.delta === 'string') return data.delta;
+        if (data.type === 'response.output_text.delta' && typeof data.delta === 'string') {
+          return { text: data.delta, reasoning: '' };
+        }
+        if (data.type === 'response.reasoning_summary_text.delta' && typeof data.delta === 'string') {
+          return { text: '', reasoning: data.delta };
+        }
         if (data.type === 'response.incomplete') {
           truncated = true;
-          return '';
+          return EMPTY_PIECE;
         }
         if (data.type === 'response.failed' || data.type === 'error') {
           streamError = data?.response?.error?.message || data?.error?.message || data?.message || '上游返回错误';
-          return '';
+          return EMPTY_PIECE;
         }
-        return '';
+        return EMPTY_PIECE;
       }
       // openai-completions：多数网关只发 `data: {...}`，没有 event 名
       if (data.type === 'error' || data.error) {
@@ -437,16 +461,23 @@ function streamFrameReader(protocol: ModelProtocol) {
           || (typeof data.error === 'string' ? data.error : '')
           || data?.message
           || '上游返回错误';
-        return '';
+        return EMPTY_PIECE;
       }
       const choice = data?.choices?.[0];
       if (choice?.finish_reason === 'length') truncated = true;
-      const content = choice?.delta?.content;
-      if (typeof content === 'string') return content;
+      const delta = choice?.delta;
+      const reasoning = typeof delta?.reasoning_content === 'string'
+        ? delta.reasoning_content
+        : typeof delta?.reasoning === 'string'
+          ? delta.reasoning
+          : '';
+      const content = delta?.content;
+      let text = '';
+      if (typeof content === 'string') text = content;
       if (Array.isArray(content)) {
-        return content.map((block: any) => (typeof block?.text === 'string' ? block.text : '')).join('');
+        text = content.map((block: any) => (typeof block?.text === 'string' ? block.text : '')).join('');
       }
-      return '';
+      return text || reasoning ? { text, reasoning } : EMPTY_PIECE;
     },
     get error(): string {
       return streamError;
@@ -473,10 +504,6 @@ export async function streamText(
 ): Promise<CompleteResult> {
   const config = options.config ?? editorCandidates()[0]?.config ?? {};
   const fetchImpl = options.fetchImpl ?? fetch;
-  const request = modelRequest(config, messages, {
-    maxTokens: options.maxTokens,
-    temperature: options.temperature,
-  });
 
   const fallback = async (): Promise<CompleteResult> => {
     const result = await completeText(messages, options);
@@ -489,18 +516,33 @@ export async function streamText(
     ? AbortSignal.any([options.signal, timeout])
     : options.signal ?? timeout;
 
-  const response = await fetchImpl(request.url, {
-    method: 'POST',
-    headers: request.headers,
-    body: JSON.stringify({ ...request.body, stream: true }),
-    signal,
-  });
+  const send = async (maxTokens: number | undefined) => {
+    const request = modelRequest(config, messages, {
+      maxTokens,
+      temperature: options.temperature,
+    });
+    const response = await fetchImpl(request.url, {
+      method: 'POST',
+      headers: request.headers,
+      body: JSON.stringify({ ...request.body, stream: true }),
+      signal,
+    });
+    return { request, response };
+  };
 
+  let { request, response } = await send(options.maxTokens);
   if (!response.ok) {
-    const raw = await response.text().catch(() => '');
+    let raw = await response.text().catch(() => '');
+    // 与 completeText 同口径：自定义网关拒绝大 max_tokens 时先退到保守预算 8192 再试一次流式
+    if ((options.maxTokens ?? 0) > 8192 && tokenLimitRejected(raw)) {
+      ({ request, response } = await send(8192));
+      if (!response.ok) raw = await response.text().catch(() => '');
+    }
     // 网关明确拒绝流式参数：退回一次性补全，别让用户看到「参数不合法」
-    if ([400, 404, 405, 415, 422, 501].includes(response.status)) return fallback();
-    throw new Error(`模型请求失败（${response.status}）：${raw.slice(0, 300)}`);
+    if (!response.ok) {
+      if ([400, 404, 405, 415, 422, 501].includes(response.status)) return fallback();
+      throw new Error(`模型请求失败（${response.status}）：${raw.slice(0, 300)}`);
+    }
   }
 
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
@@ -531,9 +573,13 @@ export async function streamText(
     await consumeSseStream(response.body, (event, data) => {
       sawFrame = true;
       const piece = reader.read(event, data);
-      if (!piece) return;
-      text += piece;
-      options.onDelta?.(piece);
+      if (piece.reasoning) {
+        options.onReasoningDelta?.(piece.reasoning);
+      }
+      if (piece.text) {
+        text += piece.text;
+        options.onDelta?.(piece.text);
+      }
     });
   } catch (error) {
     if (text.trim()) throw new ModelOutputTruncatedError('生成中断（连接断开）', text);

@@ -177,3 +177,75 @@ test('空输出与空事件流都有明确错误', async () => {
     ModelEmptyResponseError,
   );
 });
+
+test('三种线协议按需回调思考增量，且不混入正文', async () => {
+  // openai-completions
+  const oaText: string[] = [];
+  const oaReason: string[] = [];
+  const r1 = await streamText([{ role: 'user', content: '分析' }], {
+    config: CONFIG,
+    fetchImpl: async () => sseResponse([
+      frame({ choices: [{ delta: { reasoning_content: '先看表头' } }] }),
+      frame({ choices: [{ delta: { reasoning: '，再核对数字' } }] }),
+      frame({ choices: [{ delta: { content: '| 指标 | 数值 |' }, finish_reason: 'stop' }] }),
+      'data: [DONE]\n\n',
+    ]),
+    onDelta: (t) => oaText.push(t),
+    onReasoningDelta: (t) => oaReason.push(t),
+  });
+  assert.equal(r1.text, '| 指标 | 数值 |');
+  assert.deepEqual(oaText, ['| 指标 | 数值 |']);
+  assert.deepEqual(oaReason, ['先看表头', '，再核对数字']);
+
+  // anthropic-messages
+  const claudeReason: string[] = [];
+  const r2 = await streamText([{ role: 'user', content: '分析' }], {
+    config: { ...CONFIG, api: 'anthropic-messages' },
+    fetchImpl: async () => sseResponse([
+      frame({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '分段整理' } }, 'content_block_delta'),
+      frame({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: '正文' } }, 'content_block_delta'),
+      frame({ type: 'message_delta', delta: { stop_reason: 'end_turn' } }, 'message_delta'),
+    ]),
+    onReasoningDelta: (t) => claudeReason.push(t),
+  });
+  assert.equal(r2.text, '正文');
+  assert.deepEqual(claudeReason, ['分段整理']);
+
+  // openai-responses
+  const respReason: string[] = [];
+  const r3 = await streamText([{ role: 'user', content: '分析' }], {
+    config: { ...CONFIG, api: 'openai-responses' },
+    fetchImpl: async () => sseResponse([
+      frame({ type: 'response.reasoning_summary_text.delta', delta: '核对日期' }, 'response.reasoning_summary_text.delta'),
+      frame({ type: 'response.output_text.delta', delta: '结论' }, 'response.output_text.delta'),
+      frame({ type: 'response.completed', response: { status: 'completed' } }, 'response.completed'),
+    ]),
+    onReasoningDelta: (t) => respReason.push(t),
+  });
+  assert.equal(r3.text, '结论');
+  assert.deepEqual(respReason, ['核对日期']);
+});
+
+test('流式请求遇到 max_tokens 超限错误时自动降到 8192 重试流式', async () => {
+  const sentMaxTokens: number[] = [];
+  const deltas: string[] = [];
+  const result = await streamText([{ role: 'user', content: '转换' }], {
+    config: CONFIG,
+    maxTokens: 32_768,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      sentMaxTokens.push(body.max_tokens);
+      if (sentMaxTokens.length === 1) {
+        return jsonResponse({ error: { message: 'max_tokens exceeds maximum allowed (8192)' } }, 400);
+      }
+      return sseResponse([
+        frame({ choices: [{ delta: { content: '重试成功' }, finish_reason: 'stop' }] }),
+        'data: [DONE]\n\n',
+      ]);
+    },
+    onDelta: (t) => deltas.push(t),
+  });
+  assert.deepEqual(sentMaxTokens, [32_768, 8192]);
+  assert.equal(result.text, '重试成功');
+  assert.deepEqual(deltas, ['重试成功']);
+});

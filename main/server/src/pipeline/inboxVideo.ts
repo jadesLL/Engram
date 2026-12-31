@@ -11,6 +11,7 @@ import { isInboxPath, stemOf } from '../lib/brainPaths.js';
 import {
   ModelOutputTruncatedError,
   completeText,
+  streamText,
   type ChatContentPart,
   type ChatMessage,
 } from '../lib/modelClient.js';
@@ -49,7 +50,12 @@ import { alignAndReplaceFrames } from '../lib/videoImageAlign.js';
 import { extractTimepoints, normalizeArticle } from '../lib/videoArticle.js';
 import { type EditorCandidate } from '../lib/editorModel.js';
 import { derivedPathsForVideoLink } from '../lib/inboxDerived.js';
-import { isVideoLinkPlaceholder, suggestCoreTitle, writeInboxMarkdown } from './inboxConvert.js';
+import {
+  isVideoLinkPlaceholder,
+  suggestCoreTitle,
+  writeInboxMarkdown,
+  type InboxStreamEvent,
+} from './inboxConvert.js';
 
 /**
  * 收集箱「视频链接 → 提炼」的管线（jobs.ts 的视频分支入口）。
@@ -85,6 +91,8 @@ const NOTES_MAX_TOKENS = 32_768;
 export interface VideoConvertOptions {
   signal?: AbortSignal;
   onProgress?: (stage: string, detail?: string) => void;
+  /** 可选：接收视频理解与文章成文的流式过程事件 */
+  onStreamEvent?: (event: InboxStreamEvent) => void;
   /** 仅供测试注入模型请求 */
   fetchImpl?: typeof fetch;
   /** 测试/调用方显式指定开关；缺省读设置里的 video_config */
@@ -406,6 +414,7 @@ async function completeArticle(
     candidates?: EditorCandidate[];
     videoModel: ResolvedVideoModel;
     onProgress?: (stage: string, detail?: string) => void;
+    onStreamEvent?: (event: InboxStreamEvent) => void;
   }
 ): Promise<{ text: string; model: string }> {
   const request = {
@@ -414,27 +423,63 @@ async function completeArticle(
     signal: options.signal,
     fetchImpl: options.fetchImpl,
   };
+  const stream = options.onStreamEvent;
+  const runStreamed = async <T>(
+    fn: (callbacks: { onDelta?: (text: string) => void; onReasoningDelta?: (text: string) => void }) => Promise<T>
+  ): Promise<T> => {
+    if (!stream) return fn({});
+    let reasoningStartAt = 0;
+    const closeReasoning = () => {
+      if (!reasoningStartAt) return;
+      const ms = Math.max(1, Date.now() - reasoningStartAt);
+      reasoningStartAt = 0;
+      stream({ kind: 'reasoning-end', ms });
+    };
+    try {
+      return await fn({
+        onReasoningDelta: (text) => {
+          if (!reasoningStartAt) reasoningStartAt = Date.now();
+          stream({ kind: 'reasoning-delta', text });
+        },
+        onDelta: (text) => {
+          closeReasoning();
+          stream({ kind: 'text-delta', text });
+        },
+      });
+    } finally {
+      closeReasoning();
+    }
+  };
   let lastError: unknown;
   for (const candidate of options.candidates || []) {
     options.signal?.throwIfAborted();
     try {
-      return await completeText(messages, { ...request, config: candidate.config });
+      return await runStreamed(({ onDelta, onReasoningDelta }) => (
+        stream
+          ? streamText(messages, { ...request, config: candidate.config, onDelta, onReasoningDelta })
+          : completeText(messages, { ...request, config: candidate.config })
+      ));
     } catch (error) {
       options.signal?.throwIfAborted();
       lastError = error;
-      options.onProgress?.(
-        '文章成文',
-        `${candidate.label}（${candidate.config.model || '未命名模型'}）不可用，换下一个模型`
-      );
+      const detail = `${candidate.label}（${candidate.config.model || '未命名模型'}）不可用，换下一个模型`;
+      options.onProgress?.('文章成文', detail);
+      if (stream) {
+        stream({ kind: 'segment-end' });
+        stream({ kind: 'note', text: detail });
+        stream({ kind: 'segment-start', label: '文章成文' });
+      }
     }
   }
   // 回退走视频模型时沿用它的输出预算：不同网关对 max_tokens 上限口径不一，不硬抬到 8192
   try {
-    return await completeVideo(videoRequestParts(messages), {
+    return await runStreamed(({ onDelta, onReasoningDelta }) => completeVideo(videoRequestParts(messages), {
       signal: options.signal,
       fetchImpl: options.fetchImpl,
       model: options.videoModel,
-    });
+      onDelta,
+      onReasoningDelta,
+    }));
   } catch (error) {
     options.signal?.throwIfAborted();
     throw lastError || error;
@@ -1031,15 +1076,37 @@ export async function convertVideoInboxItem(
     /** 第一段：视频模型看素材，只记观看笔记（发生截断时显式标记，绝不静默隐瞒） */
     const watch = async (messages: ChatMessage[], detail: string) => {
       options.onProgress?.('视频理解', detail);
+      const stream = options.onStreamEvent;
+      stream?.({ kind: 'segment-start', label: `视频理解 · ${detail}` });
       let notes: { text: string; model: string };
+      let reasoningStartAt = 0;
+      const closeReasoning = () => {
+        if (!reasoningStartAt) return;
+        const ms = Math.max(1, Date.now() - reasoningStartAt);
+        reasoningStartAt = 0;
+        stream?.({ kind: 'reasoning-end', ms });
+      };
       try {
         notes = await completeVideo(videoRequestParts(messages), {
           signal: options.signal,
           fetchImpl: options.fetchImpl,
           model,
           maxTokens: NOTES_MAX_TOKENS,
+          ...(stream
+            ? {
+                onReasoningDelta: (text) => {
+                  if (!reasoningStartAt) reasoningStartAt = Date.now();
+                  stream({ kind: 'reasoning-delta', text });
+                },
+                onDelta: (text) => {
+                  closeReasoning();
+                  stream({ kind: 'text-delta', text });
+                },
+              }
+            : {}),
         });
       } catch (error) {
+        closeReasoning();
         if (!(error instanceof ModelOutputTruncatedError) || error.partial.trim().length < 200) throw error;
         notesTruncated = true;
         options.onProgress?.(
@@ -1047,6 +1114,9 @@ export async function convertVideoInboxItem(
           '观看笔记达到输出上限被截断，使用已记录部分并标注范围（' + error.partial.trim().length + ' 字）'
         );
         notes = { text: error.partial, model: model.model };
+      } finally {
+        closeReasoning();
+        stream?.({ kind: 'segment-end' });
       }
       const text = String(notes.text || '').trim();
       if (!text) throw new Error('模型没有返回观看笔记：请重试，或换更短的视频');
@@ -1061,13 +1131,21 @@ export async function convertVideoInboxItem(
       options.onProgress?.('准备请求', '整理成文素材（' + evidence.text.length + ' 字）');
       options.onProgress?.('文章成文', '提交给文本模型');
       evidenceText = evidence.text;
-      const article = await completeArticle(buildArticleMessages(meta, evidence), {
-        signal: options.signal,
-        fetchImpl: options.fetchImpl,
-        candidates: editors,
-        videoModel: model,
-        onProgress: options.onProgress,
-      });
+      const stream = options.onStreamEvent;
+      stream?.({ kind: 'segment-start', label: '文章成文' });
+      let article: { text: string; model: string };
+      try {
+        article = await completeArticle(buildArticleMessages(meta, evidence), {
+          signal: options.signal,
+          fetchImpl: options.fetchImpl,
+          candidates: editors,
+          videoModel: model,
+          onProgress: options.onProgress,
+          onStreamEvent: stream,
+        });
+      } finally {
+        stream?.({ kind: 'segment-end' });
+      }
       const text = String(article.text || '').trim();
       if (!text) throw new Error('模型没有返回文章正文：请重试');
       options.onProgress?.('文章成文', '文章 ' + text.length + ' 字');

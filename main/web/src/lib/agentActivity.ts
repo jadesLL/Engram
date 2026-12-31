@@ -72,6 +72,16 @@ export const TOOL_LABELS: Record<string, string> = {
   write_inbox_markdown: '写收集箱转换产物',
   convert_inbox_item: '一键转换收集箱原件',
   add_inbox_file: '新建收集箱文件',
+  // 收集箱流式转换管线阶段（步骤卡标签）
+  inbox_stage_read: '读取原件',
+  inbox_stage_images: '整理配图',
+  inbox_stage_title: '提炼文件名',
+  inbox_stage_write: '写入结果',
+  inbox_stage_video_link: '解析链接',
+  inbox_stage_video_fetch: '获取视频',
+  inbox_stage_subtitle: '获取字幕',
+  inbox_stage_asr: '语音转写',
+  inbox_stage_prepare: '准备素材',
   // 提问：问题弹在对话最下侧，图标/状态条据此说明「它在等你点选」
   ask_user: '向你提问（对话底部弹窗）',
   // dsh 原生工具：v1.5.10 起聊天抽屉与内置 Agent 工作台是同一套工具面，执行记录要能读懂

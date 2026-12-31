@@ -359,3 +359,58 @@ test('收集箱转换过程消息：进行中的不进对话流，收口后的�
   const items = buildChatTimeline([user, running, legacy, done], [], []);
   assert.deepEqual(items.map((item) => item.key), ['u1', 'p3']);
 });
+
+test('收集箱流式转换：阶段步骤卡、思考段、流式正文与终态消息按时间顺序完整呈现', () => {
+  const run = {
+    id: 'run-conv-1',
+    sessionId: 's1',
+    status: 'completed' as const,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+  const user: ChatMessage = {
+    ...message('u1', 'user', '2026-01-01T00:00:00.000Z', 'run-conv-1'),
+    content: '转换收集箱文件：收集箱/报表.xlsx',
+    metadata: { inboxConversionJobId: 9 },
+  };
+  const hiddenProgress: ChatMessage = {
+    ...message('p1', 'assistant', '2026-01-01T00:00:00.100Z', 'run-conv-1'),
+    content: '**语义转换**：表格保真提炼 · 第 1/2 段',
+    metadata: { inboxConversionJobId: 9, inboxConversionStage: '语义转换', inboxConversionProgress: true },
+  };
+  const readCard: ChatToolCall = {
+    id: 'tc1',
+    runId: 'run-conv-1',
+    name: 'inbox_stage_read',
+    args: JSON.stringify({ detail: '收集箱/报表.xlsx' }),
+    status: 'completed',
+    ok: true,
+    text: '收集箱/报表.xlsx',
+    createdAt: '2026-01-01T00:00:00.500Z',
+  };
+  const reasoning: ChatMessage = {
+    ...message('r1', 'assistant', '2026-01-01T00:00:01.000Z', 'run-conv-1'),
+    content: '先核对列标题和日期范围',
+    metadata: { kind: 'reasoning', inboxConversionJobId: 9, ms: 850 },
+  };
+  const streamPart: ChatMessage = {
+    ...message('m1', 'assistant', '2026-01-01T00:00:02.000Z', 'run-conv-1'),
+    content: '> **第 1/2 段** · 表格保真提炼\n\n| 区域 | 出货 |\n| --- | --- |\n| 京津 | 128 |',
+    metadata: { inboxConversionJobId: 9, inboxConversionStream: true },
+  };
+  const done: ChatMessage = {
+    ...message('f1', 'assistant', '2026-01-01T00:00:03.000Z', 'run-conv-1'),
+    content: '转换完成。Markdown 产物：收集箱/转换结果/2026.12.31_报表.md。可在收集箱中查看并入库。',
+    metadata: {
+      inboxConversionJobId: 9,
+      inboxConversionStage: '已完成',
+      inboxConversionProgress: true,
+      inboxConversionFinal: true,
+    },
+  };
+
+  const items = buildChatTimeline([user, hiddenProgress, reasoning, streamPart, done], [readCard], [run]);
+  assert.deepEqual(
+    items.map((item) => `${item.kind}:${item.key}`),
+    ['message:u1', 'tool:tc1', 'reasoning:r1', 'message:m1', 'message:f1'],
+  );
+});
