@@ -253,3 +253,27 @@ test('transcriptCodec：保留并还原带工具调用步骤的 Anthropic thinki
   assert.equal(finalStep.reasoning, undefined);
   assert.equal(finalStep.reasoningSignature, undefined);
 });
+
+test('transcriptCodec：工具图片有 vault path 时仅存路径不落 base64，超大无路径图省略时附加明确标注', () => {
+  const bigBase64 = 'A'.repeat(450_000);
+  const raw: LlmMessage[] = [
+    { role: 'user', content: '看图' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'files_read', arguments: '{}' }] },
+    {
+      role: 'tool',
+      toolCallId: 'c1',
+      toolName: 'files_read',
+      content: '已加载图片',
+      images: [
+        { mimeType: 'image/png', dataBase64: bigBase64, path: '原始资料/文档/示例.png' },
+        { mimeType: 'image/png', dataBase64: bigBase64 },
+      ],
+    },
+  ];
+  const stored = sanitizeTranscriptForStorage(raw);
+  const toolStored = stored[2] as Extract<LlmMessage, { role: 'tool' }>;
+  assert.equal(toolStored.images?.length, 1);
+  assert.equal(toolStored.images?.[0].path, '原始资料/文档/示例.png');
+  assert.equal(toolStored.images?.[0].dataBase64, '', '带 vault path 的工具图片不落 base64');
+  assert.match(toolStored.content, /跨轮回放已省略/, '被省略的无路径大图必须留明确文本标注');
+});

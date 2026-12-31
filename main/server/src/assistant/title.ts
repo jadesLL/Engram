@@ -1,6 +1,14 @@
 import { getAgentConfig, type AgentConfig } from './config.js';
 import { customRoute } from './agentSettings.js';
 import { resolveNativeModelEndpoint } from './nativeConfig.js';
+import {
+  anthropicMessagesUrl,
+  joinApiUrl,
+  pickAnthropicText,
+  pickChatCompletionsText,
+  pickResponsesText,
+  supportsOpenAiTemperature,
+} from '../lib/llmWire.js';
 
 /**
  * 内置 Agent 的会话自动命名。
@@ -93,17 +101,6 @@ export function buildTitlePrompt(history: TitleMessage[]): string {
   ].join('\n');
 }
 
-/** 拼 URL：baseUrl 末尾斜杠不重复 */
-function joinUrl(base: string, path: string): string {
-  return `${base.replace(/\/+$/, '')}${path}`;
-}
-
-/** anthropic 协议的 messages 端点：baseUrl 已带 /v1 时不重复 */
-function anthropicMessagesUrl(base: string): string {
-  const trimmed = base.replace(/\/+$/, '');
-  return /\/v\d+$/.test(trimmed) ? `${trimmed}/messages` : `${trimmed}/v1/messages`;
-}
-
 export interface TitleRequest {
   url: string;
   headers: Record<string, string>;
@@ -111,29 +108,6 @@ export interface TitleRequest {
   /** 从响应 JSON 里取标题文本（形状随线协议不同） */
   pick: (json: any) => string;
 }
-
-const pickChatCompletions = (json: any): string => {
-  const content = json?.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) return content.map((b: any) => (typeof b?.text === 'string' ? b.text : '')).join('');
-  return '';
-};
-
-const pickResponses = (json: any): string => {
-  if (typeof json?.output_text === 'string') return json.output_text;
-  const output = Array.isArray(json?.output) ? json.output : [];
-  const parts: string[] = [];
-  for (const item of output) {
-    const content = Array.isArray(item?.content) ? item.content : [];
-    for (const block of content) if (typeof block?.text === 'string') parts.push(block.text);
-  }
-  return parts.join('');
-};
-
-const pickAnthropic = (json: any): string => {
-  const content = Array.isArray(json?.content) ? json.content : [];
-  return content.map((b: any) => (typeof b?.text === 'string' ? b.text : '')).join('');
-};
 
 /**
  * 按当前 Agent 配置拼出命名请求；没配凭据返回 null。
@@ -145,17 +119,18 @@ export function titleRequest(config: AgentConfig, prompt: string): TitleRequest 
   const route = customRoute(config);
   if (!route) {
     const base = (process.env.DEEPSEEK_BASE_URL || '').trim() || OFFICIAL_BASE_URL;
+    const model = (config.model || '').trim() || OFFICIAL_MODEL;
     return {
-      url: joinUrl(base, '/chat/completions'),
+      url: joinApiUrl(base, '/chat/completions'),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
       body: {
-        model: (config.model || '').trim() || OFFICIAL_MODEL,
+        model,
         messages: [{ role: 'user', content: prompt }],
         max_tokens: TITLE_MAX_TOKENS,
-        temperature: 0.2,
+        ...(supportsOpenAiTemperature(model) ? { temperature: 0.2 } : {}),
         stream: false,
       },
-      pick: pickChatCompletions,
+      pick: pickChatCompletionsText,
     };
   }
   if (route.api === 'anthropic-messages') {
@@ -171,28 +146,28 @@ export function titleRequest(config: AgentConfig, prompt: string): TitleRequest 
         max_tokens: TITLE_MAX_TOKENS,
         messages: [{ role: 'user', content: prompt }],
       },
-      pick: pickAnthropic,
+      pick: pickAnthropicText,
     };
   }
   if (route.api === 'openai-responses') {
     return {
-      url: joinUrl(route.baseUrl, '/responses'),
+      url: joinApiUrl(route.baseUrl, '/responses'),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
       body: { model: route.model, input: prompt, max_output_tokens: TITLE_MAX_TOKENS },
-      pick: pickResponses,
+      pick: pickResponsesText,
     };
   }
   return {
-    url: joinUrl(route.baseUrl, '/chat/completions'),
+    url: joinApiUrl(route.baseUrl, '/chat/completions'),
     headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
     body: {
       model: route.model,
       messages: [{ role: 'user', content: prompt }],
       max_tokens: TITLE_MAX_TOKENS,
-      temperature: 0.2,
+      ...(supportsOpenAiTemperature(route.model) ? { temperature: 0.2 } : {}),
       stream: false,
     },
-    pick: pickChatCompletions,
+    pick: pickChatCompletionsText,
   };
 }
 

@@ -22,7 +22,13 @@ before(async () => {
   ({ buildInboxDistillResultCard, distillExcerpt } = await import('./inboxDistillCard.js'));
 });
 
-after(() => {
+after(async () => {
+  try {
+    const { db } = await import('../lib/db.js');
+    db.close();
+  } catch {
+    /* already closed */
+  }
   fs.rmSync(temp, { recursive: true, force: true });
 });
 

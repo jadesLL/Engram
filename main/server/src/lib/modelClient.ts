@@ -2,6 +2,14 @@ import type { AgentConfig } from '../assistant/config.js';
 import { customRoute } from '../assistant/agentSettings.js';
 import { editorCandidates } from './editorModel.js';
 import { consumeSseStream } from './sseStream.js';
+import {
+  anthropicMessagesUrl,
+  joinApiUrl,
+  pickAnthropicText,
+  pickChatCompletionsText,
+  pickResponsesText,
+  supportsOpenAiTemperature,
+} from './llmWire.js';
 
 /**
  * 服务端直接调模型的最小客户端。
@@ -113,17 +121,6 @@ function userContentParts(messages: ChatMessage[]): ChatContentPart[] | null {
   return parts;
 }
 
-/** 拼 URL：baseUrl 末尾斜杠不重复 */
-function joinUrl(base: string, suffix: string): string {
-  return `${base.replace(/\/+$/, '')}${suffix}`;
-}
-
-/** anthropic 协议的 messages 端点：baseUrl 已带 /v1 时不重复 */
-function anthropicMessagesUrl(base: string): string {
-  const trimmed = base.replace(/\/+$/, '');
-  return /\/v\d+$/.test(trimmed) ? `${trimmed}/messages` : `${trimmed}/v1/messages`;
-}
-
 /** 把 usage 里的关键数字压成一行，便于在任务错误里看出「预算被 reasoning 吃光」 */
 function usageSummary(json: any): string {
   const usage = json?.usage;
@@ -159,31 +156,6 @@ function describeAnthropic(json: any): string {
 /** 诊断后缀：有内容才加括号，没有就空串（错误文案保持干净） */
 function withDiagnostics(base: string, details: string): string {
   return details ? `${base}（${details}）` : base;
-}
-
-function pickChatCompletions(json: any): string {
-  const content = json?.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content.map((block: any) => (typeof block?.text === 'string' ? block.text : '')).join('');
-  }
-  return '';
-}
-
-function pickResponses(json: any): string {
-  if (typeof json?.output_text === 'string') return json.output_text;
-  const output = Array.isArray(json?.output) ? json.output : [];
-  const parts: string[] = [];
-  for (const item of output) {
-    const content = Array.isArray(item?.content) ? item.content : [];
-    for (const block of content) if (typeof block?.text === 'string') parts.push(block.text);
-  }
-  return parts.join('');
-}
-
-function pickAnthropic(json: any): string {
-  const content = Array.isArray(json?.content) ? json.content : [];
-  return content.map((block: any) => (typeof block?.text === 'string' ? block.text : '')).join('');
 }
 
 /**
@@ -225,23 +197,24 @@ export function modelRequest(
   const userContent: unknown = mediaParts && mediaParts.length ? mediaParts : user;
 
   if (!route) {
+    const model = (config.model || '').trim() || OFFICIAL_MODEL;
     return {
-      url: joinUrl((process.env.DEEPSEEK_BASE_URL || '').trim() || OFFICIAL_BASE_URL, '/chat/completions'),
+      url: joinApiUrl((process.env.DEEPSEEK_BASE_URL || '').trim() || OFFICIAL_BASE_URL, '/chat/completions'),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
       body: {
-        model: (config.model || '').trim() || OFFICIAL_MODEL,
+        model,
         messages: [
           ...(system ? [{ role: 'system', content: system }] : []),
           { role: 'user', content: user },
         ],
         max_tokens: maxTokens,
-        temperature,
+        ...(supportsOpenAiTemperature(model) ? { temperature } : {}),
         stream: false,
       },
-      pick: pickChatCompletions,
+      pick: pickChatCompletionsText,
       truncated: (json) => json?.choices?.[0]?.finish_reason === 'length',
       describe: describeChat,
-      model: (config.model || '').trim() || OFFICIAL_MODEL,
+      model,
       protocol: 'openai-completions',
     };
   }
@@ -261,7 +234,7 @@ export function modelRequest(
         temperature,
         messages: [{ role: 'user', content: user }],
       },
-      pick: pickAnthropic,
+      pick: pickAnthropicText,
       truncated: (json) => json?.stop_reason === 'max_tokens',
       describe: describeAnthropic,
       model: route.model,
@@ -271,7 +244,7 @@ export function modelRequest(
 
   if (route.api === 'openai-responses') {
     return {
-      url: joinUrl(route.baseUrl, '/responses'),
+      url: joinApiUrl(route.baseUrl, '/responses'),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
       body: {
         model: route.model,
@@ -279,7 +252,7 @@ export function modelRequest(
         input: user,
         max_output_tokens: maxTokens,
       },
-      pick: pickResponses,
+      pick: pickResponsesText,
       // Responses API 截断时 status=incomplete（incomplete_details.reason=max_output_tokens），
       // 推理模型可能只留下 reasoning 条目、没有任何 message，正文因此为空
       truncated: (json) => json?.status === 'incomplete',
@@ -290,7 +263,7 @@ export function modelRequest(
   }
 
   return {
-    url: joinUrl(route.baseUrl, '/chat/completions'),
+    url: joinApiUrl(route.baseUrl, '/chat/completions'),
     headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
     body: {
       model: route.model,
@@ -299,10 +272,10 @@ export function modelRequest(
         { role: 'user', content: userContent },
       ],
       max_tokens: maxTokens,
-      temperature,
+      ...(supportsOpenAiTemperature(route.model) ? { temperature } : {}),
       stream: false,
     },
-    pick: pickChatCompletions,
+    pick: pickChatCompletionsText,
     truncated: (json) => json?.choices?.[0]?.finish_reason === 'length',
     describe: describeChat,
     model: route.model,
