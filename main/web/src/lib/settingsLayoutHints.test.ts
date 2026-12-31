@@ -12,11 +12,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const srcRoot = path.resolve(here, '..');
 const read = (rel: string) => fs.readFileSync(path.join(srcRoot, rel), 'utf8');
 
-test('设置页宽度占比：均衡居中（约 20% 目录 : 80% 内容）', () => {
+test('设置页宽度占比：左栏贴近左轨、右列内容控制在 820px 阅读宽度内（2026-12-31）', () => {
   const css = read('styles/settings.css');
-  assert.match(css, /\.settings-view\s*\{[\s\S]*?width:\s*min\(1260px,\s*100%\)/, 'settings-view 应使用 1260px 居中容器');
+  assert.match(css, /\.settings-view\s*\{[\s\S]*?max-width:\s*1400px/, 'settings-view 应使用 ≤1400px 上限且左栏贴近左轨的容器');
   assert.match(css, /\.settings-shell\s*\{[\s\S]*?grid-template-columns:\s*216px minmax\(0,\s*1fr\)/, '左侧目录列宽应为 216px');
-  assert.match(css, /\.settings-domain\s*\{[\s\S]*?width:\s*min\(960px,\s*100%\)/, '右侧内容列上限应放宽至 960px 与外壳右缘对齐');
+  assert.match(css, /\.settings-domain\s*\{[\s\S]*?width:\s*min\(820px,\s*100%\)/, '右侧内容列上限应为 820px（960px 会在标签和控件间拉出 700px+ 空白）');
 });
 
 test('桌面端进入设置页自动临时收起知识库侧栏，离开后恢复', () => {

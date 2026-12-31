@@ -15,7 +15,7 @@
       </div>
       <div class="setting-actions">
         <button
-          class="btn danger"
+          class="btn danger-outline"
           type="button"
           :disabled="Boolean(busy)"
           @click="wipeAiLogs"

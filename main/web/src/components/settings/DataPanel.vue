@@ -5,7 +5,8 @@
         <div class="setting-copy">
           <strong>本地 Markdown 数据</strong>
           <span v-if="isAndroidLocal">存在本应用私有目录；卸载会删除未同步的数据。</span>
-          <span v-else-if="isDesktopLocal || capabilities.runtime === 'desktop'">存在本机数据仓库；整库备份用下方「导出备份」。</span>
+      <span v-else-if="isDesktopLocal">存在本机数据仓库；整库备份用下方「导出备份」。</span>
+      <span v-else-if="capabilities.runtime === 'desktop'">当前为浏览器访问桌面本地服务；数据目录与端口请在桌面客户端内管理。</span>
           <span v-else>存在服务端 data/brain/；整库备份用下方「导出备份」。</span>
         </div>
       </div>
@@ -65,7 +66,6 @@
       anchor="data-backup"
       level="primary"
       badge="建议每周"
-      badge-tone="accent"
       title="备份与恢复"
       hint="整库打包导出，或用备份 zip 整体替换"
       :default-open="true"
@@ -89,7 +89,7 @@
           <span v-else>替换当前全部数据（含登录密码与模型配置）。</span>
         </div>
         <div class="setting-actions">
-          <button class="btn danger" type="button" :disabled="Boolean(backupBusy)" @click="pickRestore">
+          <button class="btn danger-outline" type="button" :disabled="Boolean(backupBusy)" @click="pickRestore">
             {{ backupBusy === 'restore' ? '恢复中…' : '选择备份文件' }}
           </button>
           <input ref="restoreInput" type="file" accept=".zip" style="display: none" @change="onRestoreFile" />

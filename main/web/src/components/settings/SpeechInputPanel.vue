@@ -8,14 +8,14 @@
         <span class="speech-status-hint">{{ stripHint }}</span>
       </div>
       <div class="setting-actions">
-        <button class="btn ghost small" type="button" :disabled="loading" @click="refresh">
+        <button class="btn small" type="button" :disabled="loading" @click="refresh">
           {{ loading ? '检测中…' : '重新检测' }}
         </button>
       </div>
     </div>
 
     <!-- 本机识别：SenseVoice，不联网、不要 Key -->
-    <div class="setting-row">
+    <div class="setting-row setting-row-subhead">
       <div class="setting-copy">
         <span class="setting-title-row">
           <strong>本机离线识别（SenseVoice）</strong>
@@ -39,7 +39,7 @@
         <button v-else-if="preparing" class="btn ghost small" type="button" @click="cancelPrepare">
           取消下载
         </button>
-        <button v-else class="btn ghost small" type="button" :disabled="busy" @click="prepareModel">
+        <button v-else class="btn small" type="button" :disabled="busy" @click="prepareModel">
           校验模型
         </button>
       </div>
@@ -60,25 +60,18 @@
     </div>
     <p v-if="model.error" class="speech-error">{{ model.error }}</p>
 
+    <!-- 只留一行当前本机引擎（模型状态与回退说明已在上方状态条里给出，不再三行重复播报） -->
     <ul class="value-list">
       <li class="value-row">
         <span class="value-label">当前本机引擎</span>
-        <span class="value-text" :class="status?.localEngine === 'sensevoice' ? 'tone-ok' : localEngineTone">
+        <span class="value-text">
           {{ localEngineText }}
         </span>
-      </li>
-      <li class="value-row">
-        <span class="value-label">模型状态</span>
-        <span class="value-text">{{ modelText }}</span>
-      </li>
-      <li class="value-row">
-        <span class="value-label">Windows 兼容识别</span>
-        <span class="value-text">{{ sapiText }}</span>
       </li>
     </ul>
 
     <!-- 专用 ASR：客户自己填接口，出字比 Omni 这类多模态对话模型快；dsh 的模型页配不了这类接口 -->
-    <div class="setting-row">
+    <div class="setting-row setting-row-subhead">
       <div class="setting-copy">
         <span class="setting-title-row">
           <strong>专用语音识别模型（ASR）</strong>
@@ -351,13 +344,6 @@ const localEngineText = computed(() => {
   if (status.value.localEngine === 'sensevoice') return `SenseVoice · ${status.value.localDetail}`;
   if (status.value.localEngine === 'sapi') return `Windows 系统识别（兼容模式）· ${status.value.localDetail}`;
   return status.value.localDetail || '没有可用的本机引擎';
-});
-const localEngineTone = computed(() => (status.value?.localEngine === 'sapi' ? 'tone-warn' : ''));
-const sapiText = computed(() => {
-  if (!status.value) return '未检测';
-  if (status.value.localEngine === 'sensevoice') return '已就绪；SenseVoice 优先，不再使用系统识别';
-  if (status.value.localEngine === 'sapi') return '当前在用；准确率有限，建议下载 SenseVoice 模型';
-  return '不可用或未检测到系统识别器';
 });
 const stripTone = computed(() => {
   if (!status.value) return 'tone-busy';
@@ -767,13 +753,13 @@ onBeforeUnmount(() => {
 .tone-ok { color: var(--success); }
 .tone-warn { color: var(--warning); }
 .speech-asr-control {
-  width: 320px;
+  width: 340px;
 }
 .speech-asr-control input {
   width: 100%;
 }
 .speech-asr-actions {
-  justify-content: flex-start;
+  justify-content: flex-end;
   padding: 2px 0 4px;
 }
 @media (max-width: 640px) {

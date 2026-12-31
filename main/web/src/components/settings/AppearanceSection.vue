@@ -1,9 +1,9 @@
 <template>
-  <SettingsGroup class="settings-native" anchor="account-appearance" title="外观" hint="本机即时生效" :default-open="true" flush>
+  <SettingsGroup class="settings-native" anchor="account-appearance" title="外观" :default-open="true" flush>
     <div class="setting-row">
       <div class="setting-copy">
         <strong>主题</strong>
-        <span>浅色、深色或跟随系统；品牌图标固定浅底蓝环。</span>
+        <span>选择界面明暗外观，修改后立即生效。</span>
       </div>
       <div class="segmented" role="radiogroup" aria-label="主题">
         <button
@@ -87,16 +87,33 @@
         <span aria-hidden="true"></span>
       </label>
     </div>
+    <!-- 手机轻振开关并入「外观」卡（原先另起一张无折叠箭头的「触觉反馈」卡，导致列表摘要与卡数不一致） -->
+    <div v-if="mobileLayout" class="setting-row">
+      <div class="setting-copy">
+        <strong>轻振确认</strong>
+        <span>入库、删除、切换底栏时轻振一下。</span>
+      </div>
+      <label class="switch-control">
+        <input
+          type="checkbox"
+          :checked="hapticsOn"
+          :aria-label="'触觉反馈，' + (hapticsOn ? '已开启' : '已关闭')"
+          @change="toggleHaptics"
+        />
+        <span aria-hidden="true"></span>
+      </label>
+    </div>
   </SettingsGroup>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import SettingsGroup from './SettingsGroup.vue';
 import AppSelect from '../ui/AppSelect.vue';
 import { useAppStore } from '../../stores/app';
 import { notify } from '../../lib/notify';
 import { getTooltipStrict, setTooltipStrict } from '../../lib/tooltip';
+import { haptic, isHapticsEnabled, setHapticsEnabled } from '../../lib/haptics';
 import {
   UI_ZOOM_MAX,
   UI_ZOOM_MIN,
@@ -118,6 +135,23 @@ import {
  * 只写「本机即时生效」，不再复读卡内信息。
  */
 const app = useAppStore();
+
+const mobileMedia = window.matchMedia('(max-width: 768px)');
+const mobileLayout = ref(mobileMedia.matches);
+function onMobileMediaChange(event: MediaQueryListEvent) {
+  mobileLayout.value = event.matches;
+}
+mobileMedia.addEventListener('change', onMobileMediaChange);
+onBeforeUnmount(() => mobileMedia.removeEventListener('change', onMobileMediaChange));
+
+const hapticsOn = ref(isHapticsEnabled());
+function toggleHaptics(event: Event): void {
+  const on = (event.target as HTMLInputElement).checked;
+  hapticsOn.value = on;
+  setHapticsEnabled(on);
+  if (on) haptic('tap');
+  notify.success(on ? '触觉反馈：已开启' : '触觉反馈：已关闭');
+}
 
 // 悬停提示避让强度（全局偏好，存 localStorage；提示引擎每次显示时读取）
 const tipStrict = ref(getTooltipStrict());

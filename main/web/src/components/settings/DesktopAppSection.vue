@@ -80,24 +80,16 @@ import AppSpinner from '../ui/AppSpinner.vue';
 import { notify } from '../../lib/notify';
 import { isGroupCollapsed, toggleGroupCollapsed } from '../../lib/settingsCollapse';
 import { useSettingsAnchorVisible } from '../../lib/settingsNavVisibility';
-import { useRuntimeCapabilities } from '../../lib/capabilities';
+
 
 /**
  * 「本机应用 → 桌面端应用」分组：这台机器上 Engram 怎么跑（开机自启 / 桌面快捷方式）。
  *
  * 2026-09-28 从 UpdatePanel 拆出（方案 A）：它讲的是"本机应用行为"，与"是不是最新版本"不是一回事，
  * 现在归属「本机应用」大类；UpdatePanel 只留服务器更新 / 桌面端更新 / 更新源配置。
- * 拆出时保持原有的门控与降级：旧版壳没有对应 API 时整行隐藏，整个分组按桌面端运行时显隐
- * （并同步登记到导航，避免死锚点）。
+ * 显隐规则（2026-12-31 修空壳卡）：卡片与导航锚点都以「内部至少一行可用（有原生桥 API）」为准——
+ * 原先按 runtime==='desktop' 显示卡片，浏览器打开桌面本地服务时内部两行全隐藏，会留下一张空卡。
  */
-const { capabilities } = useRuntimeCapabilities();
-const isDesktop = computed(() =>
-  typeof window !== 'undefined'
-  && (capabilities.value.runtime === 'desktop' || Boolean((window as any).wikiDesktop)),
-);
-// 导航里「桌面端应用」只在这台机器是桌面端运行时出现；显隐条件与上面的渲染条件同源
-useSettingsAnchorVisible('panel-app', isDesktop);
-
 const wikiDesktop = () => (window as any).wikiDesktop;
 
 const appCollapsed = computed(() => isGroupCollapsed('panel-app'));
@@ -121,6 +113,10 @@ const shortcutError = ref(false);
 
 // 开机自启（Windows 登录时静默启动到系统托盘）：旧版壳无 getLaunchAtLogin API 时隐藏该行
 const launchAtLoginSupported = ref(false);
+/** 卡片与导航只在至少一行原生设置可用时渲染（消除浏览器访问下的空壳卡与死锚点） */
+const isDesktop = computed(() => launchAtLoginSupported.value || shortcutSupported.value);
+// 导航里「桌面端应用」只在有任一可用原生行时出现；显隐条件与内部行完全同源
+useSettingsAnchorVisible('panel-app', isDesktop);
 const launchAtLogin = ref<{
   supported: boolean;
   enabled: boolean;

@@ -5,11 +5,12 @@
       :key="item.key"
       type="button"
       class="settings-status-item"
-      :class="'tone-' + item.tone"
+      :class="['tone-' + item.tone, { 'is-version': item.key === 'version' }]"
       :title="item.detail || item.value"
       @click="$emit('jump', item.domain)"
     >
-      <span class="settings-status-dot" aria-hidden="true" />
+      <!-- 版本号是纯信息不是健康状态，不配状态圆点（2026-12-31） -->
+      <span v-if="item.key !== 'version'" class="settings-status-dot" aria-hidden="true" />
       <span class="settings-status-label">{{ item.label }}</span>
       <span class="settings-status-value">{{ item.value }}</span>
     </button>

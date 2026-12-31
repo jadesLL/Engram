@@ -30,12 +30,12 @@
               <span class="value-text">{{ syncHubHost }}</span>
             </li>
             <li class="value-row">
-              <span class="value-label">当前版本</span>
+              <span class="value-label">同步服务器版本</span>
               <span class="value-text">{{ hubVersionText }}</span>
             </li>
-            <li class="value-row">
+            <li v-if="hubState?.imageTag" class="value-row">
               <span class="value-label">更新通道</span>
-              <span class="value-text is-muted">{{ hubState?.imageTag || '—' }}</span>
+              <span class="value-text is-muted">{{ hubState.imageTag }}</span>
             </li>
             <li v-if="hubLatest" class="value-row">
               <span class="value-label">{{ hubLatest.label }}</span>
@@ -113,7 +113,7 @@
       <template v-else>
         <ul class="value-list">
           <li class="value-row">
-            <span class="value-label">当前版本</span>
+            <span class="value-label">服务器运行版本</span>
             <span class="value-text">{{ serverVersionText }}</span>
           </li>
           <li v-if="serverLatest" class="value-row">
@@ -225,7 +225,7 @@
       <template v-else>
         <ul class="value-list">
           <li class="value-row">
-            <span class="value-label">当前版本</span>
+            <span class="value-label">桌面应用版本</span>
             <span class="value-text">{{ desktopVersionText }}</span>
           </li>
           <li class="value-row">

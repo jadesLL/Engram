@@ -35,9 +35,9 @@
               <span class="settings-search-ico"><Icon :name="iconOf(hit)" :size="17" /></span>
               <span class="settings-search-main">
                 <span class="settings-search-title" v-html="highlight(hit.title)" />
-                <span class="settings-search-path">{{ hit.path }}</span>
+                <span v-if="displayPath(hit)" class="settings-search-path">{{ displayPath(hit) }}</span>
               </span>
-              <span class="settings-search-enter">打开 ↵</span>
+              <span class="settings-search-enter">Enter</span>
             </button>
           </div>
         </template>
@@ -49,7 +49,7 @@
 
       <div class="settings-search-foot">
         <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
-        <span><kbd>↵</kbd> 打开</span>
+        <span><kbd>Enter</kbd> 打开</span>
         <span><kbd>esc</kbd> 关闭</span>
         <span v-if="query.trim()" class="settings-search-count">找到 {{ flat.length }} 项</span>
       </div>
@@ -121,6 +121,17 @@ function indexOf(hit: SettingsSearchHit): number {
 
 function iconOf(hit: SettingsSearchHit): string {
   return props.domains.find((domain) => domain.id === hit.domain)?.icon || 'settings';
+}
+
+/**
+ * 面包屑去重（2026-12-31）：上方分组标签已是大类名，副标题只补「不同于条目标题的分组名」。
+ * 例如标题「视频理解模型」不再在下面重复写「Agent 与自动化 · 视频理解模型」。
+ */
+function displayPath(hit: SettingsSearchHit): string {
+  if (hit.isGroup) return '';
+  const parts = hit.path.split(' · ');
+  const groupPart = parts.length > 1 ? parts.slice(1).join(' · ') : '';
+  return groupPart && groupPart !== hit.title ? groupPart : '';
 }
 
 function escapeHtml(text: string): string {

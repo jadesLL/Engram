@@ -1,16 +1,24 @@
 <template>
   <section class="settings-panel settings-native">
     <SettingsGroup anchor="account-credentials" title="账户" hint="登录密码与当前会话" :default-open="true" flush>
-      <!-- 登录密码：表单行，两个输入 + 唯一主按钮；输入用 placeholder 说明 -->
+      <!-- 登录密码：上下带固定可见标签的两个输入 + 右对齐主按钮（不再只靠会消失的 placeholder） -->
       <div class="setting-row setting-row-form">
         <div class="setting-copy">
-          <strong>登录密码</strong>
-          <span>新密码至少 6 位。</span>
+          <strong>修改登录密码</strong>
+          <span>新密码至少 6 位；修改后其他设备的登录态将失效。</span>
         </div>
-        <div class="password-controls">
-          <SecretField v-model="pwd.old" autocomplete="current-password" placeholder="原密码" aria-label="原密码" />
-          <SecretField v-model="pwd.next" autocomplete="new-password" placeholder="新密码" aria-label="新密码" />
-          <button class="btn primary" type="button" @click="changePwd">修改密码</button>
+        <div class="setting-control password-fields">
+          <label class="password-field">
+            <span class="password-label">原密码</span>
+            <SecretField v-model="pwd.old" autocomplete="current-password" placeholder="输入当前密码" aria-label="原密码" />
+          </label>
+          <label class="password-field">
+            <span class="password-label">新密码</span>
+            <SecretField v-model="pwd.next" autocomplete="new-password" placeholder="至少 6 位" aria-label="新密码" />
+          </label>
+          <div class="password-submit">
+            <button class="btn primary" type="button" @click="changePwd">修改密码</button>
+          </div>
         </div>
         <p v-if="pwdMsg" class="setting-message" :class="pwdOk ? 'ok' : 'err'">{{ pwdMsg }}</p>
       </div>
@@ -20,7 +28,8 @@
           <strong>当前会话</strong>
           <span>退出后需要重新输入密码。</span>
         </div>
-        <button class="text-action danger" type="button" @click="logout">退出登录</button>
+        <!-- 退出会话是普通次按钮（不是危险红字），红色留给破坏数据的操作 -->
+        <button class="btn" type="button" @click="logout">退出登录</button>
       </div>
 
       <!-- 系统解锁（只有装了 Android 壳的手机端有这条桥；桌面/网页端整行不出现） -->
@@ -241,20 +250,27 @@ onMounted(async () => {
 .conn-direct-note code {
   user-select: all;
 }
-/* 可换行 flex：窄列时输入框收缩、按钮换行。不依赖视口媒体查询——
-   桌面端 DPI 缩放使 CSS 视口远宽于实际内容列，断点感知不到侧栏挤占 */
-.password-controls {
+.password-fields {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-  max-width: 530px;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 100%;
 }
-.password-controls :deep(.secret-input-wrap) {
-  flex: 1 1 130px;
+.password-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
 }
-.password-controls .btn {
-  flex: 0 0 auto;
+.password-label {
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+}
+.password-fields :deep(.secret-input-wrap) {
+  width: 100%;
+}
+.password-submit {
+  display: flex;
+  justify-content: flex-end;
 }
 </style>

@@ -19,18 +19,19 @@
         <span>进程内原生专精引擎常驻就绪，修改模型或搜索配置立即对下一轮对话生效。</span>
       </div>
       <div class="setting-actions">
-        <button class="btn primary" type="button" @click="openConsole">打开控制台</button>
-        <button class="btn ghost" type="button" :disabled="busy" @click="refresh">
+        <!-- 主次清晰：次按钮细框在前，唯一主按钮放最右（原先「黑实心 + 裸字刷新 + 裸字新标签」） -->
+        <button class="btn" type="button" :disabled="busy" @click="refresh">
           {{ busy ? '处理中…' : '刷新' }}
         </button>
         <!-- 新标签只对浏览器 / Docker 端有意义：Electron 壳与手机 App 里都没有真正的浏览器标签页 -->
         <a
           v-if="!isDesktop && !isAndroidLocal"
-          class="btn ghost new-tab"
+          class="btn new-tab"
           href="/settings/agent-console"
           target="_blank"
           rel="noopener"
         >新标签打开</a>
+        <button class="btn primary" type="button" @click="openConsole">打开控制台</button>
       </div>
     </div>
 

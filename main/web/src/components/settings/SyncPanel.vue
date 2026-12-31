@@ -11,9 +11,8 @@
               text="成员设备只连接中枢（建议用常开的 NAS Docker 版），成员之间无需互通。"
             />
           </span>
-          <span class="group-hint">多台设备经中枢双向同步</span>
+          <span class="group-hint">中枢地址、成员名与绑定令牌</span>
         </span>
-        <span v-if="roleBadge" class="group-badge" :class="'tone-' + roleBadgeTone">{{ roleBadge }}</span>
         <button
           type="button"
           class="group-caret"
@@ -30,16 +29,16 @@
         <div v-if="status && status.role !== 'none'" class="sync-summary">
           <div class="summary-line state-strip" :class="summaryHealthy ? 'tone-ok' : 'tone-warn'">
             <span class="state-dot" aria-hidden="true" />
-            <strong :class="summaryHealthy ? 'ok' : 'bad'">{{ connectionLabel }}</strong>
-            <span class="summary-detail">{{ summaryDetail }}</span>
-          </div>
-          <p v-if="status.lastError" class="sync-error">最近错误：{{ status.lastError }}</p>
-          <div class="sync-summary-actions">
+            <div class="summary-copy">
+              <strong :class="summaryHealthy ? 'ok' : 'bad'">{{ connectionLabel }}</strong>
+              <span class="summary-detail">{{ summaryDetail }}</span>
+            </div>
             <button class="btn" type="button" @click="openSyncLogDrawer">
               <Icon name="activity" :size="14" />
               查看同步详情
             </button>
           </div>
+          <p v-if="status.lastError" class="sync-error">最近错误：{{ status.lastError }}</p>
         </div>
 
         <!-- 未配置：二选一（「或」分隔，同一时刻只有一个主按钮） -->
@@ -344,8 +343,12 @@
             <button class="btn" type="button" :disabled="reconciling" @click="reconcileNow">{{ reconciling ? '对账中…' : '立即全量对账' }}</button>
             <button class="btn primary" type="button" :disabled="saving" @click="saveBinding">保存修改</button>
           </div>
-          <div class="setting-actions sync-footer">
-            <button class="btn danger" type="button" @click="leaveRole('none')">解除绑定</button>
+          <div class="danger-zone-row">
+            <div class="dz-copy">
+              <strong>解除与中枢的绑定</strong>
+              <span>本机数据保留，之后不再自动同步。</span>
+            </div>
+            <button class="btn danger-outline" type="button" @click="leaveRole('none')">解除绑定</button>
           </div>
         </template>
 
@@ -369,15 +372,20 @@
     anchor="sync-content"
     title="同步内容"
     hint="按分类开关同步"
-    help="关闭后本机不再上传或接收该类内容，已同步的数据会保留；主页卡片与设置默认关闭。"
+    help="关闭后本机不再上传或接收该类内容，已同步的数据会保留；新加入的设备默认不同步主页卡片与设置。"
     flush
   >
-    <label
+    <!-- 开关状态由右置开关一处表达（原先左 checkbox + 右「已开启」双编码） -->
+    <div
       v-for="item in syncCategoryItems"
       :key="item.key"
-      class="setting-row setting-row-toggle sync-category-row"
+      class="setting-row sync-category-row"
     >
-      <span class="setting-check">
+      <div class="setting-copy">
+        <strong>{{ item.label }}</strong>
+        <span>{{ item.hint }}</span>
+      </div>
+      <label class="switch-control">
         <input
           type="checkbox"
           :checked="categoryEnabled(item.key)"
@@ -385,15 +393,9 @@
           :aria-label="item.label"
           @change="saveCategory(item.key, $event)"
         />
-      </span>
-      <div class="setting-copy">
-        <strong>{{ item.label }}</strong>
-        <span>{{ item.hint }}</span>
-      </div>
-      <span class="setting-value" :class="categoryEnabled(item.key) ? 'tone-ok' : 'is-muted'">
-        {{ categoryEnabled(item.key) ? '已开启' : '已关闭' }}
-      </span>
-    </label>
+        <span aria-hidden="true"></span>
+      </label>
+    </div>
   </SettingsGroup>
 
   <!-- 局域网优先：与「双栈连接」回答同一个问题的两半（先走哪条路），只在成员端有内容。 -->
@@ -639,8 +641,8 @@ const { capabilities, load: loadCapabilities } = useRuntimeCapabilities();
 const canBeHub = computed(() => capabilities.value.syncRoles.includes('hub'));
 const status = ref<SyncStatus | null>(null);
 const syncCategoryItems = [
-  { key: 'homeCards', label: '主页卡片', hint: '卡片种类、顺序和尺寸；默认关闭。' },
-  { key: 'settings', label: '设置', hint: '主题、编辑模式、AI 工作区偏好，含内置 Agent 模型配置、语音识别 ASR 配置与相关 API Key（明文随群组下发）；默认关闭。' },
+  { key: 'homeCards', label: '主页卡片', hint: '卡片种类、顺序和尺寸。' },
+  { key: 'settings', label: '设置', hint: '主题、编辑模式、AI 工作区偏好，含内置 Agent 模型配置、语音识别 ASR 配置与相关 API Key（明文随群组下发）。' },
   { key: 'knowledge', label: '知识库内容', hint: '知识页面、普通附件和收集箱。' },
   { key: 'materials', label: '原始资料', hint: '文档、对话与灵感碎片。' },
   { key: 'customerResearch', label: '客户洞察', hint: '调研记录、报告正文与流程模板；默认开启。' },
@@ -827,20 +829,6 @@ const lanStateText = computed(() => {
   if (link.host) bits.push(link.host);
   if (typeof link.latencyMs === 'number') bits.push(`延迟 ${link.latencyMs}ms`);
   return bits.join(' · ');
-});
-
-// 分组卡片色带上的角色徽标（与导航徽标同源）
-const roleBadge = computed(() => {
-  const role = status.value?.role;
-  if (role === 'hub') return '中枢';
-  if (role === 'member') return '已绑定';
-  return '未配置';
-});
-const roleBadgeTone = computed<'ok' | 'accent' | 'warn'>(() => {
-  const role = status.value?.role;
-  if (role === 'hub') return 'ok';
-  if (role === 'member') return 'accent';
-  return 'warn';
 });
 
 // 分组折叠：与 SettingsGroup 共用一份持久化状态（锚点 id 在外层包裹 div 上）
@@ -1388,19 +1376,29 @@ onUnmounted(() => {
 .sync-summary {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   margin: 6px 0 0;
 }
 .summary-line {
-  flex-wrap: wrap;
-  font-size: var(--font-md);
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 10px;
+  font-size: var(--fs-small);
 }
+.summary-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.summary-copy .summary-detail {
+  font-weight: 400;
+}
+.summary-line > .btn { flex: none; }
 .summary-line strong.ok { color: var(--success); }
 .summary-line strong.bad { color: var(--danger); }
-.sync-summary-actions {
-  display: flex;
-  justify-content: flex-end;
-}
 .sync-summary .btn {
   display: inline-flex;
   align-items: center;
@@ -1429,7 +1427,7 @@ onUnmounted(() => {
   gap: 6px;
 }
 .role-option strong {
-  font-size: 13.5px;
+  font-size: var(--fs-body);
   font-weight: 600;
 }
 .role-option p {
@@ -1449,7 +1447,9 @@ onUnmounted(() => {
 
 /* ---------- 表单行：控件宽度按字段类型给，移动端回落整行 ---------- */
 .setting-control.sync-field {
-  width: min(340px, 100%);
+  /* 定宽 + max-width：避免百分比与 px 混在 min() 里在 grid auto 轨道退回默认字符宽 */
+  width: 340px;
+  max-width: 100%;
 }
 .sync-field input,
 .sync-field textarea,
@@ -1458,23 +1458,39 @@ onUnmounted(() => {
   width: 100%;
 }
 .sync-form-actions {
-  margin-top: 10px;
-}
-.sync-footer {
-  margin-top: 14px;
+  margin-top: 8px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
 }
 .sync-scope-details {
-  margin-top: 10px;
+  margin-top: 4px;
   border-top: 1px solid var(--border);
-  padding-top: 6px;
+  padding-top: 4px;
 }
+/* 自绘折叠小箭头替代浏览器原生实心三角 */
 .sync-scope-details summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   cursor: pointer;
-  padding: 4px 0;
+  padding: 6px 0 4px;
   color: var(--text-secondary);
   font-size: var(--fs-small);
+}
+.sync-scope-details summary::-webkit-details-marker { display: none; }
+.sync-scope-details summary::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin-left: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--motion-base) var(--ease-standard);
+}
+.sync-scope-details[open] summary::before {
+  transform: rotate(45deg);
 }
 .sync-scope-details .sync-role-note {
   margin-top: 4px;
@@ -1604,38 +1620,17 @@ onUnmounted(() => {
 .invite-body .setting-note { margin: 0; }
 .invite-actions { justify-content: flex-start; }
 
-/* ---------- 同步内容：整行可点，勾选框在左、状态值在行尾 ---------- */
+/* ---------- 同步内容：标签在左、开关在行尾 ---------- */
 .setting-note.sync-content-note {
   margin: 4px 0 0;
 }
 .settings-native .setting-row.sync-category-row {
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 14px;
-  align-items: start;
-}
-.setting-check {
-  display: flex;
   align-items: center;
-  margin-top: 1px;
 }
 .sync-category-row input[type='checkbox'] {
   accent-color: var(--accent);
-}
-/* 九行「已开启」不再每行刷一遍亮绿：勾选框回主色，状态改成小绿点 + 次要文字 */
-.settings-native .sync-category-row .setting-value.tone-ok {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-secondary);
-  font-weight: 400;
-}
-.settings-native .sync-category-row .setting-value.tone-ok::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--success);
 }
 
 /* ---------- 局域网优先：状态条 + 探测记录 ---------- */
