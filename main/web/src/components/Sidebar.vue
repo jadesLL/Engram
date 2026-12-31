@@ -234,50 +234,51 @@
         hidden
         @change="onUpload"
       />
-
-      <!-- AI 工作区：服务端自动生成的系统区（操作日志/索引/关系库），只读。
-           默认隐藏；在 设置 → 账户与外观 → 外观 里打开后展示在列表底部。 -->
-      <section v-if="app.showAiWorkspace && activeCat === 'all'" class="section ai-log-section">
-        <div
-          class="sec-row"
-          :class="{ expanded: !collapsed.ailog }"
-        >
-          <button
-            class="sec-toggle"
-            type="button"
-            :aria-expanded="!collapsed.ailog"
-            v-tooltip="collapsed.ailog ? '展开 AI 工作区' : '收起 AI 工作区'"
-            @click="toggle('ailog')"
-            @contextmenu="onDirectoryContextMenu($event, 'AIWorks')"
-          >
-            <Icon name="chevron-right" :size="14" class="toggle-chevron" />
-            <span class="sec-name">AI 工作区</span>
-          </button>
-          <span class="sec-count">{{ visibleAiLogs.length }}</span>
-        </div>
-        <div class="collapse" :class="{ collapsed: collapsed.ailog }">
-          <div class="sec-body collapse-inner">
-            <div
-              v-for="p in visibleAiLogs"
-              :key="p.id"
-              class="page-row log-row"
-              :class="{ active: p.id === activeId }"
-              role="button"
-              tabindex="0"
-              @click="openPage(p)"
-              @keydown.enter.self="openPage(p)"
-              @keydown.space.self.prevent="openPage(p)"
-            >
-              <Icon name="report" :size="13" class="log-file-icon" />
-              <span class="page-title" v-tooltip="p.title">{{ p.title }}</span>
-            </div>
-            <p v-if="!visibleAiLogs.length" class="none">
-              {{ filter ? '没有匹配页面' : '服务端自动生成' }}
-            </p>
-          </div>
-        </div>
-      </section>
     </div>
+
+    <!-- AI 工作区：服务端自动生成的系统区（操作日志/索引/关系库），只读。
+         默认隐藏；在 设置 → 界面与检索 → 外观 打开「显示 AI 工作区」后固定在侧栏底部，
+         不随顶部分类标签切换隐藏，也不埋在长目录列表末尾。 -->
+    <section v-if="app.showAiWorkspace && !historyMode" class="section ai-log-section">
+      <div
+        class="sec-row"
+        :class="{ expanded: !collapsed.ailog }"
+      >
+        <button
+          class="sec-toggle"
+          type="button"
+          :aria-expanded="!collapsed.ailog"
+          v-tooltip="collapsed.ailog ? '展开 AI 工作区' : '收起 AI 工作区'"
+          @click="toggle('ailog')"
+          @contextmenu="onDirectoryContextMenu($event, 'AIWorks')"
+        >
+          <Icon name="chevron-right" :size="14" class="toggle-chevron" />
+          <span class="sec-name">AI 工作区</span>
+        </button>
+        <span class="sec-count">{{ visibleAiLogs.length }}</span>
+      </div>
+      <div class="collapse" :class="{ collapsed: collapsed.ailog }">
+        <div class="sec-body collapse-inner">
+          <div
+            v-for="p in visibleAiLogs"
+            :key="p.id"
+            class="page-row log-row"
+            :class="{ active: p.id === activeId }"
+            role="button"
+            tabindex="0"
+            @click="openPage(p)"
+            @keydown.enter.self="openPage(p)"
+            @keydown.space.self.prevent="openPage(p)"
+          >
+            <Icon name="report" :size="13" class="log-file-icon" />
+            <span class="page-title" v-tooltip="p.title">{{ p.title }}</span>
+          </div>
+          <p v-if="!visibleAiLogs.length" class="none">
+            {{ filter ? '没有匹配页面' : '服务端自动生成' }}
+          </p>
+        </div>
+      </div>
+    </section>
 
     <!-- 多选操作栏：进入多选态即出现（支持全选 / 归档 / 导出 / 删除 / 完成） -->
     <transition name="rise">
@@ -2359,10 +2360,19 @@ onUnmounted(() => {
   text-align: center;
 }
 
+/* AI 工作区固定在侧栏底部：脱离 .side-scroll 长列表，不随分类标签隐藏，也不用滚到底找。
+   .sec-body 与 .collapse-inner 同元素，限高 + overflow-y:auto 不影响 0fr 收起（min-height:0 归零隐藏）。 */
 .ai-log-section {
-  margin-top: 12px;
-  padding-top: 8px;
+  flex-shrink: 0;
+  margin-top: 0;
+  padding: 4px 10px 8px;
   border-top: 1px solid var(--border);
+  background: var(--bg-secondary);
+}
+
+.ai-log-section .sec-body {
+  max-height: min(36vh, 280px);
+  overflow-y: auto;
 }
 
 /* 抽屉档那一行通道条（SyncButton variant="strip"）：只负责给它一行位置与下间距，
