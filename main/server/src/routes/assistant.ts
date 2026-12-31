@@ -6,7 +6,14 @@ import { sse } from '../lib/sse.js';
 import { safeJoin } from '../lib/vault.js';
 import { saveChat } from '../lib/chat.js';
 import { subscribeRun } from '../assistant/events.js';
-import { AgentNotConfiguredError, cancelRun, isRunning, RunConflictError, submitMessage } from '../assistant/runner.js';
+import {
+  AgentNotConfiguredError,
+  cancelRun,
+  flushSessionBuffers,
+  isRunning,
+  RunConflictError,
+  submitMessage,
+} from '../assistant/runner.js';
 import { cancelJob } from '../jobs.js';
 import { flushInboxConversationBySession } from '../pipeline/inboxConversation.js';
 import { agentRuntimeStatus } from '../assistant/nativeRuntime.js';
@@ -288,6 +295,7 @@ export async function assistantRoutes(app: FastifyInstance) {
 
   app.get('/api/assistant/sessions/:id', async (req, reply) => {
     const sessionId = (req.params as any).id;
+    flushSessionBuffers(sessionId);
     flushInboxConversationBySession(sessionId);
     const snap = repo.snapshot(sessionId);
     if (!snap) return reply.code(404).send({ error: '会话不存在' });
@@ -433,6 +441,7 @@ export async function assistantRoutes(app: FastifyInstance) {
 
     const channel = sse(reply);
     const unsubscribe = subscribeRun(runId, (event, data) => channel.send(event, data));
+    flushSessionBuffers(run.sessionId);
     flushInboxConversationBySession(run.sessionId);
     const snap = repo.snapshot(run.sessionId);
     if (snap) channel.send('snapshot', snap);
@@ -532,6 +541,7 @@ export async function assistantRoutes(app: FastifyInstance) {
     const runId = (req.params as any).id;
     const run = repo.getRun(runId);
     if (!run) return reply.code(404).send({ error: '运行不存在' });
+    flushSessionBuffers(run.sessionId);
     const snap = repo.snapshot(run.sessionId);
     if (!snap) return reply.code(404).send({ error: '会话不存在' });
     const lines: string[] = [`# ${snap.session.title}`, ''];

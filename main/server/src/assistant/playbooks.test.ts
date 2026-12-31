@@ -173,3 +173,20 @@ test('buildTask：带界面上下文与历史时手册仍在下发文本里（�
   assert.match(task, /上周做了什么/);
   assert.ok(task.endsWith(WEEKLY_TASKS_QUESTION));
 });
+
+test('双模渲染：Playbook 传 native 时输出原生进程工具名，不残留 engram CLI 语法', () => {
+  for (const id of ['weekly-tasks', TASK_BOARD_PLAYBOOK, 'dream-cycle', 'customer-research']) {
+    const pb = findPlaybookById(id)!;
+    assert.ok(pb, `应能取到手册 ${id}`);
+    const nativeText = pb.build(SATURDAY, 'native');
+    assert.equal(
+      /\bengram\s+(?:pages|files|inbox|names|research|search|status|guide|skill|chat|ask)\b/.test(nativeText),
+      false,
+      `native 渲染手册 ${id} 不应残留 engram CLI 命令`,
+    );
+  }
+  const dreamNative = findPlaybookById('dream-cycle')!.build(SATURDAY, 'native');
+  assert.match(dreamNative, /files_list\(pending=true\)/);
+  assert.match(dreamNative, /ask_user/);
+  assert.match(dreamNative, /pages_write/);
+});

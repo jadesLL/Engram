@@ -141,5 +141,14 @@ test('buildNativePromptBundle：带 inboxDistillPath 时自动注入内置 inbox
   assert.match(distill.userContent, /本轮内置 Skill：inbox-semantic-to-md/);
   assert.match(distill.userContent, /高保真整理/);
   assert.match(distill.userContent, /表格保真/);
+  assert.equal(distill.userContent.includes('engram inbox write'), false, '原生注入 Skill 不应残留 CLI 命令');
+  assert.match(distill.userContent, /inbox_write/);
   assert.equal(plain.userContent.includes('本轮内置 Skill：inbox-semantic-to-md'), false);
+
+  // 命中常驻问题手册时也直接渲染原生工具名，不再拼接旧补丁提示
+  const weekly = buildNativePromptBundle('下周的工作任务有哪些');
+  assert.match(weekly.userContent, /files_list/);
+  assert.match(weekly.userContent, /knowledge_search/);
+  assert.equal(weekly.userContent.includes('engram files list'), false);
+  assert.equal(weekly.userContent.includes('如提及旧 engram CLI 命令'), false);
 });

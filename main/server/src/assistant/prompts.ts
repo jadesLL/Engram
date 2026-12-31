@@ -9,6 +9,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { findPlaybook, findPlaybookById } from './playbooks.js';
 import { findSkill } from '../content/skills/index.js';
+import { renderSkillForSurface } from '../content/renderSurface.js';
 import { safeJoin } from '../lib/vault.js';
 import { shouldUseChunkedInboxConvert } from '../lib/inboxConvertPlan.js';
 import {
@@ -394,15 +395,16 @@ export function buildNativePromptBundle(
     } else {
       const skill = findSkill('inbox-semantic-to-md');
       if (skill) {
+        const rendered = renderSkillForSurface(skill, 'native');
         userParts.push(
-          `【本轮内置 Skill：${skill.name}（${skill.title}）】\n（请严格按以下规范整理，并使用内置工具 inbox_read / inbox_video_extract / inbox_write 完成落盘，勿调用外部命令行）\n\n${skill.body}`,
+          `【本轮内置 Skill：${rendered.name}（${rendered.title}）】\n\n${rendered.body}`,
         );
       }
     }
   }
   if (playbook) {
     userParts.push(
-      `【本轮专项作业手册】\n（注：手册中如提及旧 engram CLI 命令，请一律改用对应的内置进程工具，如 files_list / files_read / pages_list / pages_read / pages_write / knowledge_search / names_check / research_submit / ask_user）\n\n${playbook.build(now)}`,
+      `【本轮专项作业手册】\n\n${playbook.build(now, 'native')}`,
     );
   }
   if (context?.researchTask && context.researchTask.taskId === context.researchTaskId) {

@@ -583,14 +583,12 @@ export function appendMessageContent(id: string, text: string): string {
 }
 
 /**
- * 逐块追加（原样拼接，不插空行）：思考段的增量回放用。
- * 与 appendMessageContent 的区别只在分隔符——正文是「每步一段」，思考是「一段里的第 N 个增量」。
+ * 逐块追加（原样拼接，不插空行）：正文/思考段的流式增量落盘用。
+ * 使用单条原子 SQL 拼接，消除先 SELECT 全文再 UPDATE 的读写放大。
  */
-export function appendMessageChunk(id: string, text: string): string {
-  const row = db.prepare(`SELECT content FROM assistant_messages WHERE id = ?`).get(id) as any;
-  const merged = `${row?.content ?? ''}${text}`;
-  db.prepare(`UPDATE assistant_messages SET content = ? WHERE id = ?`).run(merged, id);
-  return merged;
+export function appendMessageChunk(id: string, text: string): void {
+  if (!text) return;
+  db.prepare(`UPDATE assistant_messages SET content = COALESCE(content, '') || ? WHERE id = ?`).run(text, id);
 }
 
 export function setMessageContent(id: string, content: string): void {
@@ -771,6 +769,34 @@ export function listQueuedRuns(sessionId: string): RunDto[] {
 /** 队首那条排队轮次 */
 export function nextQueuedRun(sessionId: string): RunDto | null {
   return listQueuedRuns(sessionId)[0] || null;
+}
+
+/**
+ * 跨会话取最早一条可启动的排队轮次（所在会话当前无 running 轮次）。
+ * 全局并发槽位释放时由 runner 按 FIFO 自动唤醒被全局并发上限排队的其他会话。
+ */
+export function nextQueuedRunAcrossSessions(excludeSessionId?: string): RunDto | null {
+  const exclude = (excludeSessionId || '').trim();
+  const sql = exclude
+    ? `SELECT r.* FROM assistant_runs r
+       WHERE r.status = 'queued'
+         AND r.session_id != ?
+         AND NOT EXISTS (
+           SELECT 1 FROM assistant_runs a
+           WHERE a.session_id = r.session_id AND a.status = 'running'
+         )
+       ORDER BY r.created_at, r.rowid
+       LIMIT 1`
+    : `SELECT r.* FROM assistant_runs r
+       WHERE r.status = 'queued'
+         AND NOT EXISTS (
+           SELECT 1 FROM assistant_runs a
+           WHERE a.session_id = r.session_id AND a.status = 'running'
+         )
+       ORDER BY r.created_at, r.rowid
+       LIMIT 1`;
+  const row = (exclude ? db.prepare(sql).get(exclude) : db.prepare(sql).get()) as any;
+  return row ? toRun(row) : null;
 }
 
 /** 排队轮次转正：状态改 running，并摘掉消息上的「排队中」标记（前端据此撤下标记） */
