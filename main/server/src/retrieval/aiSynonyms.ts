@@ -173,7 +173,6 @@ export function buildAiSynonymRequest(endpoint: ResolvedAgentEndpoint, query: st
       model,
       messages: [{ role: 'user', content: prompt }],
       max_tokens: AI_SYNONYM_MAX_TOKENS,
-      temperature: 0.1,
       stream: false,
     },
     pick: pickChatCompletions,

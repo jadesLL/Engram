@@ -249,7 +249,6 @@ export async function generateIdeaDraft(
       ],
       {
         maxTokens: draftMaxTokens(content.length),
-        temperature: 0.2,
         timeoutMs: deps.timeoutMs ?? TITLE_TIMEOUT_MS,
         config: deps.config,
         fetchImpl: deps.fetchImpl,

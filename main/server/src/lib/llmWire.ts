@@ -3,7 +3,6 @@ import { redactSecrets } from './redact.js';
 /**
  * 三大 LLM 线协议（openai-completions / openai-responses / anthropic-messages）的共享基础原语：
  *  - URL 拼接与响应文本抽取（供 assistant/llmStream、lib/modelClient、assistant/title 共用，消除三套重复实现）；
- *  - 推理模型温度兼容判定（避免对 reasoner / o1 / o3 / o4 误发 temperature 触发 400）；
  *  - 结构化错误分类（LlmStreamError）、Retry-After 解析与可中止退避等待。
  */
 
@@ -55,24 +54,6 @@ export function joinApiUrl(base: string, suffix: string): string {
 export function anthropicMessagesUrl(base: string): string {
   const trimmed = base.replace(/\/+$/, '');
   return /\/v\d+$/.test(trimmed) ? `${trimmed}/messages` : `${trimmed}/v1/messages`;
-}
-
-/**
- * 判断 OpenAI 兼容模型是否接受自定义 temperature 参数。
- * 推理模型（reasoner / r1 / o1 / o3 / o4）与固定温度的思考模型（月之暗面 Kimi K2.5 / K3 系列
- * 只接受 temperature=1）都会拒绝自定义值，这类请求应直接省略该字段、使用厂商默认值。
- */
-export function supportsOpenAiTemperature(model: string): boolean {
-  const name = String(model || '');
-  if (/(?:^|[-_/])(reasoner|r1|o1|o3|o4)(?:$|[-_/.])/i.test(name) || /reasoner/i.test(name)) return false;
-  if (/kimi-k(?:2\.5|3)(?:$|[-_/.])/i.test(name)) return false;
-  if (/kimi-k2[^/\s]*thinking/i.test(name)) return false;
-  return true;
-}
-
-/** 网关是否明确因为 temperature 参数拒绝了请求（如 "invalid temperature: only 1 is allowed for this model"） */
-export function temperatureRejectedMessage(raw: string): boolean {
-  return /invalid temperature|only\s+1\s+is\s+allowed|temperature\s+(?:must be|should be|is not supported|not supported)/i.test(raw);
 }
 
 /** OpenAI Chat Completions 响应取文本 */

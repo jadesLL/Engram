@@ -10,8 +10,6 @@ import {
   joinApiUrl,
   LlmStreamError,
   sleepWithAbort,
-  supportsOpenAiTemperature,
-  temperatureRejectedMessage,
   type LlmErrorCode,
 } from '../lib/llmWire.js';
 
@@ -88,7 +86,6 @@ export interface LlmStreamOptions {
   messages: LlmMessage[];
   tools?: LlmToolDefinition[];
   maxTokens?: number;
-  temperature?: number;
   /** 稳定的会话级缓存路由键（用于 OpenAI / Responses `prompt_cache_key` 提升节点命中率） */
   cacheKey?: string;
   signal?: AbortSignal;
@@ -416,9 +413,6 @@ async function runOpenAiCompletions(options: LlmStreamOptions, attempt: AttemptC
       stream: true,
       stream_options: { include_usage: true },
     };
-    if (typeof options.temperature === 'number' && supportsOpenAiTemperature(endpoint.model)) {
-      next.temperature = options.temperature;
-    }
     const effort = reasoningWireValue(endpoint);
     if (effort && !useReasoningMap) {
       next.reasoning_effort = effort;
@@ -482,10 +476,6 @@ async function runOpenAiCompletions(options: LlmStreamOptions, attempt: AttemptC
         delete body.reasoning_effort;
         stripped = true;
       }
-    }
-    if (body.temperature !== undefined && temperatureRejectedMessage(errText)) {
-      delete body.temperature;
-      stripped = true;
     }
     if (!stripped) {
       throw classifyHttpError(response.status, errText, response.headers, attempt.isPartialEmitted());

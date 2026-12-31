@@ -104,12 +104,12 @@ function parseHistory(raw: unknown): EditorAiHistoryTurn[] {
   return turns;
 }
 
-/** 任务 → 输出预算与温度（两个入口共用，保证流式/一次性口径一致） */
+/** 任务 → 输出预算（两个入口共用，保证流式/一次性口径一致） */
 function editorAiSampling(input: EditorAiInput) {
   const maxTokens = input.task === 'rewrite'
     ? Math.min(8192, Math.max(2048, Math.ceil((input.selection || '').length * 1.6)))
     : 4096;
-  return { maxTokens, temperature: input.task === 'rewrite' ? 0.3 : 0.6 };
+  return { maxTokens };
 }
 
 /** 一次性补全的错误 → HTTP 响应（沿用历史文案，前端直接展示） */
@@ -151,10 +151,9 @@ export async function editorAiRoutes(app: FastifyInstance) {
         return { text: result.text, chunks: result.chunks };
       }
 
-      const { maxTokens, temperature } = editorAiSampling(input);
+      const { maxTokens } = editorAiSampling(input);
       const result = await completeText(buildEditorAiMessages(input), {
         maxTokens,
-        temperature,
         timeoutMs: 180_000,
         config,
       });
@@ -189,7 +188,7 @@ export async function editorAiRoutes(app: FastifyInstance) {
     }
 
     const config = resolveEditorModelConfig();
-    const { maxTokens, temperature } = editorAiSampling(input);
+    const { maxTokens } = editorAiSampling(input);
     const messages = buildEditorAiMessages(input);
 
     const stream = sse(reply);
@@ -210,7 +209,6 @@ export async function editorAiRoutes(app: FastifyInstance) {
     try {
       const result = await streamText(messages, {
         maxTokens,
-        temperature,
         timeoutMs: 180_000,
         signal: controller.signal,
         config,

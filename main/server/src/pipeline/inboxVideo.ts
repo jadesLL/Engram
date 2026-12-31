@@ -498,7 +498,6 @@ async function completeArticle(
 ): Promise<{ text: string; model: string }> {
   const request = {
     maxTokens: ARTICLE_MAX_TOKENS,
-    temperature: 0.5,
     signal: options.signal,
     fetchImpl: options.fetchImpl,
   };

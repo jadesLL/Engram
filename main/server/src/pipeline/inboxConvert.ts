@@ -554,7 +554,6 @@ async function completeWithCandidates(
   candidates: EditorCandidate[],
   options: {
     maxTokens: number;
-    temperature?: number;
     signal?: AbortSignal;
     fetchImpl?: typeof fetch;
     onProgress?: (stage: string, detail?: string) => void;
@@ -570,7 +569,6 @@ async function completeWithCandidates(
     if (!useStream) {
       return completeText(messages, {
         maxTokens: options.maxTokens,
-        temperature: options.temperature,
         signal: options.signal,
         fetchImpl: options.fetchImpl,
         config,
@@ -586,7 +584,6 @@ async function completeWithCandidates(
     try {
       return await streamText(messages, {
         maxTokens: options.maxTokens,
-        temperature: options.temperature,
         signal: options.signal,
         fetchImpl: options.fetchImpl,
         config,
@@ -666,7 +663,6 @@ async function convertChunk(
       candidates,
       {
         maxTokens: MAX_TOKENS,
-        temperature: base.profile === 'article' ? 0.2 : 0.3,
         signal: options.signal,
         fetchImpl: options.fetchImpl,
         onProgress: options.onProgress,
