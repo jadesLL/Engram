@@ -8,6 +8,10 @@
 >
 > **2026-11-29 范围调整**：**默认模型与对话模型不参与多端同步**。提供商目录、官方目录与 Key 仍同步；
 > 每个端自己选默认模型（控制台），对话里切换的模型只写本机会话行（`assistant_sessions.model_route`）。
+>
+> **2026-12-31 提供商级同步开关**：每个模型提供商（官方 DeepSeek 与每个自定义提供商）可单独勾选「同步」，
+> 缺省 / `sync: true` = 同步；`sync: false` = 该提供商及其全部模型与 Key 只留本机、不上传，
+> 并在其它同步设备移除此前同步过去的整个提供商副本。各设备默认模型固定不变，不受同步开关影响。
 
 ## 目标
 
@@ -24,11 +28,12 @@
 - 不同步插件 / Agent 预设 / 权限模式 / Session Log 等其它 dsh 设置（仍各端自配）。
 - **不同步默认模型**（`agent-default-model`）：每个端按自己的控制台选择跑，避免手机/桌面互相顶掉。
 - **不同步对话模型**：会话级 `model_route` 只在本机生效（会话同步投影不含该列）。
-- 不同步 dsh 的其它凭据（如 `client-connection/browser-session`）：**只同步模型提供商引用到的 Key**。
+- 不同步 dsh 的其它凭据（如 `client-connection/browser-session`）：**只同步已勾选同步的模型提供商引用到的 Key**。
 - Android 手机不持有模型 Key：手机不跑 dsh，视频提炼与聊天都在中枢执行（手机只经窄代理读状态、改中枢配置）。
   Kotlin 侧**不加**这些 preference key（未知 key 按现有逻辑跳过，属预期；在 ANDROID.md 写清楚）。
 - 不做「清除单个 Key 但保留提供商」的跨端语义：界面只提供「删除提供商」（连带它的 Key）。
-- 删除传播只覆盖**提供商**（含它专用的 Key）；官方 DeepSeek 配置的 Key 仍按保存 / 留空语义处理。
+- 删除 / 取消同步传播的粒度是**整个提供商**（DeepSeek 官方或自定义，含该提供商全部模型与专用 Key）；
+  不支持只取消某一个模型；取消提供商同步后其它端整体移除该提供商（本机 `sync:false` 副本保留）。
 - 墓碑需要各端都更新到带删除语义的版本；未升级的一端仍会按并集把它还持有的提供商推回来。
 
 ## 数据契约
@@ -45,6 +50,7 @@ interface SyncedAgentModelConfig {
     baseURL?: string;             // 空 = 官方地址
     maxTokens?: number;           // 0/缺省 = 不写
     models?: Array<{ id: string; name?: string; contextWindow?: number; inputModalities?: string[] }>;
+    sync?: boolean;               // 整个官方提供商是否同步（缺省 / true = 同步；false = 仅本机保留）
   };
   /** 第三方 / 自定义提供商（llm-pi-ai 的 providers 映射，键=providerId） */
   providers: Record<string, {
@@ -53,23 +59,29 @@ interface SyncedAgentModelConfig {
     baseURL?: string;
     apiKeyEnv?: string;           // 缺省 = <ID>_API_KEY
     models: Array<{ id: string; name?: string; contextWindow?: number; maxTokens?: number; input?: string[] }>;
+    sync?: boolean;               // 整个提供商是否同步（缺省 / true = 同步；false = 仅本机保留）
   }>;
   /** 默认模型：历史字段，**不参与同步**（解析时一律清空、写回时不碰 agent-default-model） */
   default: { provider: string; model: string; reasoningEffort?: string };
   /** 只含上面 provider/official 引用到的 Key（ref → 明文），绝不出接口、不进日志 */
   keys: Record<string, string>;
   /**
-   * 删除墓碑：providerId → 删除时间（ms）。只在「删除提供商」时写入，随载荷一起同步；
-   * 合并时把对应提供商（及它专用的 Key）从结果里移除，从而让删除跨端生效。
-   * 老载荷没有该字段 = 没有删除记录；墓碑保留 180 天，过期不再传输。
+   * 删除 / 取消同步墓碑：providerId（官方为 deepseek-official）→ 时间（ms）。
+   * 在「删除提供商」或「取消提供商同步」时写入，随载荷一起同步；合并时把对应提供商
+   * （及它专用的 Key）从结果里移除，从而让删除 / 取消同步跨端生效。
+   * 本机 sync:false 的提供商不被远端墓碑删除；老载荷没有该字段 = 没有删除记录；
+   * 墓碑保留 180 天，过期不再传输。
    */
   removedProviders?: Record<string, number>;
 }
 ```
 
 - 大小上限：`value` ≤ 1MB（`mergePreference` 已有 1MB 限制，沿用；内部再限 256KB 防滥用）。
+- **`sync` 是提供商级本机语义**：`sync: false` 的整个提供商（官方或自定义）留在本机配置里可继续本地使用，
+  但**不进入同步投影**（其模型、名称、地址与 Key 都不上传）；上传载荷里的提供商不带 `sync` 字段。
+  `default` 永远不参与同步、也不被任何远端写入触碰。
 - 来源/时间戳用既有 preference meta（`sync_preference:agent_model_config` 里的 updatedAt/nodeId）。
-- 镜像条件：providers 或 official 非空；**只剩墓碑也要上传**（删掉最后一个提供商时要能同步出去）。
+- 镜像条件：同步投影里的 providers 或 official 非空；**只剩墓碑也要上传**（删掉或取消同步最后一个提供商时要能同步出去）。
   空配置且没有墓碑不上传（避免 dsh 目录被重置 / 换机时把「什么都没读到」当成删光配置推给对端）。
 
 ## 本机读取（源）
@@ -109,21 +121,24 @@ interface SyncedAgentModelConfig {
 
 ## 合并与回声抑制
 
-- 合并 = **并集 + 删除墓碑**：本机 ∪ 远端；同 provider id / 同 key ref 远端胜；official 远端有值才覆盖；
-  `keys` 并集；`default` 恒为空（不同步）。
-  - 墓碑（`removedProviders`）随载荷走；合并结果里把墓碑对应的提供商删掉，它专用的 Key 也一并移除
-    （仍被其它提供商 / 官方配置引用的保留）。
-  - 远端载荷仍列出某提供商 = 对端认为它还在（或重新添加过），以远端为准丢掉该 id 的墓碑——
-    远端是 LWW 最新的一份，不需要再比墓碑时间戳。
-  - 墓碑只在**显式删除**（BFF `DELETE /models/providers/:id`）时写入，不从「本机文件里少了」
-    反推删除（dsh 目录被重置 / 换机时不能把空配置当成删光推给对端）；本机重新添加同 id 提供商后
-    墓碑自动作废；墓碑保留 180 天。
-- 回声抑制：维护设置 `agent_model_sync_digest` = 最近一次「已知内容」的 sha256（稳定序列化）。
+- 合并 = **并集 + 提供商删除 / 取消同步墓碑 + 本机不同步提供商保护**：
+  - 本机独有保留；同 provider id / 同 key ref / 官方配置远端有值时远端胜；`default` 恒为空（不同步）；
+  - 墓碑（`removedProviders`，包括取消同步的官方 `deepseek-official`）随载荷走；合并结果里把墓碑对应的
+    已同步提供商删掉（官方配置清空为 `models: []`，不回填默认目录），它专用的 Key 一并移除
+    （仍被其它提供商 / 官方配置引用的保留）；
+  - **本机 `sync: false` 的提供商始终保留在本机**，既不上传，也不被远端墓碑删除（远端重新列出同 id 提供商时以远端最新为准）；
+  - 远端载荷仍列出某提供商 = 对端认为它还在同步（或重新启用），以远端为准丢掉该 id 的墓碑；
+    本机重新勾选某提供商同步（`sync !== false`）且远端没删它 → 本地陈旧墓碑作废；
+  - 墓碑在**显式操作**时写入：删除提供商（`DELETE /models/providers/:id`）、或保存提供商 / 官方配置时
+    从同步变为 `sync: false`（`recordProviderSyncChange`）；不从「本机文件里少了 / 换机读到空」反推删除。
+    本机重新添加同 id 提供商或重新勾选同步后墓碑自动作废；墓碑保留 180 天。
+- 回声抑制：维护设置 `agent_model_sync_digest` = 最近一次「已知同步投影」的 sha256（稳定序列化）。
   - 镜像前：读本机配置 → 若 digest 与存储值相同 → 不写偏好、不入队。
-  - 应用远端后：把合并结果写回设置 `agent_model_config`（value = 合并后 JSON），把
-    `sync_preference:agent_model_config` 的 updatedAt 设为 `max(Date.now(), 远端updatedAt+1)`、
-    nodeId 设为本机，再写 `agent_model_sync_digest` = 合并结果 digest；
-    **仅当合并结果 ≠ 远端 payload（本机有独有内容）时**再 `recordLocalChange` 推一次（收敛一次即停）。
+  - 应用远端后：只把合并结果里的**同步投影**（不含本机 `sync:false` 提供商与对应 Key）写回设置
+    `agent_model_config`；把 `sync_preference:agent_model_config` 的 updatedAt 设为
+    `max(Date.now(), 远端updatedAt+1)`、nodeId 设为本机，再写 `agent_model_sync_digest` =
+    同步投影 digest；**仅当合并投影 ≠ 远端 payload（本机有独有同步内容或本机墓碑）时**再
+    `recordLocalChange` 推一次（收敛一次即停）。
 - 收到偏好（`mergePreference` 返回 true 且 key 为 `agent_model_config`）后异步应用：不阻塞同步轮；
   同一时刻只跑一个应用（进程内 mutex），失败留 pending 重试。
 
@@ -137,7 +152,11 @@ interface SyncedAgentModelConfig {
    成功后（BFF 已拿到明文 Key，保存即镜像）；
 4. `DELETE /api/agent-console/models/providers/:id`：删除成功后先写墓碑（`removedProviders[id]`）再立即镜像，
    删除才能跨端生效；
-5. 本机应用完远端配置后（由上面的 digest 抑制）。
+5. `PUT /api/agent-console/models/providers/:id` 与 `PUT /api/agent-console/models/official`：
+   保存提供商 / 官方配置时，如果同步状态从同步变为 `sync: false`，调用 `recordProviderSyncChange`
+   写入 `removedProviders` 墓碑（官方 key 为 `deepseek-official`）并立即镜像；旧客户端不传 `sync`
+   时沿用该提供商本机已有选择（新提供商默认同步）；
+6. 本机应用完远端配置后（由上面的 digest 抑制）。
 
 应用（偏好 → 本机）：
 - `sync/client.ts` 应用远端 op（`preference` 分支）后、`sync/hub.ts` 处理成员 push（`preference` 分支）

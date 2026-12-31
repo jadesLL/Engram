@@ -24,9 +24,9 @@ import {
 } from '../assistant/nativeConfig.js';
 import { resolveNativeToolRegistry } from '../assistant/nativeTools.js';
 import { DEFAULT_OFFICIAL_INPUT_MODALITIES, normalizeInputModalities } from '../assistant/modelCapabilities.js';
-import { officialKeyRef } from '../lib/agentModelConfig.js';
+import { OFFICIAL_PROVIDER_SCOPE, officialKeyRef } from '../lib/agentModelConfig.js';
 import { modelKeyRef } from '../lib/videoModel.js';
-import { markAgentProviderDeleted, mirrorAgentModelConfig } from '../sync/agentModelSync.js';
+import { markAgentProviderDeleted, mirrorAgentModelConfig, recordProviderSyncChange } from '../sync/agentModelSync.js';
 
 /**
  * 内置 Agent 控制台的原生服务端 API（`/api/agent-console/*`）。
@@ -103,6 +103,7 @@ function modelsPayload() {
         ...(typeof m.maxTokens === 'number' && m.maxTokens > 0 ? { maxTokens: m.maxTokens } : {}),
         ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
       })),
+      sync: p.sync !== false,
       revision: configRevision,
     };
   });
@@ -151,6 +152,7 @@ function modelsPayload() {
       },
       models: officialModels,
       maxTokens: cfg.official.maxTokens ?? 0,
+      sync: cfg.official.sync !== false,
       revision: configRevision,
     },
     customProviders,
@@ -457,9 +459,11 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
       baseURL?: unknown;
       models?: unknown;
       maxTokens?: unknown;
+      sync?: unknown;
     };
     const cfg = getNativeModelsConfig();
     const ref = officialKeyRef(cfg.official);
+    const wasSynced = cfg.official.sync !== false;
 
     if (body.clearApiKey === true) {
       delete cfg.keys[ref];
@@ -490,6 +494,11 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
         }));
       if (cleaned.length > 0) cfg.official.models = cleaned;
     }
+    if (typeof body.sync === 'boolean') {
+      if (body.sync) delete cfg.official.sync;
+      else cfg.official.sync = false;
+    }
+    const isSynced = cfg.official.sync !== false;
 
     // 若用户首次填官方 Key 且未设定默认模型，默认选中 DeepSeek
     if (!cfg.default.provider || !cfg.default.model) {
@@ -500,6 +509,7 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
     }
 
     saveNativeModelsConfig(cfg);
+    recordProviderSyncChange(OFFICIAL_PROVIDER_SCOPE, wasSynced, isSynced);
     bumpRevision();
     mirrorAgentModelConfig();
     return modelsPayload();
@@ -517,9 +527,11 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
       models?: unknown;
       apiKey?: unknown;
       clearApiKey?: unknown;
+      sync?: unknown;
     };
     const cfg = getNativeModelsConfig();
     const existing = cfg.providers[id];
+    const wasSynced = existing ? existing.sync !== false : true;
     const apiKeyEnv = existing?.apiKeyEnv || modelKeyRef(id);
     const models = Array.isArray(body.models)
       ? body.models
@@ -541,6 +553,7 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
     const api: ModelWireApi = API_PROTOCOLS.includes(apiRaw as ModelWireApi)
       ? (apiRaw as ModelWireApi)
       : 'openai-completions';
+    const sync = typeof body.sync === 'boolean' ? body.sync : wasSynced;
 
     cfg.providers[id] = {
       displayName: typeof body.displayName === 'string' && body.displayName.trim()
@@ -550,6 +563,7 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
       baseURL: typeof body.baseURL === 'string' ? body.baseURL.trim() : (existing?.baseURL || ''),
       apiKeyEnv,
       models,
+      ...(sync ? {} : { sync: false }),
     };
 
     if (body.clearApiKey === true) {
@@ -563,6 +577,7 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
     }
 
     saveNativeModelsConfig(cfg);
+    recordProviderSyncChange(id, wasSynced, sync);
     bumpRevision();
     mirrorAgentModelConfig();
     return modelsPayload();

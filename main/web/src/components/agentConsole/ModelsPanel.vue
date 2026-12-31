@@ -4,7 +4,8 @@
       <div>
         <h3>模型</h3>
         <p>选择聊天 Agent 新会话默认使用的模型，并统一管理 DeepSeek 官方与自定义模型提供商。保存后聊天 Agent 下一轮对话生效。
-          模型配置与相关 API Key 随多端同步的「设置」分类下发到群组内其他设备（本机已配置的 Key 优先）。</p>
+          模型配置与相关 API Key 随多端同步的「设置」分类下发到群组内其他设备（本机已配置的 Key 优先）。
+          每个模型提供商（DeepSeek 官方与自定义提供商）可单独勾选「同步」：默认同步；取消后该提供商的模型与 Key 只保留在本机，并从其它同步设备移除；默认模型始终不同步，各端保持不变。</p>
       </div>
       <span v-if="payload && !payload.writable" class="readonly-badge">只读</span>
     </header>
@@ -102,10 +103,25 @@
                   <span :class="official.apiKey.configured ? 'ok' : 'warn'">
                     {{ official.apiKey.configured ? '密钥已配置' : '未配置密钥' }}
                   </span>
+                  <span v-if="official.sync === false" class="warn">仅本机（不同步）</span>
                 </div>
                 <div class="provider-url">{{ official.baseURL.value || official.baseURL.placeholder || 'https://api.deepseek.com' }}</div>
               </div>
               <div class="provider-actions">
+                <label
+                  class="sync-chip"
+                  :class="{ checked: official.sync !== false, 'is-disabled': !writable || savingOfficial || togglingSync === official.providerId }"
+                  :title="official.sync !== false ? '已勾选同步：该官方提供商随多端同步到其它设备' : '未勾选同步：该官方提供商只保留当前设备，其它同步设备上的副本会被移除'"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="official.sync !== false"
+                    :disabled="!writable || savingOfficial || togglingSync === official.providerId"
+                    aria-label="DeepSeek 官方提供商是否同步"
+                    @change="toggleOfficialSync($event)"
+                  />
+                  <span>同步</span>
+                </label>
                 <a
                   class="btn small ds-key-link"
                   :href="DEEPSEEK_API_KEY_URL"
@@ -238,10 +254,25 @@
                 <span>{{ protocolLabel(provider.api) }}</span>
                 <span>{{ provider.models.length }} 个模型</span>
                 <span :class="provider.apiKeyConfigured ? 'ok' : 'warn'">{{ provider.apiKeyConfigured ? '密钥已配置' : '未配置密钥' }}</span>
+                <span v-if="provider.sync === false" class="warn">仅本机（不同步）</span>
               </div>
               <div class="provider-url">{{ provider.baseURL }}</div>
             </div>
             <div class="provider-actions">
+              <label
+                class="sync-chip"
+                :class="{ checked: provider.sync !== false, 'is-disabled': !writable || savingProvider || deletingId === provider.id || togglingSync === provider.id }"
+                :title="provider.sync !== false ? '已勾选同步：该提供商随多端同步到其它设备' : '未勾选同步：该提供商只保留当前设备，其它同步设备上的副本会被移除'"
+              >
+                <input
+                  type="checkbox"
+                  :checked="provider.sync !== false"
+                  :disabled="!writable || savingProvider || deletingId === provider.id || togglingSync === provider.id"
+                  :aria-label="provider.displayName + ' 是否同步'"
+                  @change="toggleProviderSync(provider, $event)"
+                />
+                <span>同步</span>
+              </label>
               <button class="btn small" type="button" :disabled="!writable || savingProvider" @click="openProviderModal(provider)">编辑</button>
               <button class="btn small danger" type="button" :disabled="!writable || deletingId === provider.id" @click="removeProvider(provider)">
                 {{ deletingId === provider.id ? '删除中…' : '删除' }}
@@ -584,6 +615,8 @@ let officialEditorTouched = false;
 const officialAdvancedOpen = ref(false);
 const savingOfficial = ref(false);
 const discovering = ref(false);
+/** 正在切换「同步」的提供商 id（官方或自定义），避免重复点击并禁用对应勾选框 */
+const togglingSync = ref('');
 
 function toggleOfficialEditor(): void {
   officialEditorTouched = true;
@@ -677,6 +710,36 @@ async function saveOfficial(): Promise<void> {
     handleMutationError(error);
   } finally {
     savingOfficial.value = false;
+  }
+}
+
+/** 官方 DeepSeek 提供商级同步开关：立即保存，其它同步设备据此新增 / 移除该提供商 */
+async function toggleOfficialSync(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement | null;
+  if (!input || !writable.value || togglingSync.value || savingOfficial.value) return;
+  const next = input.checked;
+  const current = official.value;
+  togglingSync.value = current.providerId || 'deepseek-official';
+  try {
+    const payload = await putOfficialModels({
+      expectedRevision: current.revision,
+      baseURL: current.baseURL.value,
+      maxTokens: current.maxTokens,
+      models: current.models.map((model) => ({
+        id: model.id,
+        name: model.name,
+        ...(model.contextWindow != null ? { contextWindow: model.contextWindow } : {}),
+        ...(model.inputModalities?.length ? { inputModalities: [...model.inputModalities] } : {}),
+      })),
+      sync: next,
+    });
+    emit('saved', normalizeModels(payload));
+    notify.success(next ? '已开启官方模型提供商的多端同步' : '已取消同步：该官方提供商只保留在本机');
+  } catch (error) {
+    input.checked = !next;
+    handleMutationError(error);
+  } finally {
+    togglingSync.value = '';
   }
 }
 
@@ -831,6 +894,37 @@ async function saveProvider(): Promise<void> {
     handleMutationError(error);
   } finally {
     savingProvider.value = false;
+  }
+}
+
+/** 自定义提供商级同步开关：立即保存，其它同步设备据此新增 / 移除该提供商（含模型与专用 Key） */
+async function toggleProviderSync(provider: CustomProviderPayload, event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement | null;
+  if (!input || !writable.value || togglingSync.value || savingProvider.value || deletingId.value) return;
+  const next = input.checked;
+  togglingSync.value = provider.id;
+  try {
+    const payload = await putProvider(provider.id, {
+      displayName: provider.displayName,
+      api: provider.api,
+      baseURL: provider.baseURL,
+      expectedRevision: provider.revision,
+      models: provider.models.map((model) => ({
+        id: model.id,
+        name: model.name,
+        ...(model.contextWindow != null ? { contextWindow: model.contextWindow } : {}),
+        ...(model.maxTokens != null ? { maxTokens: model.maxTokens } : {}),
+        ...(model.input?.length ? { input: [...model.input] } : {}),
+      })),
+      sync: next,
+    });
+    emit('saved', normalizeModels(payload));
+    notify.success(next ? '已开启模型提供商的多端同步' : '已取消同步：该模型提供商只保留在本机');
+  } catch (error) {
+    input.checked = !next;
+    handleMutationError(error);
+  } finally {
+    togglingSync.value = '';
   }
 }
 
@@ -1226,6 +1320,48 @@ function handleMutationError(error: unknown): void {
   cursor: pointer;
 }
 .modality-chip.is-disabled input {
+  cursor: not-allowed;
+}
+/* 提供商级「同步」勾选：官方推荐卡与自定义提供商行共用，默认勾选 */
+.sync-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+.sync-chip:hover:not(.is-disabled) {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.sync-chip.checked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.sync-chip.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.sync-chip input {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.sync-chip.is-disabled input {
   cursor: not-allowed;
 }
 .modality-hint {

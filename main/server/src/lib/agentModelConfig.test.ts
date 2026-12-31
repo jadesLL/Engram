@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   AGENT_MODEL_CONFIG_KEY,
+  OFFICIAL_PROVIDER_SCOPE,
   agentModelConfigDigest,
   applyAgentModelConfigToCredentials,
   applyAgentModelConfigToPatch,
@@ -12,6 +13,7 @@ import {
   mergeAgentModelConfig,
   normalizeAgentModelConfig,
   parseAgentModelConfig,
+  projectAgentModelConfigForSync,
   readAgentModelConfig,
   repairProfilePatchPlaceholder,
   stableStringify,
@@ -715,4 +717,173 @@ test('writeAgentModelConfig：按墓碑删除本机提供商与凭据，二次�
   } finally {
     fs.rmSync(target, { recursive: true, force: true });
   }
+});
+
+/* ------------------------------------------------------------------ *
+ * 提供商级同步开关：sync 缺省同步；sync:false 的提供商只留本机并触发远端移除
+ * ------------------------------------------------------------------ */
+
+test('normalize / project：提供商级 sync 默认同步，sync:false 的提供商、官方配置与 Key 不进入同步投影', () => {
+  const local = normalizeAgentModelConfig({
+    version: 1,
+    official: {
+      apiKeyEnv: 'DEEPSEEK_API_KEY',
+      baseURL: 'https://official.example/v1',
+      models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', inputModalities: ['text'] }],
+    },
+    providers: {
+      synced: {
+        displayName: 'Synced',
+        baseURL: 'https://synced.example/v1',
+        apiKeyEnv: 'SYNCED_KEY',
+        models: [{ id: 'm1' }, { id: 'm2' }],
+        sync: true,
+      },
+      localOnly: {
+        displayName: 'LocalOnly',
+        baseURL: 'https://local.example/v1',
+        apiKeyEnv: 'LOCAL_KEY',
+        models: [{ id: 'local-model' }],
+        sync: false,
+      },
+    },
+    default: { provider: 'synced', model: 'm1' },
+    keys: {
+      DEEPSEEK_API_KEY: 'ds-key',
+      SYNCED_KEY: 'synced-key',
+      LOCAL_KEY: 'local-key',
+      UNUSED_KEY: 'unused',
+    },
+  }) as SyncedAgentModelConfig;
+  assert.equal(local.official.sync, undefined, '默认同步不落多余字段');
+  assert.equal(local.providers.synced.sync, undefined);
+  assert.equal(local.providers.localOnly.sync, false);
+
+  const projected = projectAgentModelConfigForSync(local);
+  assert.deepEqual(projected.official.models?.map((model) => model.id), ['deepseek-chat']);
+  assert.deepEqual(Object.keys(projected.providers), ['synced'], '整个不同步提供商不进入同步载荷');
+  assert.equal(projected.providers.synced.sync, undefined);
+  assert.deepEqual(projected.providers.synced.models.map((model) => model.id), ['m1', 'm2'], '同步提供商下的模型都随提供商同步');
+  assert.deepEqual(projected.keys, {
+    DEEPSEEK_API_KEY: 'ds-key',
+    SYNCED_KEY: 'synced-key',
+  }, '不同步提供商的 Key 与未被引用的 Key 不上传');
+  assert.deepEqual(projected.default, { provider: '', model: '' }, '默认模型不进入同步载荷');
+
+  const officialUnsynced = normalizeAgentModelConfig({
+    ...local,
+    official: { ...local.official, sync: false },
+  }) as SyncedAgentModelConfig;
+  const projectedOfficial = projectAgentModelConfigForSync(officialUnsynced);
+  assert.deepEqual(projectedOfficial.official, {}, '官方提供商取消同步后官方配置不进入载荷');
+  assert.equal(projectedOfficial.keys.DEEPSEEK_API_KEY, undefined);
+  assert.deepEqual(Object.keys(projectedOfficial.providers), ['synced']);
+});
+
+test('merge：远端提供商 / 官方墓碑移除已同步副本，但保留本机 sync:false 的提供商、Key 与默认模型隔离', () => {
+  const stamp = Date.now();
+  const local = normalizeAgentModelConfig({
+    version: 1,
+    official: {
+      apiKeyEnv: 'DEEPSEEK_API_KEY',
+      models: [{ id: 'deepseek-chat' }],
+    },
+    providers: {
+      synced: {
+        displayName: 'Synced',
+        baseURL: 'https://synced.example/v1',
+        apiKeyEnv: 'SYNCED_KEY',
+        models: [{ id: 'm1' }],
+      },
+      localOnly: {
+        displayName: 'LocalOnly',
+        baseURL: 'https://local.example/v1',
+        apiKeyEnv: 'LOCAL_KEY',
+        models: [{ id: 'local-model' }],
+        sync: false,
+      },
+    },
+    default: { provider: 'synced', model: 'm1' },
+    keys: { DEEPSEEK_API_KEY: 'ds-key', SYNCED_KEY: 'synced-key', LOCAL_KEY: 'local-key' },
+  }) as SyncedAgentModelConfig;
+  const remote = normalizeAgentModelConfig({
+    version: 1,
+    official: {},
+    providers: {},
+    keys: {},
+    removedProviders: {
+      synced: stamp,
+      localOnly: stamp,
+      [OFFICIAL_PROVIDER_SCOPE]: stamp,
+    },
+  }) as SyncedAgentModelConfig;
+  const merged = mergeAgentModelConfig(local, remote);
+  assert.equal(merged.providers.synced, undefined, '远端墓碑删除已同步提供商');
+  assert.equal(merged.keys.SYNCED_KEY, undefined, '被删提供商不再被引用，专用 Key 一并移除');
+  assert.equal(merged.providers.localOnly?.sync, false, '对端本机不同步提供商不被远端墓碑删除');
+  assert.equal(merged.keys.LOCAL_KEY, 'local-key', '本机不同步提供商的 Key 保留');
+  assert.deepEqual(merged.official.models, [], '官方提供商墓碑移除官方已同步配置');
+  assert.equal(merged.keys.DEEPSEEK_API_KEY, undefined, '官方提供商不再有内容时官方专用 Key 移除');
+  assert.equal(merged.removedProviders?.synced, stamp, '墓碑继续携带，避免被旧载荷顶回来');
+  assert.equal(merged.removedProviders?.localOnly, stamp, '本机不同步提供商的墓碑继续携带');
+  assert.equal(merged.removedProviders?.[OFFICIAL_PROVIDER_SCOPE], stamp);
+  assert.deepEqual(merged.default, { provider: '', model: '' });
+
+  // 本机官方提供商自己标为不同步时，远端官方墓碑也不删它
+  const localOfficialOnly = normalizeAgentModelConfig({
+    version: 1,
+    official: { apiKeyEnv: 'DEEPSEEK_API_KEY', models: [{ id: 'deepseek-chat' }], sync: false },
+    providers: {},
+    keys: { DEEPSEEK_API_KEY: 'ds-key' },
+  }) as SyncedAgentModelConfig;
+  const mergedOfficialLocal = mergeAgentModelConfig(localOfficialOnly, normalizeAgentModelConfig({
+    version: 1,
+    official: {},
+    providers: {},
+    keys: {},
+    removedProviders: { [OFFICIAL_PROVIDER_SCOPE]: stamp },
+  }) as SyncedAgentModelConfig);
+  assert.deepEqual(mergedOfficialLocal.official.models?.map((model) => model.id), ['deepseek-chat']);
+  assert.equal(mergedOfficialLocal.official.sync, false);
+  assert.equal(mergedOfficialLocal.keys.DEEPSEEK_API_KEY, 'ds-key');
+  assert.ok(mergedOfficialLocal.removedProviders?.[OFFICIAL_PROVIDER_SCOPE]);
+});
+
+test('merge：远端重新列出提供商 / 官方配置时清墓碑并恢复同步（远端最新优先）', () => {
+  const local = normalizeAgentModelConfig({
+    version: 1,
+    official: { apiKeyEnv: 'DEEPSEEK_API_KEY', models: [{ id: 'ds-local' }], sync: false },
+    providers: {
+      p: {
+        displayName: 'P Local',
+        baseURL: 'https://p.example/v1',
+        apiKeyEnv: 'P_KEY',
+        models: [{ id: 'local-model' }],
+        sync: false,
+      },
+    },
+    keys: { P_KEY: 'local-key' },
+    removedProviders: { p: Date.now(), [OFFICIAL_PROVIDER_SCOPE]: Date.now() },
+  }) as SyncedAgentModelConfig;
+  const remote = normalizeAgentModelConfig({
+    version: 1,
+    official: { apiKeyEnv: 'DEEPSEEK_API_KEY', models: [{ id: 'ds-remote' }] },
+    providers: {
+      p: {
+        displayName: 'P Remote',
+        baseURL: 'https://p.example/v1',
+        apiKeyEnv: 'P_KEY',
+        models: [{ id: 'remote-model' }],
+      },
+    },
+    keys: { P_KEY: 'remote-key' },
+  }) as SyncedAgentModelConfig;
+  const merged = mergeAgentModelConfig(local, remote);
+  assert.equal(merged.providers.p?.displayName, 'P Remote');
+  assert.deepEqual(merged.providers.p?.models.map((model) => model.id), ['remote-model']);
+  assert.equal(merged.providers.p?.sync, undefined, '远端重新列出后恢复同步状态');
+  assert.equal(merged.keys.P_KEY, 'remote-key');
+  assert.equal(merged.removedProviders, undefined, '远端重新列出后对应墓碑作废');
+  assert.deepEqual(merged.official.models?.map((model) => model.id), ['ds-remote']);
+  assert.equal(merged.official.sync, undefined);
 });

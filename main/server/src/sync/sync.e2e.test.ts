@@ -1222,6 +1222,94 @@ test('三端同步端到端：实时传播、三方合并、冲突最新者胜�
       return list.some((p: any) => p.id === 'member-only' && p.displayName === memberMarker)
         && list.some((p: any) => p.id === 'dashscope' && p.displayName === modelNeedle);
     });
+
+    // 提供商级同步开关：A（中枢）取消某模型提供商的同步 → 成员端整个提供商（含模型与 Key）消失，
+    // 但保留成员本机 sync:false 的提供商与两端的默认模型；A 重新勾选同步后提供商整体恢复同步。
+    const toggleNeedle = `e2e 同步开关-${crypto.randomUUID().slice(0, 8)}`;
+    const hubDefaultBefore = ((await (await api(hub, 'GET', '/api/agent-console/models')).json()) as any).default;
+    const hubToggleBody = {
+      displayName: toggleNeedle,
+      api: 'openai-completions',
+      baseURL: 'https://toggle.example/v1',
+      models: [
+        { id: 'toggle-a', name: 'Toggle A' },
+        { id: 'toggle-b', name: 'Toggle B' },
+      ],
+    };
+    const hubToggleAdd = await api(hub, 'PUT', '/api/agent-console/models/providers/e2e-toggle', {
+      ...hubToggleBody,
+      apiKey: 'sk-e2e-toggle',
+    });
+    assert.ok(hubToggleAdd.ok, '中枢保存同步提供商成功');
+    await waitFor('成员端收到中枢 Providers 的整个同步提供商（含两个模型）', async () => {
+      const res = await api(nodeB, 'GET', '/api/agent-console/models');
+      if (!res.ok) return false;
+      const provider = ((await res.json()) as any).customProviders?.find((p: any) => p.id === 'e2e-toggle');
+      return provider?.displayName === toggleNeedle && provider?.sync === true
+        && provider.models.some((m: any) => m.id === 'toggle-a')
+        && provider.models.some((m: any) => m.id === 'toggle-b');
+    });
+
+    // 成员端新建一个自己的「不同步」提供商：留在成员本机，不上传中枢。
+    const memberLocalMarker = `e2e 成员本机提供商-${crypto.randomUUID().slice(0, 8)}`;
+    const memberLocal = await api(nodeB, 'PUT', '/api/agent-console/models/providers/e2e-local', {
+      displayName: memberLocalMarker,
+      api: 'openai-completions',
+      baseURL: 'https://member-local.example/v1',
+      apiKey: 'sk-e2e-member-local',
+      models: [{ id: 'member-local-model', name: 'Member Local Model' }],
+      sync: false,
+    });
+    assert.ok(memberLocal.ok, '成员端保存本机不同步提供商成功');
+    const memberDefaultSaved = await api(nodeB, 'PUT', '/api/agent-console/models/default', {
+      provider: 'e2e-toggle',
+      model: 'toggle-a',
+    });
+    assert.ok(memberDefaultSaved.ok, '成员端设置本机默认模型成功');
+
+    const hubToggleOff = await api(hub, 'PUT', '/api/agent-console/models/providers/e2e-toggle', {
+      ...hubToggleBody,
+      sync: false,
+    });
+    assert.ok(hubToggleOff.ok, '中枢取消 e2e-toggle 整个提供商的同步成功');
+    await waitFor('成员端删除已取消同步的整个提供商，保留自己的本机提供商且默认模型不变', async () => {
+      const res = await api(nodeB, 'GET', '/api/agent-console/models');
+      if (!res.ok) return false;
+      const body = (await res.json()) as any;
+      const list = body.customProviders || [];
+      const removed = list.find((p: any) => p.id === 'e2e-toggle');
+      const local = list.find((p: any) => p.id === 'e2e-local');
+      return removed === undefined && local?.sync === false && local?.displayName === memberLocalMarker
+        && body.default.provider === 'e2e-toggle' && body.default.model === 'toggle-a';
+    });
+    const hubAfterOff = ((await (await api(hub, 'GET', '/api/agent-console/models')).json()) as any);
+    const hubToggleAfterOff = hubAfterOff.customProviders?.find((p: any) => p.id === 'e2e-toggle');
+    assert.equal(hubToggleAfterOff?.sync, false, '中枢本机保留已取消同步的整个提供商');
+    assert.deepEqual(hubToggleAfterOff?.models.map((m: any) => m.id), ['toggle-a', 'toggle-b']);
+    assert.equal(hubAfterOff.customProviders?.some((p: any) => p.id === 'e2e-local'), false, '成员本机不同步提供商不回流到中枢');
+    assert.equal(hubAfterOff.default.provider, hubDefaultBefore.provider, '成员端设置默认模型/取消提供商同步都不改变中枢默认模型提供商');
+    assert.equal(hubAfterOff.default.model, hubDefaultBefore.model, '成员端设置默认模型/取消提供商同步都不改变中枢默认模型');
+
+    const hubToggleOn = await api(hub, 'PUT', '/api/agent-console/models/providers/e2e-toggle', {
+      ...hubToggleBody,
+      sync: true,
+    });
+    assert.ok(hubToggleOn.ok, '中枢重新勾选 e2e-toggle 提供商同步成功');
+    await waitFor('成员端重新收到整个提供商与模型，并继续保留自己的本机不同步提供商与默认模型', async () => {
+      const res = await api(nodeB, 'GET', '/api/agent-console/models');
+      if (!res.ok) return false;
+      const body = (await res.json()) as any;
+      const list = body.customProviders || [];
+      const restored = list.find((p: any) => p.id === 'e2e-toggle');
+      const local = list.find((p: any) => p.id === 'e2e-local');
+      return restored?.sync === true
+        && restored.models?.some((m: any) => m.id === 'toggle-a')
+        && restored.models?.some((m: any) => m.id === 'toggle-b')
+        && local?.sync === false
+        && body.default.provider === 'e2e-toggle' && body.default.model === 'toggle-a';
+    });
+    const hubAfterOn = ((await (await api(hub, 'GET', '/api/agent-console/models')).json()) as any);
+    assert.equal(hubAfterOn.customProviders?.some((p: any) => p.id === 'e2e-local'), false, '成员本机不同步提供商始终不回流到中枢');
     const finalStatus = await (await api(nodeB, 'GET', '/api/sync/status')).json() as any;
     assert.equal(finalStatus.enabled, true, '只改分类不能误停同步绑定');
   } catch (error) {

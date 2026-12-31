@@ -196,3 +196,123 @@ test('同步成员令牌可进入控制台配置面，但原始 settings 端点�
   });
   assert.equal(rawSettingsDenied.statusCode, 401);
 });
+
+test('提供商级同步开关：接口返回/保存 sync；默认模型保持本机值；取消同步写提供商墓碑且旧客户端不传时继承原选择', async () => {
+  const { getSetting } = await import('../lib/db.js');
+  const before = await app.inject({ method: 'GET', url: '/api/agent-console/models', headers: authHeaders() });
+  assert.equal(before.statusCode, 200);
+  const beforeBody = before.json();
+  assert.equal(beforeBody.official.sync, true, '官方 DeepSeek 提供商默认同步');
+  assert.equal(beforeBody.official.models.some((model: any) => 'sync' in model), false, '同步开关在提供商上，不在模型行上');
+  const defaultBefore = { provider: beforeBody.default.provider, model: beforeBody.default.model };
+
+  // 官方提供商取消同步：本机仍保留官方模型与默认模型；同步载荷移除 official 并写 deepseek-official 墓碑。
+  const officialOff = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/official',
+    headers: authHeaders(),
+    payload: {
+      baseURL: beforeBody.official.baseURL.value,
+      maxTokens: beforeBody.official.maxTokens,
+      models: beforeBody.official.models,
+      sync: false,
+    },
+  });
+  assert.equal(officialOff.statusCode, 200);
+  assert.equal(officialOff.json().official.sync, false);
+  assert.equal(officialOff.json().official.models.length, beforeBody.official.models.length, '本机保留官方模型目录');
+  assert.equal(officialOff.json().default.provider, defaultBefore.provider);
+  assert.equal(officialOff.json().default.model, defaultBefore.model, '官方提供商取消同步不改本机默认模型');
+  let preference = JSON.parse(getSetting('agent_model_config') || '{}');
+  assert.ok(preference.removedProviders?.['deepseek-official'] > 0, '官方提供商取消同步写 deepseek-official 墓碑');
+  assert.deepEqual(preference.official || {}, {}, '取消同步的官方配置不出现在同步载荷里');
+
+  // 旧客户端（不传 sync）保存官方配置：沿用本机已有 sync:false，不误恢复同步。
+  const officialLegacy = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/official',
+    headers: authHeaders(),
+    payload: { models: beforeBody.official.models },
+  });
+  assert.equal(officialLegacy.statusCode, 200);
+  assert.equal(officialLegacy.json().official.sync, false);
+
+  // 新建一个自定义提供商并显式设为不同步：本机保留，但载荷不包含它。
+  const providerBody = {
+    displayName: '切换测试',
+    api: 'openai-completions',
+    baseURL: 'https://toggle.example/v1',
+    apiKey: 'sk-toggle-test',
+    models: [
+      { id: 'a', name: 'A', contextWindow: 200000, maxTokens: 16384, input: ['text'] },
+      { id: 'b', name: 'B', input: ['text'] },
+    ],
+  };
+  const added = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/providers/toggle-test',
+    headers: authHeaders(),
+    payload: { ...providerBody, sync: false },
+  });
+  assert.equal(added.statusCode, 200);
+  const addedProvider = added.json().customProviders.find((provider: any) => provider.id === 'toggle-test');
+  assert.equal(addedProvider?.sync, false);
+  assert.deepEqual(addedProvider?.models.map((model: any) => model.id), ['a', 'b']);
+  assert.equal(addedProvider?.models[0].contextWindow, 200000, '切换同步开关时保留模型上下文窗口');
+  assert.equal(addedProvider?.models[0].maxTokens, 16384, '切换同步开关时保留模型最大输出 token');
+  preference = JSON.parse(getSetting('agent_model_config') || '{}');
+  assert.equal(preference.providers?.['toggle-test'], undefined, '不同步提供商不进入同步载荷');
+  assert.ok(preference.removedProviders?.['toggle-test'] > 0, '不同步提供商写墓碑');
+
+  // 重新勾选同步：墓碑作废，提供商进入同步载荷；把本机默认模型设为它的模型。
+  const reenabled = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/providers/toggle-test',
+    headers: authHeaders(),
+    payload: { ...providerBody, sync: true },
+  });
+  assert.equal(reenabled.statusCode, 200);
+  assert.equal(reenabled.json().customProviders.find((provider: any) => provider.id === 'toggle-test')?.sync, true);
+  preference = JSON.parse(getSetting('agent_model_config') || '{}');
+  assert.equal(preference.removedProviders?.['toggle-test'], undefined, '重新勾选同步后墓碑被清掉');
+  assert.deepEqual(preference.providers?.['toggle-test']?.models.map((model: any) => model.id), ['a', 'b']);
+  assert.equal(preference.providers?.['toggle-test']?.models[0].contextWindow, 200000, '同步载荷保留模型上下文窗口');
+  assert.equal(preference.providers?.['toggle-test']?.models[0].maxTokens, 16384, '同步载荷保留模型最大输出 token');
+
+  const defaultSaved = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/default',
+    headers: authHeaders(),
+    payload: { provider: 'toggle-test', model: 'a' },
+  });
+  assert.equal(defaultSaved.statusCode, 200);
+  assert.equal(defaultSaved.json().default.provider, 'toggle-test');
+  assert.equal(defaultSaved.json().default.model, 'a');
+
+  // 取消自定义提供商的同步：本机仍保留该提供商与模型，默认模型不变；载荷移除并写墓碑。
+  const off = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/providers/toggle-test',
+    headers: authHeaders(),
+    payload: { displayName: '切换测试', api: 'openai-completions', baseURL: 'https://toggle.example/v1', models: providerBody.models, sync: false },
+  });
+  assert.equal(off.statusCode, 200);
+  const offProvider = off.json().customProviders.find((provider: any) => provider.id === 'toggle-test');
+  assert.equal(offProvider?.sync, false);
+  assert.deepEqual(offProvider?.models.map((model: any) => model.id), ['a', 'b']);
+  assert.equal(off.json().default.provider, 'toggle-test', '取消同步的提供商仍可作为本机默认模型来源');
+  assert.equal(off.json().default.model, 'a');
+  preference = JSON.parse(getSetting('agent_model_config') || '{}');
+  assert.ok(preference.removedProviders?.['toggle-test'] > 0, '自定义提供商取消同步写墓碑');
+  assert.equal(preference.providers?.['toggle-test'], undefined, '取消同步的提供商不进入同步载荷');
+
+  // 旧客户端不传 sync：同 id 已有提供商沿用原 sync:false，不会误把它恢复成同步。
+  const legacy = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/providers/toggle-test',
+    headers: authHeaders(),
+    payload: { displayName: '切换测试', api: 'openai-completions', baseURL: 'https://toggle.example/v1', models: providerBody.models },
+  });
+  assert.equal(legacy.statusCode, 200);
+  assert.equal(legacy.json().customProviders.find((provider: any) => provider.id === 'toggle-test')?.sync, false);
+});
