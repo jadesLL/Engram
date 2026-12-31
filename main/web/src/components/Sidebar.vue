@@ -159,8 +159,8 @@
             aria-label="新建 Markdown 文件"
             @click="createFile"
           >
-            <Icon name="file-plus" :size="13" />
-            <span>新建</span>
+            <Icon name="file-plus" :size="14" />
+            <span class="dir-quick-label">新建</span>
           </button>
           <button
             class="dir-quick-btn"
@@ -169,8 +169,8 @@
             :aria-label="desktopMdOnly ? '导入 Markdown 文档' : '上传文件'"
             @click="openUpload"
           >
-            <Icon name="upload" :size="13" />
-            <span>{{ desktopMdOnly ? '导入' : '上传' }}</span>
+            <Icon name="upload" :size="14" />
+            <span class="dir-quick-label">{{ desktopMdOnly ? '导入' : '上传' }}</span>
           </button>
         </div>
       </div>
@@ -2259,12 +2259,13 @@ onUnmounted(() => {
   color: var(--accent-text);
 }
 
-/* 二级筛选胶囊（实体子类 / 原始资料子类）：默认透明轻量，仅选中铺淡蓝胶囊 */
+/* 二级筛选胶囊（实体子类 / 原始资料子类）：默认透明轻量，仅选中铺淡蓝胶囊；
+   紧凑内边距 + 右侧图标快捷按钮保证「原始资料」二级胶囊与快捷按钮在同一行放下 */
 .dir-subpills {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   padding: 2px 0 9px;
   margin-bottom: 6px;
   border-bottom: 1px solid var(--border);
@@ -2273,9 +2274,9 @@ onUnmounted(() => {
 .dir-subpill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   min-height: 26px;
-  padding: 2px 9px;
+  padding: 2px 6px;
   border-radius: 999px;
   background: transparent;
   color: var(--text-secondary);
@@ -2310,29 +2311,38 @@ onUnmounted(() => {
 }
 
 .dir-raw-quick {
+  flex-shrink: 0;
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
+/* 小号图标按钮（24px）：文字收进 aria-label 与 tooltip，避免「新建/导入」把二级筛选挤到下一行 */
 .dir-quick-btn {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-height: 26px;
-  padding: 2px 8px;
+  justify-content: center;
+  flex-shrink: 0;
   border-radius: var(--r-row);
   border: 1px solid var(--border);
   background: var(--card-bg);
   color: var(--text-secondary);
-  font-size: var(--fs-caption);
   cursor: pointer;
+}
+
+.dir-quick-label {
+  display: none;
 }
 
 .dir-quick-btn:hover {
   color: var(--text);
   border-color: var(--border-strong);
+  background: var(--sidebar-hover);
 }
 
 /* 零缩进全宽目录列表 */
@@ -3098,10 +3108,17 @@ onUnmounted(() => {
     gap: 1px;
   }
 
-  .dir-subpill,
-  .dir-quick-btn {
+  .dir-subpill {
     min-height: 32px;
-    padding: 4px 10px;
+    padding: 4px 7px;
+  }
+
+  /* 触屏下图标快捷按钮保持方形内边距为 0，避免宽 padding 把 14px 图标挤出按钮 */
+  .dir-quick-btn {
+    width: 30px;
+    height: 30px;
+    min-height: 30px;
+    padding: 0;
   }
 
   /* 搜索框里的清除键 22px：热区补到 44×36（纵向借搜索框上下的内边距，不会被裁切），

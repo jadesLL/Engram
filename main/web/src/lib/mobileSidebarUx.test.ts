@@ -68,6 +68,28 @@ test('方案 B 目录顶栏与分类标签：去掉多余关闭叉号，标题�
   assert.match(touch, /\.sidebar-multi,[\s\S]{0,120}?width:\s*40px;\s*height:\s*40px;/, '触屏顶栏图标热区不足');
 });
 
+test('原始资料二级筛选与小号快捷按钮排在同一行：按钮图标化收紧且不挤压胶囊', () => {
+  const sidebar = readSrc('components/Sidebar.vue');
+  const subpills = sidebar.match(/\.dir-subpills\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(subpills, /flex-wrap:\s*wrap/, '二级筛选容器允许放不下时整组换行（不能截字）');
+  assert.match(subpills, /gap:\s*4px/, '二级胶囊行间距收紧以同排容纳快捷按钮');
+  const subpill = sidebar.match(/\.dir-subpill\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(subpill, /padding:\s*2px 6px/, '二级胶囊内边距收紧，保证 320px 侧栏下一行放得下');
+  const quickWrap = sidebar.match(/\.dir-raw-quick\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(quickWrap, /margin-left:\s*auto/, '快捷按钮组靠行右端对齐');
+  assert.match(quickWrap, /flex-shrink:\s*0/, '快捷按钮组不可被压缩变形');
+  const quickBtn = sidebar.match(/\.dir-quick-btn\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(quickBtn, /width:\s*24px/, '新建/导入按钮宽度收紧为 24px');
+  assert.match(quickBtn, /min-height:\s*24px/, '新建/导入按钮高度收紧为 24px');
+  assert.match(quickBtn, /padding:\s*0/, '图标按钮内边距为 0（文字交给 tooltip / aria-label）');
+  assert.match(sidebar, /\.dir-quick-label\s*\{\s*display:\s*none;\s*\}/, '按钮内文字标签默认视觉隐藏');
+  assert.match(sidebar, /v-tooltip="'新建 Markdown 文件（落「文档」）'"/, '新建按钮保留 tooltip 提示');
+  assert.match(sidebar, /aria-label="新建 Markdown 文件"/, '新建按钮保留无障碍名称');
+  // 触屏规则不能把宽 padding 加回图标按钮导致图标溢出
+  const touch = mediaBody(sidebar, '(hover: none) and (pointer: coarse)');
+  assert.match(touch, /\.dir-quick-btn\s*\{[\s\S]{0,120}?padding:\s*0;/, '触屏下图标快捷按钮 padding 必须为 0');
+});
+
 test('顶栏更多操作面板复用新建 / 上传 / 导出动作', () => {
   const sidebar = readSrc('components/Sidebar.vue');
   assert.match(sidebar, /function openHeaderMoreMenu\(event: MouseEvent\)/, '缺顶栏更多操作面板');
