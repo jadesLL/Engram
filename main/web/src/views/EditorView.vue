@@ -1290,12 +1290,8 @@ const contentColumnStyle = computed(() => {
   if (availableWidth.value > 0) {
     /* 窄屏档恒取 100%：手机上一行放不下几个字，再乘 70% 就是「正文显示不全」 */
     const ratio = narrowEditor.value ? 1 : app.readingPreferences.widthRatio;
-    const baseColumn = contentColumnWidth(ratio, availableWidth.value);
-    /* 内容缩放时同步按比例伸缩正文列宽（上限不超过可用区，避免文字横向滚动）：
-       全宽图片与定宽图片都会随 Ctrl + 滚轮一起等比放大和缩小 */
-    const column = zoomed && !narrowEditor.value
-      ? Math.min(availableWidth.value, Math.max(240, Math.round(baseColumn * z)))
-      : baseColumn;
+    /* 正文列宽严格保持用户设置的文字占比（如 70%），不随 Ctrl + 滚轮内容缩放变化 */
+    const column = contentColumnWidth(ratio, availableWidth.value);
     style['--doc-col'] = `${column}px`;
   }
   /* 手机档「格式」面板：正文左右留白三档 + 字号（默认字号仍走 rem，跟随系统字体大小；
@@ -2357,7 +2353,7 @@ onUnmounted(() => {
   --editor-max: 100%;
   --doc-col: 720px;
   --doc-pad: 40px;
-  --col-inset: max(24px, calc(var(--doc-pad) * var(--content-zoom, 1)));
+  --col-inset: max(24px, calc((100% - var(--doc-col)) / 2 + var(--doc-pad)));
   /* 悬浮 chrome 的让位高度：顶栏 12+40、状态栏 12+30，各留一点呼吸 */
   --chrome-top: 64px;
   --chrome-bottom: 50px;
@@ -2720,7 +2716,8 @@ button.save-state.dirty:hover { color: var(--accent-text); }
 .page-head {
   flex: none;
   width: 100%;
-  padding: 28px var(--doc-pad) 0;
+  /* 左右留白按缩放比例反算，保持标题与正文/工具栏左右边缘恒定对齐 */
+  padding: 28px calc(var(--doc-pad) / var(--content-zoom, 1)) 0;
   zoom: var(--content-zoom, 1);
 }
 .title-input {
@@ -2925,8 +2922,8 @@ button.save-state.dirty:hover { color: var(--accent-text); }
 }
 /* 正文文字列与页头同一内容列：覆盖 vditor JS 写入的居中内联 padding */
 .editor-area :deep(.vditor-reset) {
-  padding-left: var(--doc-pad) !important;
-  padding-right: var(--doc-pad) !important;
+  padding-left: calc(var(--doc-pad) / var(--content-zoom, 1)) !important;
+  padding-right: calc(var(--doc-pad) / var(--content-zoom, 1)) !important;
 }
 
 /* 排版精修（Typora/Obsidian 风可读宽行，三种编辑模式统一）
@@ -3136,7 +3133,11 @@ button.save-state.dirty:hover { color: var(--accent-text); }
 .editor-area :deep(.vditor-sv hr) { border: none; border-top: 1px solid var(--border); margin: 1.6em 0; }
 .editor-area :deep(.vditor-ir img),
 .editor-area :deep(.vditor-wysiwyg img),
-.editor-area :deep(.vditor-sv img) { max-width: 100%; border-radius: var(--radius); }
+.editor-area :deep(.vditor-sv img) {
+  /* 锁定文字占比列宽不变的前提下，同时以 100% 时的基准列宽封顶，确保全宽大图在缩小时也能同步缩小 */
+  max-width: min(100%, calc(var(--doc-col) - var(--doc-pad) * 2));
+  border-radius: var(--radius);
+}
 
 .evidence-drawer {
   position: absolute;
