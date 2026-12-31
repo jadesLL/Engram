@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeJoin } from '../lib/vault.js';
+import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/tokenLimits.js';
 import { compactMessagesIfNeeded, estimateTextTokens } from './contextCompaction.js';
 import {
   streamLlmStep,
@@ -141,7 +142,7 @@ export function resolveAgentContextWindow(
   if (Number.isFinite(fromModel) && fromModel > 0) return Math.round(fromModel);
   const fromSettings = Number(settingsContextWindow);
   if (Number.isFinite(fromSettings) && fromSettings > 0) return Math.round(fromSettings);
-  return 128000;
+  return DEFAULT_CONTEXT_WINDOW_TOKENS;
 }
 
 export function buildInitialMessages(options: AgentTurnOptions, supportsImage: boolean): LlmMessage[] {
@@ -216,6 +217,8 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
   // 过去这里取 Math.min(..., settings.contextWindow) 把 1M 模型硬夹到 128k，96k 就触发压缩重写，
   // 每一次折叠/摘要都会击穿整段前缀缓存（单轮多步命中率因此掉到 60% 出头）。
   const contextWindow = resolveAgentContextWindow(endpoint.contextWindow, settings.contextWindow);
+  // 模型 / 提供商声明的输出上限优先，否则使用「推理循环与上下文治理」里的默认最大输出 token（默认 128K）
+  const maxOutputTokens = endpoint.maxTokens ?? settings.maxOutputTokens;
   const registry = resolveNativeToolRegistry();
   // 工具定义同样参与请求前缀且计入 prompt tokens，压缩预算必须把它算进去
   const toolsReserveTokens = estimateTextTokens(JSON.stringify(registry.definitions));
@@ -264,6 +267,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           endpoint,
           messages,
           tools: registry.definitions,
+          maxTokens: maxOutputTokens,
           cacheKey: `engram:${options.key}`,
           signal: controller.signal,
           onReasoningDelta: (delta) => {

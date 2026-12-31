@@ -1,5 +1,6 @@
 import type { ResolvedAgentEndpoint } from './nativeConfig.js';
 import type { UsageStep } from './usage.js';
+import { DEFAULT_MAX_OUTPUT_TOKENS } from '../lib/tokenLimits.js';
 
 /**
  * 纯 TypeScript 零依赖多协议流式 LLM 客户端（支持工具调用、思考流、多模态图片、AbortSignal）。
@@ -245,7 +246,7 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
   const { endpoint, messages, tools, signal } = options;
   const fetchImpl = options.fetchImpl ?? fetch;
   const url = joinUrl(endpoint.baseUrl, '/chat/completions');
-  const maxTokens = options.maxTokens ?? endpoint.maxTokens ?? 8192;
+  const maxTokens = options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
 
   const body: Record<string, unknown> = {
     model: endpoint.model,
@@ -525,7 +526,7 @@ function buildAnthropicRequestBody(
 
   const body: Record<string, unknown> = {
     model: endpoint.model,
-    max_tokens: options.maxTokens ?? endpoint.maxTokens ?? 8192,
+    max_tokens: options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     messages: messagesPayload,
     stream: true,
   };
@@ -740,7 +741,7 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
   const body: Record<string, unknown> = {
     model: endpoint.model,
     input,
-    max_output_tokens: options.maxTokens ?? endpoint.maxTokens ?? 8192,
+    max_output_tokens: options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     stream: true,
     ...(instructions ? { instructions } : {}),
   };

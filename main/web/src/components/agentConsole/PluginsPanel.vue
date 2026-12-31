@@ -80,17 +80,26 @@
                   :placeholder="secretPlaceholder(card.key, field)"
                   :disabled="!writable || savingCard === card.key"
                 />
-                <input
-                  v-else
-                  :value="formText(card.key, field.key)"
-                  :type="field.type === 'number' ? 'number' : 'text'"
-                  :min="field.min"
-                  :max="field.max"
-                  :step="field.step"
-                  :placeholder="inputPlaceholder(card.key, field)"
-                  :disabled="!writable || savingCard === card.key"
-                  @input="setFormTextFromInput(card.key, field.key, $event)"
-                />
+                <template v-else>
+                  <input
+                    :value="formText(card.key, field.key)"
+                    :type="field.type === 'number' ? 'number' : 'text'"
+                    :inputmode="field.type === 'token' ? 'decimal' : undefined"
+                    :min="field.min"
+                    :max="field.max"
+                    :step="field.step"
+                    :placeholder="inputPlaceholder(card.key, field)"
+                    :disabled="!writable || savingCard === card.key"
+                    @input="setFormTextFromInput(card.key, field.key, $event)"
+                  />
+                  <p
+                    v-if="field.type === 'token' && tokenPreview(card.key, field).text"
+                    class="token-preview"
+                    :class="{ 'is-invalid': tokenPreview(card.key, field).invalid }"
+                  >
+                    {{ tokenPreview(card.key, field).text }}
+                  </p>
+                </template>
               </ConsoleField>
               <div class="card-actions">
                 <button
@@ -210,6 +219,7 @@ import {
   type PluginFormState,
   type PluginSecretState,
 } from '../../lib/agentConsoleUi';
+import { MAX_TOKEN_LIMIT, parseTokenLimit, tokenLimitError } from '../../lib/tokenLimit';
 
 /**
  * 插件面板：内置插件配置（可按卡片展开表单）/ 实验性插件开关 / 只读插件清单。
@@ -327,7 +337,18 @@ function inputPlaceholder(cardKey: string, field: PluginFieldPayload): string {
     if (provider === 'deepseek-messages') return 'https://api.deepseek.com/anthropic/v1';
     if (provider === 'searxng') return 'https://your-searxng.example.com';
   }
+  if (field.type === 'token') return field.placeholder || '如 128K / 1M（大小写均可）';
   return field.placeholder || '';
+}
+
+/** Token 字段输入反馈：合法时展示换算后的精确 token 数，非法时直接说明原因 */
+function tokenPreview(cardKey: string, field: PluginFieldPayload): { text: string; invalid: boolean } {
+  const raw = formText(cardKey, field.key).trim();
+  if (!raw) return { text: '', invalid: false };
+  const issue = tokenLimitError(raw, { min: field.min ?? 1, max: field.max ?? MAX_TOKEN_LIMIT });
+  if (issue) return { text: issue, invalid: true };
+  const parsed = parseTokenLimit(raw);
+  return { text: parsed == null ? '' : `= ${parsed.toLocaleString('en-US')} tokens`, invalid: false };
 }
 
 function toggleCard(key: string): void {
@@ -358,6 +379,17 @@ watch(
 
 async function saveCard(card: PluginCardPayload): Promise<void> {
   if (!writable.value || savingCard.value) return;
+  for (const field of card.fields) {
+    if (field.type !== 'token') continue;
+    const raw = formText(card.key, field.key).trim();
+    const issue = raw
+      ? tokenLimitError(raw, { min: field.min ?? 1, max: field.max ?? MAX_TOKEN_LIMIT })
+      : '不能留空';
+    if (issue) {
+      notify.error(`「${field.label}」${issue}`);
+      return;
+    }
+  }
   savingCard.value = card.key;
   try {
     const body = pluginConfigPayload(card, forms[card.key] ?? {}, secrets[card.key] ?? {});
@@ -742,6 +774,15 @@ function handleMutationError(error: unknown): void {
   color: var(--text-faint);
   font-size: 11.5px;
   line-height: var(--lh-ui);
+}
+.token-preview {
+  margin: 4px 0 0;
+  color: var(--text-faint);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-ui);
+}
+.token-preview.is-invalid {
+  color: var(--danger);
 }
 .faint {
   color: var(--text-faint);

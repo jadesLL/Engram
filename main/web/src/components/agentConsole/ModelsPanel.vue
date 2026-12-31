@@ -179,7 +179,7 @@
                 <div class="field-block">
                   <div class="block-head">
                     <span class="block-title">模型目录</span>
-                    <span class="faint small">每行：模型 ID / 显示名称 / 上下文窗口 / 输入类型</span>
+                    <span class="faint small">每行：模型 ID / 显示名称 / 上下文窗口 / 输入类型（窗口支持 128K / 1M 等 K、M 单位）</span>
                   </div>
                   <div v-if="officialModels.length" class="model-rows">
                     <div v-for="row in officialModels" :key="row.key" class="model-row">
@@ -187,10 +187,11 @@
                       <input v-model="row.name" placeholder="显示名称" aria-label="显示名称" :disabled="!writable || savingOfficial" />
                       <input
                         v-model="row.contextWindow"
-                        type="number"
-                        min="0"
-                        step="1024"
-                        placeholder="上下文窗口"
+                        type="text"
+                        inputmode="decimal"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="如 128K / 1M"
                         aria-label="上下文窗口"
                         :disabled="!writable || savingOfficial"
                       />
@@ -223,8 +224,17 @@
                   </div>
                 </div>
 
-                <ConsoleField label="最大输出 token" hint="0 表示使用服务端默认值">
-                  <input v-model.number="officialMaxTokens" type="number" min="0" step="1024" :disabled="!writable || savingOfficial" />
+                <ConsoleField label="最大输出 token" hint="留空或填 0 使用默认值（128K）；支持输入 128K / 1M（大小写均可）">
+                  <input
+                    v-model="officialMaxTokens"
+                    type="text"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="留空默认 128K"
+                    aria-label="官方提供商最大输出 token"
+                    :disabled="!writable || savingOfficial"
+                  />
                 </ConsoleField>
               </div>
 
@@ -368,10 +378,11 @@
                   <span>上下文窗口（Token）</span>
                   <input
                     v-model="row.contextWindow"
-                    type="number"
-                    min="0"
-                    step="1024"
-                    placeholder="留空用全局默认（128K）"
+                    type="text"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="留空用全局默认（1M）"
                     aria-label="自定义模型上下文窗口"
                     :disabled="savingProvider"
                   />
@@ -380,10 +391,11 @@
                   <span>最大输出 token</span>
                   <input
                     v-model="row.maxTokens"
-                    type="number"
-                    min="0"
-                    step="1024"
-                    placeholder="留空默认 8192"
+                    type="text"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="留空默认 128K"
                     aria-label="自定义模型最大输出 token"
                     :disabled="savingProvider"
                   />
@@ -409,7 +421,7 @@
               </div>
             </div>
           </div>
-          <p class="faint small modality-hint">上下文窗口留空时使用「搜索与工具 → 推理循环与上下文治理」里的默认窗口；最大输出 token 留空时默认 8192。勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。</p>
+          <p class="faint small modality-hint">上下文窗口留空时使用「搜索与工具 → 推理循环与上下文治理」里的默认窗口（1M）；最大输出 token 留空时默认 128K。窗口与输出上限都支持直接输入 K / M 单位（大小写均可），例如 1M、128k。勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。</p>
           <div class="row-actions">
             <button class="btn small" type="button" :disabled="savingProvider" @click="addProviderModel">+ 添加模型</button>
           </div>
@@ -458,6 +470,7 @@ import {
   revisionConflict,
   splitModelOptions,
 } from '../../lib/agentConsoleUi';
+import { formatTokenLimit, parseTokenLimit, tokenLimitError } from '../../lib/tokenLimit';
 
 /**
  * 模型面板：默认模型 + 统一的模型提供商列表（DeepSeek 官方置顶优先推荐 + 自定义提供商）。
@@ -608,7 +621,7 @@ function toggleModality(event: Event, list: ModelInputModality[], modality: Mode
 
 const officialApiKey = ref('');
 const officialBaseURL = ref('');
-const officialMaxTokens = ref<number | string>(4096);
+const officialMaxTokens = ref('');
 const officialModels = ref<OfficialRow[]>([]);
 const officialEditorOpen = ref(false);
 let officialEditorTouched = false;
@@ -640,12 +653,12 @@ watch(
         officialEditorOpen.value = !off.apiKey.configured;
       }
       officialBaseURL.value = off.baseURL.value;
-      officialMaxTokens.value = off.maxTokens;
+      officialMaxTokens.value = off.maxTokens > 0 ? formatTokenLimit(off.maxTokens) : '';
       officialModels.value = off.models.map((model, index) => ({
         key: index + 1,
         id: model.id,
         name: model.name,
-        contextWindow: model.contextWindow ? String(model.contextWindow) : '',
+        contextWindow: model.contextWindow ? formatTokenLimit(model.contextWindow) : '',
         // 旧条目没有声明输入类型：按「文本 + 图片」回填，避免保存时把已有图片能力意外关掉
         modalities: model.inputModalities?.length ? [...model.inputModalities] : ['text', 'image'],
       }));
@@ -665,8 +678,7 @@ function removeOfficialModel(key: number): void {
 }
 
 function contextWindowOf(row: OfficialRow): number | null {
-  const parsed = Number(row.contextWindow);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null;
+  return positiveLimitOf(row.contextWindow);
 }
 
 function buildOfficialModels(): OfficialModelEntry[] {
@@ -685,21 +697,45 @@ function buildOfficialModels(): OfficialModelEntry[] {
     .filter((row) => Boolean(row.id));
 }
 
-function clampMaxTokens(value: number | string, fallback: number): number {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
-  return Math.min(10_000_000, Math.round(parsed));
+/**
+ * 保存前校验 Token 上限：非法输入明确提示，不能静默丢弃后回退默认值。
+ * 模型级字段允许留空或 0 表示使用默认。
+ */
+function modelLimitIssue(row: { id: string; name: string; contextWindow?: unknown; maxTokens?: unknown }): string {
+  const label = row.name.trim() || row.id.trim();
+  for (const [fieldLabel, value] of [
+    ['上下文窗口', row.contextWindow],
+    ['最大输出 token', row.maxTokens],
+  ] as const) {
+    if (value === undefined) continue;
+    const issue = tokenLimitError(value, { allowZeroAsEmpty: true });
+    if (issue) return `模型「${label}」的${fieldLabel} ${issue}`;
+  }
+  return '';
 }
 
 async function saveOfficial(): Promise<void> {
   const current = official.value;
   if (!current || !writable.value || savingOfficial.value) return;
+  for (const row of officialModels.value) {
+    if (!row.id.trim()) continue;
+    const issue = modelLimitIssue(row);
+    if (issue) {
+      notify.error(issue);
+      return;
+    }
+  }
+  const maxTokensIssue = tokenLimitError(officialMaxTokens.value, { allowZeroAsEmpty: true });
+  if (maxTokensIssue) {
+    notify.error(`最大输出 token ${maxTokensIssue}`);
+    return;
+  }
   savingOfficial.value = true;
   try {
     const next = await putOfficialModels({
       expectedRevision: current.revision,
       baseURL: officialBaseURL.value.trim(),
-      maxTokens: clampMaxTokens(officialMaxTokens.value, current.maxTokens),
+      maxTokens: positiveLimitOf(officialMaxTokens.value) ?? 0,
       models: buildOfficialModels(),
       ...(officialApiKey.value.trim() ? { apiKey: officialApiKey.value.trim() } : {}),
     });
@@ -749,10 +785,10 @@ interface ModelRow {
   key: number;
   id: string;
   name: string;
-  /** 单模型上下文窗口（token）；空串 = 用全局默认上下文窗口。Vue 对 number 输入框的 v-model 可能回写 number */
-  contextWindow: string | number;
-  /** 单模型最大输出 token；空串 = 用运行时默认（8192） */
-  maxTokens: string | number;
+  /** 单模型上下文窗口（token）；空串 = 用全局默认上下文窗口（1M） */
+  contextWindow: string;
+  /** 单模型最大输出 token；空串 = 用运行时默认（128K） */
+  maxTokens: string;
   /** pi-ai 提供者的 input 字段；界面至少保留一种 */
   input: ModelInputModality[];
 }
@@ -780,10 +816,11 @@ function protocolLabel(api: string): string {
   return PROTOCOL_LABELS[api] || api || '未指定协议';
 }
 
-function positiveLimitOf(value: string | number): number | null {
+/** 解析模型级 Token 上限：空串或 0 视为未设置；支持带 K / M 单位（大小写均可） */
+function positiveLimitOf(value: unknown): number | null {
   const text = String(value ?? '').trim();
-  const parsed = Number(text);
-  return text && Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null;
+  if (!text || text === '0') return null;
+  return parseTokenLimit(text);
 }
 
 const declaredProviderOptions = computed(() => data.value.declaredProviders.map((item) => ({
@@ -813,8 +850,8 @@ function openProviderModal(provider?: CustomProviderPayload): void {
       key: index + 1,
       id: model.id,
       name: model.name,
-      contextWindow: model.contextWindow ? String(model.contextWindow) : '',
-      maxTokens: model.maxTokens ? String(model.maxTokens) : '',
+      contextWindow: model.contextWindow ? formatTokenLimit(model.contextWindow) : '',
+      maxTokens: model.maxTokens ? formatTokenLimit(model.maxTokens) : '',
       // 旧条目没有 input：按「文本 + 图片」回填，避免保存时把已有图片能力意外关掉
       input: model.input?.length ? [...model.input] : ['text', 'image'],
     }))
@@ -876,6 +913,14 @@ async function saveProvider(): Promise<void> {
   if (!baseURL) {
     notify.error('请填写 API 地址');
     return;
+  }
+  for (const row of providerModels.value) {
+    if (!row.id.trim()) continue;
+    const issue = modelLimitIssue(row);
+    if (issue) {
+      notify.error(issue);
+      return;
+    }
   }
   if (!models.length) {
     notify.error('至少填写一个模型 ID');
@@ -947,8 +992,8 @@ async function discoverProviderModels(): Promise<void> {
       .map((model) => ({
         id: String(model?.id ?? '').trim(),
         name: String(model?.name ?? '').trim(),
-        contextWindow: positiveLimitOf(String(model?.contextWindow ?? '')),
-        maxTokens: positiveLimitOf(String(model?.maxTokens ?? '')),
+        contextWindow: positiveLimitOf(model?.contextWindow),
+        maxTokens: positiveLimitOf(model?.maxTokens),
       }))
       .filter((model) => Boolean(model.id));
     if (!discovered.length) {
@@ -960,8 +1005,8 @@ async function discoverProviderModels(): Promise<void> {
       const existing = providerModels.value.find((row) => row.id.trim() === model.id);
       if (existing) {
         if (!existing.name.trim()) existing.name = model.name || model.id;
-        if (!String(existing.contextWindow ?? '').trim() && model.contextWindow != null) existing.contextWindow = String(model.contextWindow);
-        if (!String(existing.maxTokens ?? '').trim() && model.maxTokens != null) existing.maxTokens = String(model.maxTokens);
+        if (!String(existing.contextWindow ?? '').trim() && model.contextWindow != null) existing.contextWindow = formatTokenLimit(model.contextWindow);
+        if (!String(existing.maxTokens ?? '').trim() && model.maxTokens != null) existing.maxTokens = formatTokenLimit(model.maxTokens);
         continue;
       }
       rowSeq += 1;
@@ -969,8 +1014,8 @@ async function discoverProviderModels(): Promise<void> {
         key: rowSeq,
         id: model.id,
         name: model.name || model.id,
-        contextWindow: model.contextWindow != null ? String(model.contextWindow) : '',
-        maxTokens: model.maxTokens != null ? String(model.maxTokens) : '',
+        contextWindow: model.contextWindow != null ? formatTokenLimit(model.contextWindow) : '',
+        maxTokens: model.maxTokens != null ? formatTokenLimit(model.maxTokens) : '',
         input: ['text', 'image'],
       });
       added += 1;

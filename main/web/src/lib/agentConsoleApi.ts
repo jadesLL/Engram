@@ -89,7 +89,7 @@ export interface CustomProviderModelEntry {
   name: string;
   /** 单模型上下文窗口（token）；缺省表示使用全局默认上下文窗口 */
   contextWindow?: number;
-  /** 单模型最大输出 token；缺省表示使用运行时默认（8192） */
+  /** 单模型最大输出 token；缺省表示使用「推理循环与上下文治理」里的默认最大输出（128K） */
   maxTokens?: number;
   /** pi-ai 提供者模型支持读取的输入类型（字段名就是 input；缺省表示未声明） */
   input?: ModelInputModality[];
@@ -165,7 +165,8 @@ export interface DiscoverModelsBody {
 
 /* ===== 1.3 插件 ===== */
 
-export type PluginFieldType = 'number' | 'boolean' | 'text' | 'secret' | 'select';
+/** token 字段：带单位的 Token 输入（纯数字或 K / M 后缀，保存时换算为整数 token） */
+export type PluginFieldType = 'number' | 'boolean' | 'text' | 'secret' | 'select' | 'token';
 
 export interface PluginFieldPayload {
   key: string;

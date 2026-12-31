@@ -130,7 +130,7 @@ test('原生控制台状态常驻就绪且可直接读写模型与联网搜索�
   assert.equal('maxTokens' in clearedModel, false);
   const clearedEndpoint = resolveNativeModelEndpoint();
   assert.equal(clearedEndpoint?.contextWindow, 0, '未声明窗口时回到运行时默认兜底');
-  assert.equal(clearedEndpoint?.maxTokens, undefined, '未声明 maxTokens 时回到 llmStream 默认 8192');
+  assert.equal(clearedEndpoint?.maxTokens, undefined, '未声明 maxTokens 时走运行时默认最大输出（128K）');
 
   // 联网搜索配置读写
   const webPatch = await app.inject({
@@ -172,6 +172,65 @@ test('原生控制台状态常驻就绪且可直接读写模型与联网搜索�
   assert.equal(deleted.statusCode, 200);
   assert.equal(deleted.json().customProviders.some((p: any) => p.id === 'my-gateway'), false);
   assert.equal(deleted.json().default.provider, 'deepseek-official');
+});
+
+test('agent-loop 配置：默认上下文 1M、默认最大输出 128K，支持带 K / M 单位的输入', async () => {
+  const { getNativeRuntimeSettings } = await import('../assistant/nativeConfig.js');
+  const defaults = getNativeRuntimeSettings();
+  assert.equal(defaults.contextWindow, 1_000_000, '默认上下文窗口为 1M');
+  assert.equal(defaults.maxOutputTokens, 128_000, '默认最大输出 token 为 128K');
+
+  const models = await app.inject({ method: 'GET', url: '/api/agent-console/models', headers: authHeaders() });
+  assert.equal(models.statusCode, 200);
+  for (const model of models.json().official.models) {
+    assert.equal(model.contextWindow, 1_000_000, `默认官方模型 ${model.id} 的上下文窗口应为 1M`);
+  }
+
+  const read = await app.inject({ method: 'GET', url: '/api/agent-console/plugins', headers: authHeaders() });
+  assert.equal(read.statusCode, 200);
+  const card = read.json().cards.find((c: any) => c.key === 'agent-loop');
+  const contextField = card.fields.find((f: any) => f.key === 'contextWindow');
+  const outputField = card.fields.find((f: any) => f.key === 'maxOutputTokens');
+  assert.equal(contextField.type, 'token');
+  assert.equal(contextField.value, 1_000_000);
+  assert.match(contextField.hint, /默认 1M/);
+  assert.equal(outputField.type, 'token');
+  assert.equal(outputField.value, 128_000);
+  assert.match(outputField.hint, /默认 128K/);
+
+  const decimalPatch = await app.inject({
+    method: 'PATCH',
+    url: '/api/agent-console/plugins/config/agent-loop',
+    headers: authHeaders(),
+    payload: { values: { contextWindow: '0.5 M', maxOutputTokens: '64k' } },
+  });
+  assert.equal(decimalPatch.statusCode, 200);
+  const decimalCard = decimalPatch.json().cards.find((c: any) => c.key === 'agent-loop');
+  assert.equal(decimalCard.fields.find((f: any) => f.key === 'contextWindow').value, 500_000);
+  assert.equal(decimalCard.fields.find((f: any) => f.key === 'maxOutputTokens').value, 64_000);
+
+  const upperPatch = await app.inject({
+    method: 'PATCH',
+    url: '/api/agent-console/plugins/config/agent-loop',
+    headers: authHeaders(),
+    payload: { values: { contextWindow: '1M', maxOutputTokens: '128K' } },
+  });
+  assert.equal(upperPatch.statusCode, 200);
+  const upperCard = upperPatch.json().cards.find((c: any) => c.key === 'agent-loop');
+  assert.equal(upperCard.fields.find((f: any) => f.key === 'contextWindow').value, 1_000_000);
+  assert.equal(upperCard.fields.find((f: any) => f.key === 'maxOutputTokens').value, 128_000);
+
+  // 非法单位输入不覆盖已保存的合法值
+  const invalidPatch = await app.inject({
+    method: 'PATCH',
+    url: '/api/agent-console/plugins/config/agent-loop',
+    headers: authHeaders(),
+    payload: { values: { contextWindow: '12KB', maxOutputTokens: 'abc' } },
+  });
+  assert.equal(invalidPatch.statusCode, 200);
+  const invalidCard = invalidPatch.json().cards.find((c: any) => c.key === 'agent-loop');
+  assert.equal(invalidCard.fields.find((f: any) => f.key === 'contextWindow').value, 1_000_000);
+  assert.equal(invalidCard.fields.find((f: any) => f.key === 'maxOutputTokens').value, 128_000);
 });
 
 test('同步成员令牌可进入控制台配置面，但原始 settings 端点仍为 owner-only', async () => {
