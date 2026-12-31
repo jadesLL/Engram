@@ -23,7 +23,7 @@
     <div v-if="uiZoomState.supported" class="setting-row">
       <div class="setting-copy">
         <strong>界面缩放</strong>
-        <span>调整整个软件的显示比例，不绑定快捷键；编辑页与阅读页可用 Ctrl + 滚轮缩放正文。</span>
+        <span>调整整个软件的显示比例，不绑定快捷键；编辑页与阅读页可用 Ctrl + 滚轮等比缩放页面内容。</span>
       </div>
       <div class="setting-actions ui-zoom-controls">
         <button

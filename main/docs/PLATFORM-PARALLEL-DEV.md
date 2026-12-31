@@ -273,7 +273,7 @@ Windows 窗口可自由缩放，因此桌面/浏览器形态也要在 640/768/10
 
 **Windows 桥**：`main/desktop/preload.js` 通过 `contextBridge` 暴露 `window.wikiDesktop`（约 30 个方法，见文件）；Web 侧在 19 处调用，全部必须做「无桥不渲染/不调用」判断（样板：`App.vue` 用桥存在性判标题栏；`biometric.ts` 用 null 判降级）。
 
-界面缩放（2026-11-21，2026-12-31 拆分）：`wikiDesktop.getUiZoom()/setUiZoom(factor)`——主进程把系数写 `config.json`、用 `webContents.setZoomFactor` 做**整个软件的全局界面缩放**（CSS 视口与媒体查询一起变，不能用 CSS `zoom` 替代），窗口创建时经 `webPreferences.zoomFactor` 预置记忆值。全局缩放**只在设置页「界面与检索 → 外观 → 界面缩放」调整，不绑定任何快捷键**（桌面菜单不放 `resetZoom/zoomIn/zoomOut`，并禁用捏合整页缩放；无桥的浏览器/Android 自动隐藏该行）。`Ctrl/⌘ + 滚轮` 专用于缩放编辑页面与阅读页面正文（`lib/contentZoom.ts`，共享 `readingPreferences.fontSize`，全端可用）。
+界面缩放（2026-11-21，2026-12-31 拆分）：`wikiDesktop.getUiZoom()/setUiZoom(factor)`——主进程把系数写 `config.json`、用 `webContents.setZoomFactor` 做**整个软件的全局界面缩放**（CSS 视口与媒体查询一起变，不能用 CSS `zoom` 替代），窗口创建时经 `webPreferences.zoomFactor` 预置记忆值。全局缩放**只在设置页「界面外观 → 外观 → 界面缩放」调整，不绑定任何快捷键**（桌面菜单不放 `resetZoom/zoomIn/zoomOut`，并禁用捏合整页缩放；无桥的浏览器/Android 自动隐藏该行）。`Ctrl/⌘ + 滚轮` 专用于对编辑页面与阅读页面的内容区（标题、正文、图片、公式、表格）做等比缩放（`lib/contentZoom.ts`，`50%–200%` 持久化至 `localStorage`，与阅读字号 `A−/A+` 独立，全端可用）。
 
 **规则**：
 
