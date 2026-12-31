@@ -53,7 +53,14 @@ interface SyncedAgentModelConfig {
     apiKeyEnv: string;            // 默认 DEEPSEEK_API_KEY
     baseURL?: string;             // 空 = 官方地址
     maxTokens?: number;           // 0/缺省 = 不写
-    models?: Array<{ id: string; name?: string; contextWindow?: number; inputModalities?: string[] }>;
+    models?: Array<{
+      id: string;
+      name?: string;
+      contextWindow?: number;
+      /** 有序档位名 → 实际发送值；为空对象或 false 表示该模型不支持思考强度 */
+      reasoningEfforts?: Record<string, string>;
+      inputModalities?: string[];
+    }>;
     sync?: boolean;               // 整个官方提供商是否同步（缺省 / true = 同步；false = 仅本机保留）
   };
   /** 第三方 / 自定义提供商（llm-pi-ai 的 providers 映射，键=providerId） */
@@ -62,7 +69,14 @@ interface SyncedAgentModelConfig {
     api?: string;                 // 默认 openai-completions
     baseURL?: string;
     apiKeyEnv?: string;           // 缺省 = <ID>_API_KEY
-    models: Array<{ id: string; name?: string; contextWindow?: number; maxTokens?: number; input?: string[] }>;
+    models: Array<{
+      id: string;
+      name?: string;
+      contextWindow?: number;
+      maxTokens?: number;
+      reasoningEfforts?: Record<string, string>;
+      input?: string[];
+    }>;
     sync?: boolean;               // 整个提供商是否同步（缺省 / true = 同步；false = 仅本机保留）
   }>;
   /** 默认模型：历史字段，**不参与同步**（解析时一律清空、写回时不碰 agent-default-model） */

@@ -24,14 +24,14 @@ export interface ChatModelOption {
   providerLabel: string;
   model: string;
   label: string;
-  /** 该模型支持的思考强度档位（升序；空数组 = 明确不发送思考强度） */
+  /** 该模型声明的思考强度档位（从低到高；空数组 = 明确不发送思考强度） */
   reasoningEfforts: ReasoningEffortLevel[];
 }
 
 export interface ChatModelsPayload {
   /** 当前有效默认模型（会话没有指定时用它）；reasoningEffort 已按默认模型支持集回落 */
   default: AgentModelRoute | null;
-  /** 控制台配置的默认思考强度（未按模型回落）；会话显式模型未指定强度时以它为期望档位 */
+  /** 控制台配置的默认思考强度档位名（未按模型回落）；会话显式模型未指定强度时以它为期望档位 */
   defaultReasoningEffort: ReasoningEffortLevel;
   options: ChatModelOption[];
 }

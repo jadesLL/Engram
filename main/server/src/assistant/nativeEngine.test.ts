@@ -666,6 +666,7 @@ test('llmStream (OpenAI)：多工具调用带图不破坏 tool 连续性，且�
     contextWindow: 128000,
     supportsImage: true,
     reasoningEffort: 'high',
+    reasoningEffortValue: 'max',
   };
 
   const result = await streamLlmStep({
@@ -709,7 +710,7 @@ test('llmStream (OpenAI)：多工具调用带图不破坏 tool 连续性，且�
   });
 
   assert.equal(attempt, 2);
-  assert.equal(bodies[0].reasoning_effort, 'high');
+  assert.equal(bodies[0].reasoning_effort, 'max', 'OpenAI Chat 必须发送模型档位映射出的真实发送值');
   assert.equal('reasoning_effort' in bodies[1], false);
   // 校验 tool(c1) 与 tool(c2) 紧邻，多模态图片 user 消息在整批 tool 之后
   const roles = bodies[1].messages.map((m: any) => m.role);
@@ -731,7 +732,8 @@ test('llmStream (Anthropic)：合并连续 user、保留思考 signature 回传�
     maxTokens: 16000,
     contextWindow: 200000,
     supportsImage: true,
-    reasoningEffort: 'medium',
+    reasoningEffort: '超强思考',
+    reasoningEffortValue: '8192',
   };
 
   const res = await streamLlmStep({
@@ -764,7 +766,7 @@ test('llmStream (Anthropic)：合并连续 user、保留思考 signature 回传�
   });
 
   assert.equal(captured.length, 1);
-  assert.deepEqual(captured[0].thinking, { type: 'enabled', budget_tokens: 4096 });
+  assert.deepEqual(captured[0].thinking, { type: 'enabled', budget_tokens: 8192 }, 'Anthropic 按自定义发送值（数字）构造思考预算');
   // 连续两条 user 被合并成一条，严格交替 user -> assistant -> user
   assert.deepEqual(captured[0].messages.map((m: any) => m.role), ['user', 'assistant', 'user']);
   assert.equal(captured[0].messages[0].content.length, 2);
@@ -801,7 +803,8 @@ test('llmStream (Responses)：支持多工具插图顺延、reasoning.effort、f
     apiKey: 'sk-test',
     contextWindow: 200000,
     supportsImage: true,
-    reasoningEffort: 'low',
+    reasoningEffort: '低',
+    reasoningEffortValue: 'xhigh',
   };
 
   const ok = await streamLlmStep({
@@ -835,7 +838,7 @@ test('llmStream (Responses)：支持多工具插图顺延、reasoning.effort、f
     },
   });
 
-  assert.deepEqual(bodies[0].reasoning, { effort: 'low' });
+  assert.deepEqual(bodies[0].reasoning, { effort: 'xhigh' }, 'OpenAI Responses 必须发送模型档位映射出的真实发送值');
   const types = bodies[0].input.map((item: any) => item.type || item.role);
   assert.deepEqual(types, ['user', 'function_call', 'function_call', 'function_call_output', 'function_call_output', 'user']);
   assert.equal(ok.toolCalls.length, 1);
@@ -852,6 +855,63 @@ test('llmStream (Responses)：支持多工具插图顺延、reasoning.effort、f
     }),
     /server_error_from_stream/,
   );
+});
+
+test('llmStream：档位发送值留空时不发送 reasoning 参数，Anthropic 显式关闭思考', async () => {
+  const bodies: any[] = [];
+  const endpointBase: Omit<ResolvedAgentEndpoint, 'api'> = {
+    provider: 'custom',
+    providerLabel: 'Custom',
+    model: 'custom-model',
+    baseUrl: 'https://example.com/v1',
+    apiKey: 'sk-test',
+    contextWindow: 128000,
+    supportsImage: false,
+    reasoningEffort: '关闭',
+    reasoningEffortValue: '',
+  };
+  const chat = await streamLlmStep({
+    endpoint: { ...endpointBase, api: 'openai-completions' },
+    messages: [{ role: 'user', content: 'hi' }],
+    maxRetries: 0,
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body || '{}')));
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    },
+  });
+  assert.equal(chat.text, 'ok');
+  assert.equal('reasoning_effort' in bodies[0], false, '发送值为空时 OpenAI Chat 不发送 reasoning_effort');
+
+  await streamLlmStep({
+    endpoint: { ...endpointBase, api: 'openai-responses' },
+    messages: [{ role: 'user', content: 'hi' }],
+    maxRetries: 0,
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body || '{}')));
+      return sseResponse([
+        'data: {"type":"response.output_text.delta","delta":"ok"}\n\n',
+        'data: {"type":"response.completed","response":{"status":"completed"}}\n\n',
+      ]);
+    },
+  });
+  assert.equal('reasoning' in bodies[1], false, '发送值为空时 OpenAI Responses 不发送 reasoning');
+
+  await streamLlmStep({
+    endpoint: { ...endpointBase, api: 'anthropic-messages' },
+    messages: [{ role: 'user', content: 'hi' }],
+    maxRetries: 0,
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body || '{}')));
+      return sseResponse([
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\n',
+      ]);
+    },
+  });
+  assert.deepEqual(bodies[2].thinking, { type: 'disabled' }, '发送值为空时 Anthropic 显式关闭思考');
 });
 
 test('webTools SSRF 与 OOM 加固：拦截 IPv4-mapped IPv6/DNS 解析私网/302 跳内网，且流式按上限断流', async () => {

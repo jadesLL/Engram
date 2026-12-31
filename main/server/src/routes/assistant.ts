@@ -328,11 +328,11 @@ export async function assistantRoutes(app: FastifyInstance) {
     if (Object.prototype.hasOwnProperty.call(body, 'model')) {
       const route = sessionModelBody(body.model);
       if (route === undefined) {
-        return reply.code(400).send({ error: '模型参数无效：provider 与 model 都要是非空字符串，reasoningEffort 只能是 low / medium / high' });
+        return reply.code(400).send({ error: '模型参数无效：provider 与 model 都要是非空字符串，reasoningEffort 必须是合法档位名（仅支持中文、字母、数字、点、下划线与短横线）' });
       }
       let resolved = route;
       if (route) {
-        // 会话级思考强度必须服从当前模型声明的支持集：不支持则按「不超过目标档位的最高支持档」回落，
+        // 会话级思考强度必须服从当前模型声明的档位：不支持则按模型档位顺序回落，
         // 模型明确不支持任何档位（reasoningEfforts: false）时清掉强度，避免切换模型后残留旧值。
         const supported = modelReasoningEffortsForRoute(getNativeModelsConfig(), route.provider, route.model);
         const effort = route.reasoningEffort

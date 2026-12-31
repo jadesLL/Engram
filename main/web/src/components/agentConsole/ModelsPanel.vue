@@ -64,13 +64,13 @@
               empty-text="没有可选模型：先配置提供商"
             />
           </ConsoleField>
-          <ConsoleField label="思考强度" hint="低更快、中均衡（默认）、高更深入；只列出当前模型勾选支持的档位">
+          <ConsoleField label="思考强度" hint="档位名与发送值由每个模型自行配置；这里只列出当前模型声明的档位，从低到高排列">
             <AppSelect
               id="console-default-reasoning-effort"
               v-model="defaultEffort"
               :options="reasoningEffortOptions"
               aria-label="思考强度"
-              :placeholder="reasoningEffortOptions.length ? '请选择思考强度' : '当前模型不支持思考强度'"
+              :placeholder="reasoningEffortOptions.length ? '请选择思考强度' : '当前模型未配置思考强度档位'"
               :disabled="!writable || savingDefault || !reasoningEffortOptions.length"
             />
           </ConsoleField>
@@ -189,7 +189,7 @@
                 <div class="field-block">
                   <div class="block-head">
                     <span class="block-title">模型目录</span>
-                    <span class="faint small">每行：模型 ID / 显示名称 / 上下文窗口 / 输入类型（窗口支持 128K / 1M 等 K、M 单位）；模型下方可勾选支持的思考强度</span>
+                    <span class="faint small">每行：模型 ID / 显示名称 / 上下文窗口 / 输入类型（窗口支持 128K / 1M 等 K、M 单位）；模型下方可配置思考强度档位与发送值</span>
                   </div>
                   <div v-if="officialModels.length" class="model-rows">
                     <div v-for="row in officialModels" :key="row.key" class="model-row">
@@ -225,29 +225,68 @@
                         <Icon name="trash" :size="14" />
                       </button>
                       <div class="model-reasoning-row">
-                        <span class="faint small">支持思考强度</span>
-                        <div class="modality-chips" role="group" :aria-label="(row.name || row.id || '模型') + ' 支持的思考强度'">
-                          <label
-                            v-for="option in REASONING_EFFORT_OPTIONS"
-                            :key="option.value"
-                            class="modality-chip"
-                            :class="{ checked: supportsReasoningEffort(row.reasoningEfforts, option.value), 'is-disabled': !writable || savingOfficial }"
-                          >
-                            <input
-                              type="checkbox"
-                              :checked="supportsReasoningEffort(row.reasoningEfforts, option.value)"
-                              :disabled="!writable || savingOfficial"
-                              @change="toggleReasoningEffort(row, option.value)"
-                            />
-                            <span>{{ REASONING_EFFORT_LABELS[option.value] }}</span>
-                          </label>
+                        <div class="model-reasoning-head">
+                          <span class="faint small">思考强度档位（从低到高：档位名 → 发送值）</span>
+                          <button class="btn small" type="button" :disabled="!writable || savingOfficial" @click="addReasoningLevel(row)">
+                            + 添加档位
+                          </button>
                         </div>
-                        <span class="faint small">全不选 = 不发送思考强度</span>
+                        <div v-if="row.reasoningLevels.length" class="reasoning-level-list">
+                          <div v-for="(item, index) in row.reasoningLevels" :key="item.id" class="reasoning-level-row">
+                            <input
+                              v-model="item.level"
+                              placeholder="档位名，如 low / max"
+                              aria-label="思考强度档位名"
+                              spellcheck="false"
+                              :disabled="!writable || savingOfficial"
+                            />
+                            <span class="faint small reasoning-level-arrow" aria-hidden="true">→</span>
+                            <input
+                              v-model="item.value"
+                              class="reasoning-level-value"
+                              placeholder="发送值，如 low / max；留空 = 不发送参数"
+                              aria-label="思考强度发送值"
+                              spellcheck="false"
+                              :disabled="!writable || savingOfficial"
+                            />
+                            <button
+                              class="btn icon"
+                              type="button"
+                              aria-label="上移思考强度档位"
+                              title="上移"
+                              :disabled="!writable || savingOfficial || index === 0"
+                              @click="moveReasoningLevel(row, index, -1)"
+                            >
+                              <Icon name="chevron-up" :size="13" />
+                            </button>
+                            <button
+                              class="btn icon"
+                              type="button"
+                              aria-label="下移思考强度档位"
+                              title="下移"
+                              :disabled="!writable || savingOfficial || index === row.reasoningLevels.length - 1"
+                              @click="moveReasoningLevel(row, index, 1)"
+                            >
+                              <Icon name="chevron-down" :size="13" />
+                            </button>
+                            <button
+                              class="btn icon"
+                              type="button"
+                              aria-label="删除思考强度档位"
+                              title="删除档位"
+                              :disabled="!writable || savingOfficial"
+                              @click="removeReasoningLevel(row, item.id)"
+                            >
+                              <Icon name="x" :size="13" />
+                            </button>
+                          </div>
+                        </div>
+                        <span v-else class="faint small">暂无档位：不向该模型发送思考强度参数</span>
                       </div>
                     </div>
                   </div>
                   <p v-else class="empty-hint">模型目录为空：点「+ 添加模型」手动填写模型 ID（官方提供商不支持自动获取模型列表）。</p>
-                  <p class="faint small modality-hint">勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。每个模型可勾选支持的思考强度，全不选表示不向该模型发送思考强度参数。</p>
+                  <p class="faint small modality-hint">勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。每个模型可添加任意思考强度档位名（如 low / high / max / 关闭），并填写实际发送给 API 的参数值；档位按从低到高排列，发送值留空表示选中后不发送思考参数，无档位则不向该模型发送思考强度。</p>
                   <div class="row-actions">
                     <button class="btn small" type="button" :disabled="!writable || savingOfficial" @click="addOfficialModel">+ 添加模型</button>
                     <span class="faint small">填好模型 ID 与显示名称后点「保存」生效</span>
@@ -450,28 +489,67 @@
                 </div>
               </div>
               <div class="model-reasoning-row">
-                <span class="faint small">支持思考强度</span>
-                <div class="modality-chips" role="group" :aria-label="(row.name || row.id || '模型') + ' 支持的思考强度'">
-                  <label
-                    v-for="option in REASONING_EFFORT_OPTIONS"
-                    :key="option.value"
-                    class="modality-chip"
-                    :class="{ checked: supportsReasoningEffort(row.reasoningEfforts, option.value), 'is-disabled': savingProvider }"
-                  >
-                    <input
-                      type="checkbox"
-                      :checked="supportsReasoningEffort(row.reasoningEfforts, option.value)"
-                      :disabled="savingProvider"
-                      @change="toggleReasoningEffort(row, option.value)"
-                    />
-                    <span>{{ REASONING_EFFORT_LABELS[option.value] }}</span>
-                  </label>
+                <div class="model-reasoning-head">
+                  <span class="faint small">思考强度档位（从低到高：档位名 → 发送值）</span>
+                  <button class="btn small" type="button" :disabled="savingProvider" @click="addReasoningLevel(row)">
+                    + 添加档位
+                  </button>
                 </div>
-                <span class="faint small">全不选 = 不发送思考强度</span>
+                <div v-if="row.reasoningLevels.length" class="reasoning-level-list">
+                  <div v-for="(item, index) in row.reasoningLevels" :key="item.id" class="reasoning-level-row">
+                    <input
+                      v-model="item.level"
+                      placeholder="档位名，如 low / max"
+                      aria-label="思考强度档位名"
+                      spellcheck="false"
+                      :disabled="savingProvider"
+                    />
+                    <span class="faint small reasoning-level-arrow" aria-hidden="true">→</span>
+                    <input
+                      v-model="item.value"
+                      class="reasoning-level-value"
+                      placeholder="发送值，如 low / max；留空 = 不发送参数"
+                      aria-label="思考强度发送值"
+                      spellcheck="false"
+                      :disabled="savingProvider"
+                    />
+                    <button
+                      class="btn icon"
+                      type="button"
+                      aria-label="上移思考强度档位"
+                      title="上移"
+                      :disabled="savingProvider || index === 0"
+                      @click="moveReasoningLevel(row, index, -1)"
+                    >
+                      <Icon name="chevron-up" :size="13" />
+                    </button>
+                    <button
+                      class="btn icon"
+                      type="button"
+                      aria-label="下移思考强度档位"
+                      title="下移"
+                      :disabled="savingProvider || index === row.reasoningLevels.length - 1"
+                      @click="moveReasoningLevel(row, index, 1)"
+                    >
+                      <Icon name="chevron-down" :size="13" />
+                    </button>
+                    <button
+                      class="btn icon"
+                      type="button"
+                      aria-label="删除思考强度档位"
+                      title="删除档位"
+                      :disabled="savingProvider"
+                      @click="removeReasoningLevel(row, item.id)"
+                    >
+                      <Icon name="x" :size="13" />
+                    </button>
+                  </div>
+                </div>
+                <span v-else class="faint small">暂无档位：不向该模型发送思考强度参数</span>
               </div>
             </div>
           </div>
-          <p class="faint small modality-hint">上下文窗口留空时使用「搜索与工具 → 推理循环与上下文治理」里的默认窗口（1M）；最大输出 token 留空时默认 128K。窗口与输出上限都支持直接输入 K / M 单位（大小写均可），例如 1M、128k。每个模型可勾选支持的思考强度（低 / 中 / 高），全不选表示不向该模型发送思考强度参数。勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。</p>
+          <p class="faint small modality-hint">上下文窗口留空时使用「搜索与工具 → 推理循环与上下文治理」里的默认窗口（1M）；最大输出 token 留空时默认 128K。窗口与输出上限都支持直接输入 K / M 单位（大小写均可），例如 1M、128k。每个模型可添加任意思考强度档位名（如 low / high / max / 关闭），并填写实际发送给 API 的参数值；档位按从低到高排列，发送值留空表示选中后不发送思考参数，无档位则不向该模型发送思考强度。勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。</p>
           <div class="row-actions">
             <button class="btn small" type="button" :disabled="savingProvider" @click="addProviderModel">+ 添加模型</button>
           </div>
@@ -522,12 +600,13 @@ import {
 } from '../../lib/agentConsoleUi';
 import { formatTokenLimit, parseTokenLimit, tokenLimitError } from '../../lib/tokenLimit';
 import {
+  DEFAULT_MODEL_REASONING_EFFORTS,
   DEFAULT_REASONING_EFFORT,
-  REASONING_EFFORT_LABELS,
   REASONING_EFFORT_LEVELS,
-  REASONING_EFFORT_OPTIONS,
-  modelReasoningEffortsFromLevels,
+  effectiveReasoningEffort,
+  modelReasoningEffortsFromEntries,
   normalizeReasoningEffort,
+  reasoningEffortLabel,
   resolveModelReasoningEffort,
   supportedModelReasoningEfforts,
   type ModelReasoningEfforts,
@@ -617,14 +696,14 @@ const selectedDefaultReasoningEfforts = computed<ReasoningEffort[]>(() => {
   const meta = provider?.models.find((model) => model.id === modelId);
   return meta ? supportedModelReasoningEfforts(meta.reasoningEfforts) : [...REASONING_EFFORT_LEVELS];
 });
-const reasoningEffortOptions = computed(() =>
-  REASONING_EFFORT_OPTIONS.filter((option) => selectedDefaultReasoningEfforts.value.includes(option.value)),
+const reasoningEffortOptions = computed<SelectOption[]>(() =>
+  selectedDefaultReasoningEfforts.value.map((level) => ({ value: level, label: reasoningEffortLabel(level) })),
 );
 const defaultDirty = computed(
   () =>
     defaultProvider.value !== data.value.default.provider
     || defaultModel.value !== data.value.default.model
-    || defaultEffort.value !== normalizeReasoningEffort(data.value.default.reasoningEffort),
+    || defaultEffort.value !== effectiveReasoningEffort(data.value.default.reasoningEffort),
 );
 
 watch(defaultProvider, (provider) => {
@@ -670,12 +749,81 @@ async function saveDefault(): Promise<void> {
 /* ── DeepSeek 官方 ────────────────────────────────────── */
 
 let rowSeq = 0;
+interface ReasoningEffortRow {
+  id: number;
+  level: string;
+  value: string;
+}
+let reasoningRowSeq = 0;
+const REASONING_LEVEL_SUGGESTIONS: readonly string[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+function makeReasoningEffortRow(level = '', value = ''): ReasoningEffortRow {
+  reasoningRowSeq += 1;
+  return { id: reasoningRowSeq, level, value };
+}
+
+function defaultReasoningEffortRows(): ReasoningEffortRow[] {
+  return Object.entries(DEFAULT_MODEL_REASONING_EFFORTS).map(([level, value]) => makeReasoningEffortRow(level, value));
+}
+
+/** 模型原始声明 → 编辑器行；未声明时回填旧默认三档，显式空集合保持空列表 */
+function reasoningEffortRows(efforts: ModelReasoningEfforts | undefined): ReasoningEffortRow[] {
+  if (efforts === undefined) return defaultReasoningEffortRows();
+  return Object.entries(efforts).map(([level, value]) => makeReasoningEffortRow(level, value));
+}
+
+function serializeReasoningLevels(rows: readonly ReasoningEffortRow[]): ModelReasoningEfforts {
+  return modelReasoningEffortsFromEntries(rows.map((row) => ({ level: row.level, value: row.value })));
+}
+
+function addReasoningLevel(row: { reasoningLevels: ReasoningEffortRow[] }): void {
+  if (!row.reasoningLevels.length) {
+    row.reasoningLevels.push(makeReasoningEffortRow('low', 'low'));
+    return;
+  }
+  const used = new Set(row.reasoningLevels.map((item) => item.level.trim().toLowerCase()));
+  const highest = Math.max(
+    -1,
+    ...row.reasoningLevels.map((item) => REASONING_LEVEL_SUGGESTIONS.indexOf(item.level.trim().toLowerCase())),
+  );
+  const next = REASONING_LEVEL_SUGGESTIONS.find((level, index) => index > highest && !used.has(level))
+    ?? REASONING_LEVEL_SUGGESTIONS.find((level) => !used.has(level))
+    ?? '';
+  row.reasoningLevels.push(makeReasoningEffortRow(next, next === 'off' ? '' : next));
+}
+
+function removeReasoningLevel(row: { reasoningLevels: ReasoningEffortRow[] }, id: number): void {
+  row.reasoningLevels = row.reasoningLevels.filter((item) => item.id !== id);
+}
+
+function moveReasoningLevel(row: { reasoningLevels: ReasoningEffortRow[] }, index: number, delta: number): void {
+  const target = index + delta;
+  if (index < 0 || target < 0 || index >= row.reasoningLevels.length || target >= row.reasoningLevels.length) return;
+  const [item] = row.reasoningLevels.splice(index, 1);
+  row.reasoningLevels.splice(target, 0, item);
+}
+
+function reasoningLevelsIssue(row: { id: string; name: string; reasoningLevels: ReasoningEffortRow[] }): string {
+  const label = row.name.trim() || row.id.trim();
+  const seen = new Set<string>();
+  for (const [index, entry] of row.reasoningLevels.entries()) {
+    const level = normalizeReasoningEffort(entry.level);
+    if (!level) {
+      return `模型「${label}」第 ${index + 1} 个思考强度档位名无效（仅支持中文、字母、数字、点、下划线和短横线，最长 40 字）`;
+    }
+    if (seen.has(level)) return `模型「${label}」的思考强度档位名「${level}」重复`;
+    seen.add(level);
+    if (entry.value.trim().length > 200) return `模型「${label}」的思考强度发送值「${level}」过长`;
+  }
+  return '';
+}
+
 interface OfficialRow {
   key: number;
   id: string;
   name: string;
   contextWindow: string;
-  reasoningEfforts?: ModelReasoningEfforts;
+  reasoningLevels: ReasoningEffortRow[];
   /** 官方目录的 inputModalities；界面至少保留一种 */
   modalities: ModelInputModality[];
 }
@@ -708,21 +856,6 @@ function toggleModality(event: Event, list: ModelInputModality[], modality: Mode
   list.splice(index, 1);
 }
 
-function supportsReasoningEffort(efforts: ModelReasoningEfforts | undefined, level: ReasoningEffort): boolean {
-  return supportedModelReasoningEfforts(efforts).includes(level);
-}
-
-/** 勾选/取消某个模型的思考强度档位；全不选会写成空对象 `{}`（明确不发送该参数） */
-function toggleReasoningEffort(
-  row: { reasoningEfforts?: ModelReasoningEfforts },
-  level: ReasoningEffort,
-): void {
-  const current = new Set(supportedModelReasoningEfforts(row.reasoningEfforts));
-  if (current.has(level)) current.delete(level);
-  else current.add(level);
-  row.reasoningEfforts = modelReasoningEffortsFromLevels([...current]);
-}
-
 const officialApiKey = ref('');
 const officialBaseURL = ref('');
 const officialMaxTokens = ref('');
@@ -750,7 +883,7 @@ watch(
     if (!payload) return;
     defaultProvider.value = payload.default.provider;
     defaultModel.value = payload.default.model;
-    defaultEffort.value = normalizeReasoningEffort(payload.default.reasoningEffort);
+    defaultEffort.value = effectiveReasoningEffort(payload.default.reasoningEffort);
     const off = payload.official;
     if (off) {
       if (!officialEditorTouched) {
@@ -764,7 +897,7 @@ watch(
         id: model.id,
         name: model.name,
         contextWindow: model.contextWindow ? formatTokenLimit(model.contextWindow) : '',
-        ...(model.reasoningEfforts !== undefined ? { reasoningEfforts: { ...model.reasoningEfforts } } : {}),
+        reasoningLevels: reasoningEffortRows(model.reasoningEfforts),
         // 旧条目没有声明输入类型：按「文本 + 图片」回填，避免保存时把已有图片能力意外关掉
         modalities: model.inputModalities?.length ? [...model.inputModalities] : ['text', 'image'],
       }));
@@ -776,7 +909,14 @@ watch(
 
 function addOfficialModel(): void {
   rowSeq += 1;
-  officialModels.value.push({ key: rowSeq, id: '', name: '', contextWindow: '', modalities: ['text', 'image'] });
+  officialModels.value.push({
+    key: rowSeq,
+    id: '',
+    name: '',
+    contextWindow: '',
+    reasoningLevels: defaultReasoningEffortRows(),
+    modalities: ['text', 'image'],
+  });
 }
 
 function removeOfficialModel(key: number): void {
@@ -797,7 +937,7 @@ function buildOfficialModels(): OfficialModelEntry[] {
         id,
         name: row.name.trim() || id,
         ...(contextWindow != null ? { contextWindow } : {}),
-        ...(row.reasoningEfforts !== undefined ? { reasoningEfforts: row.reasoningEfforts } : {}),
+        reasoningEfforts: serializeReasoningLevels(row.reasoningLevels),
         ...(inputModalities.length ? { inputModalities } : {}),
       };
     })
@@ -829,6 +969,11 @@ async function saveOfficial(): Promise<void> {
     const issue = modelLimitIssue(row);
     if (issue) {
       notify.error(issue);
+      return;
+    }
+    const reasoningIssue = reasoningLevelsIssue(row);
+    if (reasoningIssue) {
+      notify.error(reasoningIssue);
       return;
     }
   }
@@ -897,8 +1042,8 @@ interface ModelRow {
   contextWindow: string;
   /** 单模型最大输出 token；空串 = 用运行时默认（128K） */
   maxTokens: string;
-  /** 支持的思考强度档位；缺省 = 沿用全部三档 */
-  reasoningEfforts?: ModelReasoningEfforts;
+  /** 思考强度档位（从低到高的名称 / 发送值行）；空列表 = 不发送思考强度 */
+  reasoningLevels: ReasoningEffortRow[];
   /** pi-ai 提供者的 input 字段；界面至少保留一种 */
   input: ModelInputModality[];
 }
@@ -962,11 +1107,19 @@ function openProviderModal(provider?: CustomProviderPayload): void {
       name: model.name,
       contextWindow: model.contextWindow ? formatTokenLimit(model.contextWindow) : '',
       maxTokens: model.maxTokens ? formatTokenLimit(model.maxTokens) : '',
-      ...(model.reasoningEfforts !== undefined ? { reasoningEfforts: { ...model.reasoningEfforts } } : {}),
+      reasoningLevels: reasoningEffortRows(model.reasoningEfforts),
       // 旧条目没有 input：按「文本 + 图片」回填，避免保存时把已有图片能力意外关掉
       input: model.input?.length ? [...model.input] : ['text', 'image'],
     }))
-    : [{ key: 1, id: '', name: '', contextWindow: '', maxTokens: '', input: ['text', 'image'] }];
+    : [{
+      key: 1,
+      id: '',
+      name: '',
+      contextWindow: '',
+      maxTokens: '',
+      reasoningLevels: defaultReasoningEffortRows(),
+      input: ['text', 'image'],
+    }];
   rowSeq = Math.max(rowSeq, providerModels.value.length);
   providerApiKey.value = '';
   providerMode.value = 'custom';
@@ -981,7 +1134,15 @@ function closeProviderModal(): void {
 
 function addProviderModel(): void {
   rowSeq += 1;
-  providerModels.value.push({ key: rowSeq, id: '', name: '', contextWindow: '', maxTokens: '', input: ['text', 'image'] });
+  providerModels.value.push({
+    key: rowSeq,
+    id: '',
+    name: '',
+    contextWindow: '',
+    maxTokens: '',
+    reasoningLevels: defaultReasoningEffortRows(),
+    input: ['text', 'image'],
+  });
 }
 
 function removeProviderModel(key: number): void {
@@ -1005,7 +1166,7 @@ async function saveProvider(): Promise<void> {
         name: row.name.trim() || modelId,
         ...(contextWindow != null ? { contextWindow } : {}),
         ...(maxTokens != null ? { maxTokens } : {}),
-        ...(row.reasoningEfforts !== undefined ? { reasoningEfforts: row.reasoningEfforts } : {}),
+        reasoningEfforts: serializeReasoningLevels(row.reasoningLevels),
         ...(input.length ? { input } : {}),
       };
     })
@@ -1031,6 +1192,11 @@ async function saveProvider(): Promise<void> {
     const issue = modelLimitIssue(row);
     if (issue) {
       notify.error(issue);
+      return;
+    }
+    const reasoningIssue = reasoningLevelsIssue(row);
+    if (reasoningIssue) {
+      notify.error(reasoningIssue);
       return;
     }
   }
@@ -1129,6 +1295,7 @@ async function discoverProviderModels(): Promise<void> {
         name: model.name || model.id,
         contextWindow: model.contextWindow != null ? formatTokenLimit(model.contextWindow) : '',
         maxTokens: model.maxTokens != null ? formatTokenLimit(model.maxTokens) : '',
+        reasoningLevels: defaultReasoningEffortRows(),
         input: ['text', 'image'],
       });
       added += 1;
@@ -1391,10 +1558,42 @@ function handleMutationError(error: unknown): void {
 .model-reasoning-row {
   grid-column: 1 / -1;
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+.model-reasoning-head {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 4px 8px;
   min-width: 0;
+}
+.reasoning-level-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.reasoning-level-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  min-width: 0;
+}
+.reasoning-level-row input {
+  flex: 1 1 110px;
+  min-width: 0;
+  font-size: var(--fs-small);
+}
+.reasoning-level-row .reasoning-level-value {
+  flex: 1.4 1 160px;
+}
+.reasoning-level-arrow {
+  flex: none;
 }
 .model-entry {
   display: flex;

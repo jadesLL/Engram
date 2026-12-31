@@ -26,7 +26,7 @@ import {
   effectiveReasoningEffort,
   normalizeModelReasoningEfforts,
   normalizeReasoningEffort,
-  resolveModelReasoningEffort,
+  resolveModelReasoningEffortChoice,
   supportedModelReasoningEfforts,
   type ReasoningEffortLevel,
 } from '../lib/reasoningEffort.js';
@@ -87,7 +87,7 @@ export interface NativeAgentRuntimeSettings {
 export interface AgentModelRoute {
   provider: string;
   model: string;
-  /** 会话级思考强度（低 / 中 / 高）；缺省 = 沿用控制台默认模型的思考强度 */
+  /** 会话级思考强度（当前模型声明的档位名）；缺省 = 沿用控制台默认模型的思考强度 */
   reasoningEffort?: ReasoningEffortLevel;
 }
 
@@ -102,7 +102,10 @@ export interface ResolvedAgentEndpoint {
   contextWindow: number;
   supportsImage: boolean;
   supportsVideo?: boolean;
+  /** 当前选中的逻辑档位名（模型声明里的 key） */
   reasoningEffort?: string;
+  /** 该档位实际发送给模型 API 的参数值；空字符串表示显式不发送 */
+  reasoningEffortValue?: string;
 }
 
 export interface ProviderPresetTemplate {
@@ -573,8 +576,8 @@ function resolveForProvider(
     const meta = officialModels.find((m) => m.id === pickedId);
     const modalities = meta?.inputModalities || ['text'];
     const baseUrl = (models.official.baseURL || env.DEEPSEEK_BASE_URL || OFFICIAL_BASE_URL).trim();
-    const reasoningEffort = resolveModelReasoningEffort(
-      supportedModelReasoningEfforts(meta?.reasoningEfforts),
+    const reasoningChoice = resolveModelReasoningEffortChoice(
+      meta?.reasoningEfforts,
       desiredReasoningEffort,
     );
     return {
@@ -589,7 +592,9 @@ function resolveForProvider(
       contextWindow: meta?.contextWindow || 0,
       supportsImage: modalities.includes('image'),
       supportsVideo: modalities.includes('video'),
-      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(reasoningChoice
+        ? { reasoningEffort: reasoningChoice.level, reasoningEffortValue: reasoningChoice.value }
+        : {}),
     };
   }
 
@@ -608,8 +613,8 @@ function resolveForProvider(
   const supportsVideo = Array.isArray(meta?.input) && meta.input.length > 0
     ? meta.input.includes('video')
     : inferVideoSupport(pickedId, meta?.name);
-  const reasoningEffort = resolveModelReasoningEffort(
-    supportedModelReasoningEfforts(meta?.reasoningEfforts),
+  const reasoningChoice = resolveModelReasoningEffortChoice(
+    meta?.reasoningEfforts,
     desiredReasoningEffort,
   );
   return {
@@ -624,7 +629,9 @@ function resolveForProvider(
     contextWindow: meta?.contextWindow || 0,
     supportsImage: modalities.includes('image'),
     supportsVideo,
-    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(reasoningChoice
+      ? { reasoningEffort: reasoningChoice.level, reasoningEffortValue: reasoningChoice.value }
+      : {}),
   };
 }
 

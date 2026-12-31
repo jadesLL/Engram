@@ -133,6 +133,28 @@ test('思考强度：按当前模型支持集返回选项与有效档位，未�
   ]);
   assert.deepEqual(chatEffortSelectOptions(payload, gpt), []);
   assert.deepEqual(chatEffortSelectOptions(null, null), []);
+
+  // 模型声明任意自定义档位名：只按声明顺序展示，不把名称限制为低/中/高
+  const customPayload: ChatModelsPayload = {
+    default: { provider: 'custom', model: 'v4', reasoningEffort: '超强思考' },
+    defaultReasoningEffort: '超强思考',
+    options: [{
+      provider: 'custom',
+      providerLabel: '自定义',
+      model: 'v4',
+      label: 'Custom V4',
+      reasoningEfforts: ['快速', '平衡', '超强思考', '关闭'],
+    }],
+  };
+  assert.deepEqual(chatModelSupportedEfforts(customPayload, null), ['快速', '平衡', '超强思考', '关闭']);
+  assert.equal(chatModelEffortForRoute(customPayload, null), '超强思考');
+  assert.equal(chatModelEffortForRoute(customPayload, { provider: 'custom', model: 'v4', reasoningEffort: '关闭' }), '关闭');
+  assert.deepEqual(chatEffortSelectOptions(customPayload, null), [
+    { value: '快速', label: '思考：快速' },
+    { value: '平衡', label: '思考：平衡' },
+    { value: '超强思考', label: '思考：超强思考' },
+    { value: '关闭', label: '思考：关闭' },
+  ]);
 });
 
 test('normalizeChatModelsPayload：保留会话强度、默认强度与各模型支持集，兼容旧服务端字段缺失', () => {
@@ -152,7 +174,7 @@ test('normalizeChatModelsPayload：保留会话强度、默认强度与各模型
     ['low', 'high'],
     ['low', 'medium', 'high'],
     [],
-    ['high'],
+    ['high', 'bogus'],
   ]);
 
   // 旧服务端只有 default {provider, model} 且无任何新字段：仍能安全使用（默认强度中、模型全三档）

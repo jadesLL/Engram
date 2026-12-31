@@ -61,7 +61,7 @@ export interface OfficialModelEntry {
   id: string;
   name: string;
   contextWindow?: number;
-  /** 支持的思考强度档位（DSH reasoningEfforts 形状）；缺省表示沿用全部三档 */
+  /** 思考强度档位映射（档位名 → 实际发送值，DSH reasoningEfforts 形状）；缺省沿用 low / medium / high */
   reasoningEfforts?: ModelReasoningEfforts;
   /** 官方模型目录支持读取的输入类型（缺省表示未声明，界面上按文本+图片回填） */
   inputModalities?: ModelInputModality[];
@@ -94,7 +94,7 @@ export interface CustomProviderModelEntry {
   contextWindow?: number;
   /** 单模型最大输出 token；缺省表示使用「推理循环与上下文治理」里的默认最大输出（128K） */
   maxTokens?: number;
-  /** 支持的思考强度档位（DSH reasoningEfforts 形状）；缺省表示沿用全部三档 */
+  /** 思考强度档位映射（档位名 → 实际发送值，DSH reasoningEfforts 形状）；缺省沿用 low / medium / high */
   reasoningEfforts?: ModelReasoningEfforts;
   /** pi-ai 提供者模型支持读取的输入类型（字段名就是 input；缺省表示未声明） */
   input?: ModelInputModality[];

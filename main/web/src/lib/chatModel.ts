@@ -1,8 +1,8 @@
 import type { SelectOption } from './agentConsoleApi';
 import {
   DEFAULT_REASONING_EFFORT,
-  REASONING_EFFORT_LABELS,
-  parseReasoningEffortLevel,
+  normalizeReasoningEffort,
+  reasoningEffortShortLabel,
   resolveModelReasoningEffort,
   supportedModelReasoningEfforts,
   type ReasoningEffort,
@@ -31,7 +31,7 @@ export interface ChatModelApiOption {
   providerLabel: string;
   model: string;
   label: string;
-  /** 模型支持的思考强度档位（升序；空数组 = 该模型不发送思考强度） */
+  /** 模型声明的思考强度档位（从低到高；空数组 = 该模型不发送思考强度） */
   reasoningEfforts: ReasoningEffort[];
 }
 
@@ -110,7 +110,7 @@ export function chatEffortSelectOptions(
 ): SelectOption[] {
   return chatModelSupportedEfforts(payload, route).map((level) => ({
     value: level,
-    label: `思考：${REASONING_EFFORT_LABELS[level]}`,
+    label: `思考：${reasoningEffortShortLabel(level)}`,
   }));
 }
 
@@ -147,8 +147,8 @@ export function normalizeChatModelsPayload(raw: unknown): ChatModelsPayload | nu
   const defaultRaw = source.default && typeof source.default === 'object' ? source.default : null;
   const provider = defaultRaw && typeof defaultRaw.provider === 'string' ? defaultRaw.provider.trim() : '';
   const model = defaultRaw && typeof defaultRaw.model === 'string' ? defaultRaw.model.trim() : '';
-  const defaultEffort = defaultRaw ? parseReasoningEffortLevel(defaultRaw.reasoningEffort) : undefined;
-  const defaultReasoningEffort = parseReasoningEffortLevel(source.defaultReasoningEffort)
+  const defaultEffort = defaultRaw ? normalizeReasoningEffort(defaultRaw.reasoningEffort) : undefined;
+  const defaultReasoningEffort = normalizeReasoningEffort(source.defaultReasoningEffort)
     ?? defaultEffort
     ?? DEFAULT_REASONING_EFFORT;
   const options: ChatModelApiOption[] = [];

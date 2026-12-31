@@ -382,7 +382,7 @@ function readModelSequence(lines: string[], entry: MappingEntry): DshProviderMod
             continue;
           }
           if (indentOf(mapLine) <= fieldIndent) break;
-          const pair = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(mapLine.trim());
+          const pair = /^([^:]+):\s*(.*)$/.exec(mapLine.trim());
           if (pair) mapping[pair[1]] = unquoteScalar(pair[2]);
           cursor += 1;
         }
@@ -840,14 +840,30 @@ export function withoutDefaultModel(config: SyncedAgentModelConfig): SyncedAgent
   return { ...config, default: { provider: '', model: '' } };
 }
 
-/** 稳定序列化（对象 key 排序）：digest 与偏好值都用它，避免 key 顺序造成「假变化」 */
+/**
+ * 思考强度档位映射是**有序映射**（从低到高）：它不能按对象 key 排序，否则持久化、
+ * 同步和重载会把用户排好的档位顺序打乱。这里只为该字段保留声明顺序，其余字段仍排序。
+ */
+function stableStringifyReasoningEfforts(value: unknown): string {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return stableStringify(value);
+  const record = value as Record<string, unknown>;
+  return '{' + Object.keys(record)
+    .map((key) => JSON.stringify(key) + ':' + stableStringify(record[key]))
+    .join(',') + '}';
+}
+
+/** 稳定序列化（对象 key 排序，reasoningEfforts 映射保留声明顺序）：digest 与偏好值都用它，避免 key 顺序造成「假变化」 */
 export function stableStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
   if (Array.isArray(value)) return '[' + value.map((item) => stableStringify(item)).join(',') + ']';
   const record = value as Record<string, unknown>;
   return '{' + Object.keys(record)
     .sort()
-    .map((key) => JSON.stringify(key) + ':' + stableStringify(record[key]))
+    .map((key) => JSON.stringify(key) + ':' + (
+      key === 'reasoningEfforts'
+        ? stableStringifyReasoningEfforts(record[key])
+        : stableStringify(record[key])
+    ))
     .join(',') + '}';
 }
 

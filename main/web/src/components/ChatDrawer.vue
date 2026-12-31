@@ -694,7 +694,7 @@
           <span
             v-if="effortPickerVisible"
             class="composer-effort"
-            v-tooltip="'本对话的思考强度：低更快、中均衡、高更深入；只列出当前模型支持的档位，切换后下一轮生效'"
+            v-tooltip="'本对话的思考强度：档位名与实际发送值由模型自行配置；只列出当前模型声明的档位，切换后下一轮生效'"
           >
             <AppSelect
               :model-value="sessionEffortValue"
@@ -777,8 +777,8 @@ import {
   type ChatModelsPayload,
 } from '../lib/chatModel';
 import {
-  REASONING_EFFORT_LABELS,
-  parseReasoningEffortLevel,
+  normalizeReasoningEffort,
+  reasoningEffortShortLabel,
   resolveModelReasoningEffort,
 } from '../lib/reasoningEffort';
 import { useDismissOnOutside } from '../lib/dismissOnOutside';
@@ -1037,7 +1037,7 @@ async function onSessionModelChange(value: string): Promise<void> {
   try {
     await chat.setSessionModel(id, nextRoute);
     const effortLabel = nextRoute?.reasoningEffort
-      ? `（思考强度：${REASONING_EFFORT_LABELS[nextRoute.reasoningEffort]}）`
+      ? `（思考强度：${reasoningEffortShortLabel(nextRoute.reasoningEffort)}）`
       : '';
     notify.success(
       nextRoute
@@ -1054,7 +1054,7 @@ async function onSessionModelChange(value: string): Promise<void> {
 /** 只改当前会话的思考强度；跟随默认模型时落成「当前默认模型 + 该强度」的显式路由，下一轮生效 */
 async function onSessionEffortChange(value: string): Promise<void> {
   const id = chat.snapshot?.session.id;
-  const nextEffort = parseReasoningEffortLevel(value);
+  const nextEffort = normalizeReasoningEffort(value);
   if (!id || !nextEffort || savingSessionModel.value || savingSessionEffort.value) return;
   if (sessionEffort.value === nextEffort) return;
   const route = sessionModel.value ?? chatModels.value?.default ?? null;
@@ -1066,7 +1066,7 @@ async function onSessionEffortChange(value: string): Promise<void> {
       model: route.model,
       reasoningEffort: nextEffort,
     });
-    notify.success(`思考强度已设为${REASONING_EFFORT_LABELS[nextEffort]}，下一轮生效`);
+    notify.success(`思考强度已设为${reasoningEffortShortLabel(nextEffort)}，下一轮生效`);
   } catch (error) {
     notify.error(errorMessage(error, '切换思考强度失败'));
   } finally {

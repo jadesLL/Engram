@@ -281,7 +281,7 @@ test('PATCH 本对话模型支持思考强度：保存、按模型支持集回�
           api: 'openai-completions',
           baseURL: 'https://effort-chat.example/v1',
           models: [
-            { id: 'mixed', name: '混合档位', reasoningEfforts: { low: 'low', high: 'high' }, input: ['text'] },
+            { id: 'mixed', name: '混合档位', reasoningEfforts: { '快速': 'low', '平衡': 'high' }, input: ['text'] },
             { id: 'none', name: '不发送强度', reasoningEfforts: false as any, input: ['text'] },
           ],
         },
@@ -292,13 +292,13 @@ test('PATCH 本对话模型支持思考强度：保存、按模型支持集回�
       method: 'PATCH',
       url: `/api/assistant/sessions/${id}`,
       headers: auth(),
-      payload: { model: { provider: 'effort-chat', model: 'mixed', reasoningEffort: 'high' } },
+      payload: { model: { provider: 'effort-chat', model: 'mixed', reasoningEffort: '平衡' } },
     });
     assert.equal(saved.statusCode, 200);
-    const highRoute = { provider: 'effort-chat', model: 'mixed', reasoningEffort: 'high' };
+    const highRoute = { provider: 'effort-chat', model: 'mixed', reasoningEffort: '平衡' };
     assert.deepEqual(saved.json().session.model, highRoute);
     assert.deepEqual(repo.getSession(id)?.model, highRoute);
-    assert.equal(repo.getSessionModelRoute(id)?.reasoningEffort, 'high');
+    assert.equal(repo.getSessionModelRoute(id)?.reasoningEffort, '平衡', '会话路由应保留模型声明的自定义档位名');
     assert.equal(
       String(db.prepare(`SELECT updated_at FROM assistant_sessions WHERE id = ?`).get(id).updated_at),
       before,
@@ -312,12 +312,12 @@ test('PATCH 本对话模型支持思考强度：保存、按模型支持集回�
       method: 'PATCH',
       url: `/api/assistant/sessions/${id}`,
       headers: auth(),
-      payload: { model: { provider: 'effort-chat', model: 'mixed', reasoningEffort: 'ultra' } },
+      payload: { model: { provider: 'effort-chat', model: 'mixed', reasoningEffort: 'bad level' } },
     });
     assert.equal(bad.statusCode, 400);
     assert.deepEqual(repo.getSession(id)?.model, highRoute);
 
-    // 期望中档但模型只支持低/高：按不超过目标的最高支持档回落到低
+    // 期望中档但模型只声明自定义档位：回落到第一档「快速」
     const fallback = await app.inject({
       method: 'PATCH',
       url: `/api/assistant/sessions/${id}`,
@@ -328,7 +328,7 @@ test('PATCH 本对话模型支持思考强度：保存、按模型支持集回�
     assert.deepEqual(fallback.json().session.model, {
       provider: 'effort-chat',
       model: 'mixed',
-      reasoningEffort: 'low',
+      reasoningEffort: '快速',
     });
 
     // 模型明确不支持任何档位：落库时清掉强度，避免残留旧值

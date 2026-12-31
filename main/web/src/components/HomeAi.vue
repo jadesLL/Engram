@@ -172,8 +172,8 @@ import {
   type ChatModelsPayload,
 } from '../lib/chatModel';
 import {
-  REASONING_EFFORT_LABELS,
-  parseReasoningEffortLevel,
+  normalizeReasoningEffort,
+  reasoningEffortShortLabel,
   resolveModelReasoningEffort,
 } from '../lib/reasoningEffort';
 import { errorMessage } from '../lib/agentConsoleApi';
@@ -297,7 +297,7 @@ async function onHomeModelChange(value: string): Promise<void> {
   }
   const session = activeChatSession.value;
   const effortLabel = nextRoute?.reasoningEffort
-    ? `（思考强度：${REASONING_EFFORT_LABELS[nextRoute.reasoningEffort]}）`
+    ? `（思考强度：${reasoningEffortShortLabel(nextRoute.reasoningEffort)}）`
     : '';
   if (!session) {
     // 还没有会话来落库：先记着，第一次提问建好会话后由 applyPendingModel 写进去
@@ -326,7 +326,7 @@ async function onHomeModelChange(value: string): Promise<void> {
 
 /** 只改当前对话的思考强度；尚未建会话时先挂到 pendingModel，首次提问随新会话一起落库 */
 async function onHomeEffortChange(value: string): Promise<void> {
-  const nextEffort = parseReasoningEffortLevel(value);
+  const nextEffort = normalizeReasoningEffort(value);
   if (!nextEffort || savingHomeModel.value || savingHomeEffort.value) return;
   if (homeEffort.value === nextEffort) return;
   const base = homeSessionModel.value ?? chatModels.value?.default ?? null;
@@ -339,13 +339,13 @@ async function onHomeEffortChange(value: string): Promise<void> {
   const session = activeChatSession.value;
   if (!session) {
     pendingModel.value = nextRoute;
-    notify.success(`思考强度已设为${REASONING_EFFORT_LABELS[nextEffort]}，下一次提问生效`);
+    notify.success(`思考强度已设为${reasoningEffortShortLabel(nextEffort)}，下一次提问生效`);
     return;
   }
   savingHomeEffort.value = true;
   try {
     await chat.setSessionModel(session.id, nextRoute);
-    notify.success(`思考强度已设为${REASONING_EFFORT_LABELS[nextEffort]}，下一轮生效`);
+    notify.success(`思考强度已设为${reasoningEffortShortLabel(nextEffort)}，下一轮生效`);
   } catch (err) {
     notify.error(errorMessage(err, '切换思考强度失败'));
   } finally {
