@@ -1056,6 +1056,7 @@ function buildAllTools(): NativeToolSpec[] {
 
     /* ======================== 公司全名核验 ======================== */
     {
+      write: true,
       definition: {
         name: 'names_check',
         description: '登记一条待核验的公司/机构简称或疑似非工商全名（写公司页前必须先核验）。',
@@ -1084,6 +1085,7 @@ function buildAllTools(): NativeToolSpec[] {
       },
     },
     {
+      write: true,
       definition: {
         name: 'names_propose',
         description: '把联网查到的公司工商全名与出处回填到核验记录。',
@@ -1172,6 +1174,7 @@ function buildAllTools(): NativeToolSpec[] {
 
     /* ======================== 客户调研 ======================== */
     {
+      write: true,
       definition: {
         name: 'research_begin',
         description: '启动一次客户调研任务，获取最新的调研流程、主体核验契约与报告字数/结构限制。',
@@ -1378,6 +1381,7 @@ function buildAllTools(): NativeToolSpec[] {
   const doxentScript = runtimeSettings.enableDoxent ? resolveDoxentScript() : null;
   if (doxentScript) {
     specs.push({
+      write: true,
       definition: {
         name: 'doxent_command',
         description: '调用已绑定的讯飞办公本（Doxent）官方客户端脚本读取或管理办公本笔记、Office 文档、书籍与日程。',

@@ -40,7 +40,7 @@
           <div class="setting-copy">
             <span class="setting-title-row">
               <strong>权限</strong>
-              <HelpTip title="内置 Agent 权限" text="权限改动即时生效：完全访问 / 工作区写入允许知识库读写，只读模式从工具层禁用全部写操作。" />
+              <HelpTip title="内置 Agent 权限" text="权限改动即时生效：允许知识库读写可正常检索、写页、转换收集箱与调用外设；只读模式从工具层禁用全部写入与外设操作。" />
             </span>
             <span>{{ permissionHint }}</span>
           </div>
@@ -210,17 +210,17 @@ const savingPermission = ref(false);
 const permissionOptions = computed<Array<{ value: string; label: string }>>(
   () => (permission.value?.options ?? []).map((item) => ({ value: item.value, label: item.label })),
 );
-/** 当前模式文案：优先服务端 label；服务端没给时退回模式值/默认「完全访问」 */
+/** 当前模式文案：优先服务端 label；服务端没给时退回模式值/默认「允许知识库读写」 */
 const permissionLabel = computed(() => {
   const current = permission.value;
   if (!current) return '';
   const selected = current.options.find((item) => item.value === permissionMode.value);
-  return selected?.label || permissionMode.value || current.mode || '完全访问';
+  return selected?.label || permissionMode.value || current.mode || '允许知识库读写';
 });
 /** 权限行的一句说明：服务端给的当前模式描述；重启影响由行下 setting-note 承载 */
 const permissionHint = computed(() => {
   const selected = permission.value?.options.find((item) => item.value === permissionMode.value);
-  return selected?.description || '默认完全访问，不限制文件修改。';
+  return selected?.description || '默认允许知识库读写与工具操作。';
 });
 
 /** 状态到达/保存成功后把下拉同步到服务端的权威值 */

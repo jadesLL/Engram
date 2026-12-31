@@ -257,3 +257,39 @@ test('无人值守模式（unattended）从工具表剥离 ask_user，禁止后�
   assert.equal(blocked.ok, false);
   assert.match(blocked.text, /无人值守/);
 });
+
+test('只读模式（read-only）从工具层彻底剥离全部写入、状态变更与外设工具', async () => {
+  const { setAgentConfig } = await import('./config.js');
+  try {
+    setAgentConfig({ permissionMode: 'read-only' });
+    const ro = nativeTools.resolveNativeToolRegistry();
+    const roNames = new Set(ro.definitions.map((d) => d.name));
+    for (const forbidden of [
+      'pages_write',
+      'pages_rename',
+      'pages_move',
+      'pages_delete',
+      'files_add',
+      'chat_save',
+      'inbox_convert',
+      'inbox_add',
+      'inbox_write',
+      'names_check',
+      'names_propose',
+      'names_answer',
+      'research_begin',
+      'research_submit',
+      'doxent_command',
+    ]) {
+      assert.equal(roNames.has(forbidden), false, `read-only 不应暴露 ${forbidden}`);
+      const res = await ro.execute(forbidden, '{}', {});
+      assert.equal(res.ok, false, `read-only 不应执行 ${forbidden}`);
+      assert.match(res.text, /只读权限模式/);
+    }
+    assert.equal(roNames.has('knowledge_search'), true);
+    assert.equal(roNames.has('pages_read'), true);
+    assert.equal(roNames.has('names_list'), true);
+  } finally {
+    setAgentConfig({ permissionMode: 'danger-full-access' });
+  }
+});
