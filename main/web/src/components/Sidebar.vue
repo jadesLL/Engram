@@ -2084,6 +2084,8 @@ onUnmounted(() => {
 .sidebar-header {
   flex-shrink: 0;
   padding: 12px 11px 7px;
+  /* 覆盖 claude-code.css 的 .sidebar-header 底线：一级凹槽轨与二级胶囊靠留白分层，不加细横线 */
+  border-bottom: 0;
 }
 
 .sidebar-titlebar {
@@ -2260,15 +2262,15 @@ onUnmounted(() => {
 }
 
 /* 二级筛选胶囊（实体子类 / 原始资料子类）：默认透明轻量，仅选中铺淡蓝胶囊；
-   紧凑内边距 + 右侧图标快捷按钮保证「原始资料」二级胶囊与快捷按钮在同一行放下 */
+   紧凑内边距 + 右侧图标快捷按钮保证「原始资料」二级胶囊与快捷按钮在同一行放下。
+   下方不加分割线，纯留白衔接文件列表，避免一条细线把目录切碎。 */
 .dir-subpills {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  padding: 2px 0 9px;
-  margin-bottom: 6px;
-  border-bottom: 1px solid var(--border);
+  padding: 2px 0 6px;
+  margin-bottom: 4px;
 }
 
 .dir-subpill {
