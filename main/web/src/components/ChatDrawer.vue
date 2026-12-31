@@ -682,29 +682,31 @@
             <AppSelect
               :model-value="sessionModelValue"
               :options="sessionModelOptions"
+              :title="sessionModelTitle"
               variant="mini"
               aria-label="本对话模型"
               placeholder="默认模型"
               :disabled="savingSessionModel || savingSessionEffort"
               empty-text="读不到模型列表"
-              @open="loadChatModels()"
+              @open="loadChatModels(true)"
               @change="onSessionModelChange"
             />
           </span>
           <span
             v-if="effortPickerVisible"
             class="composer-effort"
-            v-tooltip="'本对话的思考强度：档位名与实际发送值由模型自行配置；只列出当前模型声明的档位，切换后下一轮生效'"
+            v-tooltip="'本对话的思考强度：「跟随默认」用设置 → 内置 Agent 控制台里的默认思考强度；只列出当前模型声明的档位，切换后下一轮生效'"
           >
             <AppSelect
               :model-value="sessionEffortValue"
               :options="sessionEffortOptions"
+              :title="sessionEffortTitle"
               variant="mini"
               aria-label="本对话思考强度"
               placeholder="思考强度"
               :disabled="savingSessionModel || savingSessionEffort"
               empty-text="当前模型不支持思考强度"
-              @open="loadChatModels()"
+              @open="loadChatModels(true)"
               @change="onSessionEffortChange"
             />
           </span>
@@ -766,10 +768,12 @@ import { api } from '../api';
 import { useAppStore } from '../stores/app';
 import {
   chatEffortSelectOptions,
-  chatModelEffortForRoute,
+  chatEffortSelectValue,
+  chatModelEffortOverride,
   chatModelSupportedEfforts,
   chatModelRouteLabel,
   chatModelSelectOptions,
+  hasExplicitModelRoute,
   modelChoiceValue,
   normalizeChatModelsPayload,
   parseModelChoiceValue,
@@ -980,20 +984,25 @@ let chatModelsLoadedAt = 0;
 const sessionModel = computed(() => chat.snapshot?.session.model ?? null);
 const sessionModelValue = computed(() => modelChoiceValue(sessionModel.value));
 const sessionModelOptions = computed(() => chatModelSelectOptions(chatModels.value, sessionModel.value));
+const sessionModelTitle = computed(
+  () => sessionModelOptions.value.find((option) => option.value === sessionModelValue.value)?.label || ''
+);
 const modelPickerVisible = computed(
   () => Boolean(chat.snapshot) && capabilities.value.features.agentConsole
 );
-const sessionEffort = computed(() => chatModelEffortForRoute(chatModels.value, sessionModel.value));
-const sessionEffortValue = computed(() => sessionEffort.value ?? '');
+const sessionEffortValue = computed(() => chatEffortSelectValue(chatModels.value, sessionModel.value));
 const sessionEffortOptions = computed(() => chatEffortSelectOptions(chatModels.value, sessionModel.value));
+const sessionEffortTitle = computed(
+  () => sessionEffortOptions.value.find((option) => option.value === sessionEffortValue.value)?.label || ''
+);
 const effortPickerVisible = computed(
   () => modelPickerVisible.value && sessionEffortOptions.value.length > 0
 );
 
 /**
  * 模型目录：首次能看到模型 / 思考强度选择器时自动加载一次，之后 60 秒内复用；
- * 展开下拉时仍可再次复用或刷新。走 /api/assistant/models（profile patch + dump-config），
- * 不会顺带拉起控制台进程。
+ * 展开下拉时强制刷新（设置页刚改过默认模型/强度也能立刻看到）。
+ * 走 /api/assistant/models（profile patch + dump-config），不会顺带拉起控制台进程。
  */
 async function loadChatModels(force = false): Promise<void> {
   if (chatModelsLoading.value) return;
@@ -1008,6 +1017,11 @@ async function loadChatModels(force = false): Promise<void> {
   } finally {
     chatModelsLoading.value = false;
   }
+}
+
+/** 设置页保存了默认模型 / 思考强度后立即刷新本抽屉的目录与默认值（不等 60 秒缓存过期） */
+function onAgentModelsChanged(): void {
+  void loadChatModels(true);
 }
 
 // 思考强度下拉必须知道当前模型的可用档位：模型目录在首次能看到选择器时自动加载；
@@ -1026,12 +1040,18 @@ async function onSessionModelChange(value: string): Promise<void> {
   const next = parseModelChoiceValue(value);
   const current = sessionModel.value;
   if ((next?.provider || '') === (current?.provider || '') && (next?.model || '') === (current?.model || '')) return;
-  const currentEffort = sessionEffort.value;
+  // 只有会话显式覆盖过强度才跟着带过去；跟随默认时换模型后仍继续跟随设置里的默认强度
+  const currentEffortOverride = chatModelEffortOverride(chatModels.value, current);
   let nextRoute: ChatModelRoute | null = null;
   if (next) {
     const supported = chatModelSupportedEfforts(chatModels.value, next);
-    const resolvedEffort = currentEffort ? resolveModelReasoningEffort(supported, currentEffort) : undefined;
+    const resolvedEffort = currentEffortOverride
+      ? resolveModelReasoningEffort(supported, currentEffortOverride)
+      : undefined;
     nextRoute = { ...next, ...(resolvedEffort ? { reasoningEffort: resolvedEffort } : {}) };
+  } else if (currentEffortOverride) {
+    // 只切回「跟随默认模型」不丢掉单独设过的思考强度
+    nextRoute = { reasoningEffort: currentEffortOverride };
   }
   savingSessionModel.value = true;
   try {
@@ -1040,9 +1060,11 @@ async function onSessionModelChange(value: string): Promise<void> {
       ? `（思考强度：${reasoningEffortShortLabel(nextRoute.reasoningEffort)}）`
       : '';
     notify.success(
-      nextRoute
-        ? `已切换到 ${chatModelRouteLabel(chatModels.value, nextRoute)}${effortLabel}，下一轮生效`
-        : '已恢复跟随默认模型，下一轮生效'
+      next
+        ? `已切换到 ${chatModelRouteLabel(chatModels.value, nextRoute ?? next)}${effortLabel}，下一轮生效`
+        : currentEffortOverride
+          ? `已恢复跟随默认模型${effortLabel}，下一轮生效`
+          : '已恢复跟随默认模型，下一轮生效'
     );
   } catch (error) {
     notify.error(errorMessage(error, '切换模型失败'));
@@ -1051,22 +1073,38 @@ async function onSessionModelChange(value: string): Promise<void> {
   }
 }
 
-/** 只改当前会话的思考强度；跟随默认模型时落成「当前默认模型 + 该强度」的显式路由，下一轮生效 */
+/**
+ * 只改当前会话的思考强度，下一轮生效：
+ * - 选「跟随默认」（空串）= 清掉会话覆盖；模型仍保持原来的选择（或继续跟随默认）；
+ * - 选具体档位且当前在跟随默认模型 = 落成只带 reasoningEffort 的路由，模型继续跟随设置默认；
+ * - 当前已显式指定模型 = 保留该模型，只更新强度。
+ */
 async function onSessionEffortChange(value: string): Promise<void> {
   const id = chat.snapshot?.session.id;
-  const nextEffort = normalizeReasoningEffort(value);
-  if (!id || !nextEffort || savingSessionModel.value || savingSessionEffort.value) return;
-  if (sessionEffort.value === nextEffort) return;
-  const route = sessionModel.value ?? chatModels.value?.default ?? null;
-  if (!route) return;
+  if (!id || savingSessionModel.value || savingSessionEffort.value) return;
+  const nextEffort = value ? normalizeReasoningEffort(value) : undefined;
+  if (value && !nextEffort) return;
+  const current = sessionModel.value;
+  const currentOverride = chatModelEffortOverride(chatModels.value, current);
+  if (nextEffort ? currentOverride === nextEffort : !currentOverride) return;
+  let nextRoute: ChatModelRoute | null;
+  if (nextEffort) {
+    nextRoute = hasExplicitModelRoute(current)
+      ? { provider: current.provider, model: current.model, reasoningEffort: nextEffort }
+      : { reasoningEffort: nextEffort };
+  } else {
+    nextRoute = hasExplicitModelRoute(current)
+      ? { provider: current.provider, model: current.model }
+      : null;
+  }
   savingSessionEffort.value = true;
   try {
-    await chat.setSessionModel(id, {
-      provider: route.provider,
-      model: route.model,
-      reasoningEffort: nextEffort,
-    });
-    notify.success(`思考强度已设为${reasoningEffortShortLabel(nextEffort)}，下一轮生效`);
+    await chat.setSessionModel(id, nextRoute);
+    notify.success(
+      nextEffort
+        ? `思考强度已设为${reasoningEffortShortLabel(nextEffort)}，下一轮生效`
+        : '已恢复跟随默认思考强度，下一轮生效'
+    );
   } catch (error) {
     notify.error(errorMessage(error, '切换思考强度失败'));
   } finally {
@@ -2285,6 +2323,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKey);
   // 窗口变窄时收窄到上限内（只收敛显示，用户偏好留着，回到大窗口即恢复）
   window.addEventListener('resize', onDrawerViewportResize);
+  window.addEventListener('engram:agent-models-changed', onAgentModelsChanged);
   // 其他端聊完一轮同步过来（或对端删了会话）：刷一次列表，别等用户重开抽屉才看见。
   // Android 本地端没有 /api/events（本机服务不提供该路由），开了只会 404 重连并弹
   // 「实时同步连接断开」——手机上的会话列表靠打开抽屉与手动刷新（同 Home.vue 的门禁）
@@ -2330,6 +2369,7 @@ onUnmounted(() => {
   if (jumpTimer !== undefined) window.clearTimeout(jumpTimer);
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('resize', onDrawerViewportResize);
+  window.removeEventListener('engram:agent-models-changed', onAgentModelsChanged);
   closeSessionStream?.();
   closeSessionStream = undefined;
   sync.unsubscribe();
@@ -4327,33 +4367,51 @@ onUnmounted(() => {
 .composer-tools {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 2px;
+  row-gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
   margin-right: auto;
 }
 
-/* 本对话模型：与工具按钮同排，左侧发丝线隔开；窄窗口只压缩标签，不换行 */
+/* 本对话模型：与工具按钮同排，左侧发丝线隔开；标签按内容完整显示，只有窄窗口放不下时才交给省略号 */
 .composer-model {
   display: inline-flex;
   align-items: center;
-  margin-left: 4px;
-  padding-left: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 2px;
+  padding-left: 6px;
   border-left: 1px solid var(--border);
 }
 
-.composer-model :deep(.app-select-trigger) {
-  max-width: 168px;
+.composer-model :deep(.app-select) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer-model :deep(.app-select.v-mini .app-select-trigger) {
+  max-width: 100%;
 }
 
 .composer-effort {
   display: inline-flex;
   align-items: center;
-  margin-left: 4px;
-  padding-left: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 2px;
+  padding-left: 6px;
   border-left: 1px solid var(--border);
 }
 
-.composer-effort :deep(.app-select-trigger) {
-  max-width: 112px;
+.composer-effort :deep(.app-select) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer-effort :deep(.app-select.v-mini .app-select-trigger) {
+  max-width: 100%;
 }
 
 .composer-file-input {
@@ -4364,8 +4422,9 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 4px 8px 8px;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 6px 8px;
 }
 
 /* 发送：胶囊主按钮。整张卡片里唯一的实心墨色块，不再做彩色渐变 */

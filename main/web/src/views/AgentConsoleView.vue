@@ -70,7 +70,7 @@
             :payload="payloads.models"
             :loading="loadings.models"
             :error="errors.models"
-            @saved="payloads.models = $event"
+            @saved="onModelsSaved"
             @conflict="reloadSection('models')"
             @retry="reloadSection('models')"
           />
@@ -263,6 +263,12 @@ const statusProblem = computed(() => {
 
 function backToSettings(): void {
   void router.push({ path: '/settings', query: { section: 'agent', anchor: 'agent-console' } });
+}
+
+/** 默认模型 / 思考强度 / 提供商模型变更后，通知聊天抽屉与首页立刻重载模型目录（不等 60 秒缓存） */
+function onModelsSaved(next: ModelsPayload): void {
+  payloads.models = next;
+  window.dispatchEvent(new CustomEvent('engram:agent-models-changed'));
 }
 
 function selectTab(key: SectionKey): void {

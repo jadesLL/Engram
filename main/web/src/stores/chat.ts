@@ -72,11 +72,11 @@ export interface ChatContext {
 
 export type TitleSource = 'default' | 'auto' | 'user';
 
-/** 本对话指定的模型（只存本机会话行，不参与多端同步） */
+/** 本对话的模型/思考强度覆盖（只存本机会话行，不参与多端同步）；只带 reasoningEffort 时仍跟随默认模型 */
 export interface ChatModelRoute {
-  provider: string;
-  model: string;
-  /** 会话级思考强度；缺省 = 跟随控制台默认强度 */
+  provider?: string;
+  model?: string;
+  /** 会话级思考强度；缺省 = 跟随设置里的默认思考强度 */
   reasoningEffort?: ReasoningEffort;
 }
 

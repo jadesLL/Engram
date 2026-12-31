@@ -147,9 +147,13 @@ test('ChatDrawer：输入区提供本对话思考强度下拉，并按当前模�
   assert.match(drawer, /:model-value="sessionEffortValue"/);
   assert.match(drawer, /:options="sessionEffortOptions"/);
   assert.match(drawer, /@change="onSessionEffortChange"/);
-  assert.match(drawer, /chatModelEffortForRoute\(chatModels\.value, sessionModel\.value\)/, '有效强度没有按会话模型解析');
+  assert.match(drawer, /chatEffortSelectValue\(chatModels\.value, sessionModel\.value\)/, '下拉当前值没有区分「跟随默认」与显式覆盖');
+  assert.match(drawer, /chatModelEffortOverride\(chatModels\.value, current\)/, '切换模型时没有按会话覆盖强度取舍');
   assert.match(drawer, /chatEffortSelectOptions\(chatModels\.value, sessionModel\.value\)/, '强度选项没有按会话模型支持集生成');
   assert.match(drawer, /async function onSessionEffortChange\(value: string\)/);
-  assert.match(drawer, /chat\.setSessionModel\(id, \{[\s\S]{0,160}reasoningEffort: nextEffort/, '切换强度没有写回会话路由');
+  assert.match(drawer, /reasoningEffort: nextEffort/, '切换强度没有写回会话路由');
+  assert.match(drawer, /\{ reasoningEffort: nextEffort \}/, '跟随默认模型时改强度应只覆盖强度、继续跟随默认模型');
+  assert.match(drawer, /已恢复跟随默认思考强度/, '缺少恢复跟随默认强度的提示');
   assert.match(drawer, /watch\([\s\S]{0,80}modelPickerVisible[\s\S]{0,120}loadChatModels\(\)/, '显示强度控件前没有自动加载模型档位目录');
+  assert.match(drawer, /engram:agent-models-changed/, '设置页改默认模型/强度后抽屉没有收到刷新通知');
 });

@@ -91,6 +91,18 @@ export interface AgentModelRoute {
   reasoningEffort?: ReasoningEffortLevel;
 }
 
+/**
+ * 会话级模型覆盖：
+ * - 指定模型（provider + model 同时给出）时可附带思考强度；
+ * - 只给 reasoningEffort 时表示「继续跟随默认模型，只覆盖本会话思考强度」；
+ * - null = 模型与思考强度都跟随默认。
+ */
+export interface SessionModelRoute {
+  provider?: string;
+  model?: string;
+  reasoningEffort?: ReasoningEffortLevel;
+}
+
 export interface ResolvedAgentEndpoint {
   provider: string;
   providerLabel: string;
@@ -658,11 +670,12 @@ export function modelReasoningEffortsForRoute(
  * 解析当前生效的模型端点（按：显式指定会话模型 → 本机默认模型 → 官方 DeepSeek → 第一个有凭据的自定义提供商）。
  */
 export function resolveNativeModelEndpoint(
-  route?: AgentModelRoute | null,
+  route?: SessionModelRoute | null,
   env: NodeJS.ProcessEnv = process.env,
 ): ResolvedAgentEndpoint | null {
   const models = getNativeModelsConfig();
   const defaultEffort = effectiveReasoningEffort(models.default?.reasoningEffort);
+  // 只覆盖思考强度的会话路由（没有 provider/model）也走这一条：继续用默认模型，但带上会话强度
   const sessionEffort = normalizeReasoningEffort(route?.reasoningEffort) ?? defaultEffort;
 
   // 1. 会话显式指定模型
@@ -673,17 +686,17 @@ export function resolveNativeModelEndpoint(
 
   // 2. 本机默认模型
   if (models.default?.provider) {
-    const def = resolveForProvider(models, models.default.provider, models.default.model, env, defaultEffort);
+    const def = resolveForProvider(models, models.default.provider, models.default.model, env, sessionEffort);
     if (def) return def;
   }
 
   // 3. 官方 DeepSeek
-  const official = resolveForProvider(models, OFFICIAL_PROVIDER_ID, '', env, defaultEffort);
+  const official = resolveForProvider(models, OFFICIAL_PROVIDER_ID, '', env, sessionEffort);
   if (official) return official;
 
   // 4. 任意一个有凭据的自定义提供商
   for (const [id, provider] of Object.entries(models.providers)) {
-    const picked = resolveForProvider(models, id, provider.models[0]?.id || '', env, defaultEffort);
+    const picked = resolveForProvider(models, id, provider.models[0]?.id || '', env, sessionEffort);
     if (picked) return picked;
   }
 

@@ -17,7 +17,7 @@ import {
   NATIVE_ENGINE_NAME,
   NATIVE_ENGINE_VERSION,
   resolveNativeModelEndpoint,
-  type AgentModelRoute,
+  type SessionModelRoute,
 } from './nativeConfig.js';
 import {
   resolveNativeToolRegistry,
@@ -83,8 +83,8 @@ export interface AgentTurnOptions {
   onEvent: (event: AgentEvent) => void;
   /** 模型可见消息每次到达稳定状态（压缩改写后、每步工具结果落齐、最终回答落库前）时回调（不含 system） */
   onTranscript?: (messages: LlmMessage[]) => void;
-  /** 本对话指定模型；null/缺省 = 跟随本机默认模型 */
-  model?: AgentModelRoute | null;
+  /** 本对话模型/思考强度覆盖；null/缺省 = 跟随本机默认模型与默认强度 */
+  model?: SessionModelRoute | null;
   /** 可选：运行轨迹日志覆盖（测试/评测可注入内存观察者或临时落盘目录） */
   trace?: {
     enabled?: boolean;

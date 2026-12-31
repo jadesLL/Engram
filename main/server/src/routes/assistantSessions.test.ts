@@ -363,3 +363,72 @@ test('PATCH 本对话模型支持思考强度：保存、按模型支持集回�
     saveNativeModelsConfig(initial);
   }
 });
+
+test('PATCH 只覆盖思考强度：继续跟随默认模型，可恢复跟随默认强度', async () => {
+  const {
+    getNativeModelsConfig,
+    resolveNativeModelEndpoint,
+    saveNativeModelsConfig,
+  } = await import('../assistant/nativeConfig.js');
+  const initial = getNativeModelsConfig();
+  const id = create('只改思考强度');
+  try {
+    saveNativeModelsConfig({
+      ...initial,
+      keys: { ...initial.keys, EFFORT_DEFAULT_KEY: 'test-key' },
+      default: { provider: 'effort-default', model: 'mixed', reasoningEffort: '平衡' },
+      providers: {
+        ...initial.providers,
+        'effort-default': {
+          displayName: '默认强度测试',
+          api: 'openai-completions',
+          baseURL: 'https://effort-default.example/v1',
+          apiKeyEnv: 'EFFORT_DEFAULT_KEY',
+          models: [
+            { id: 'mixed', name: '混合档位', reasoningEfforts: { '快速': 'low', '平衡': 'high' }, input: ['text'] },
+          ],
+        },
+      },
+    });
+
+    // 只传 reasoningEffort：模型继续跟随默认，不改模型选择
+    const saved = await app.inject({
+      method: 'PATCH',
+      url: `/api/assistant/sessions/${id}`,
+      headers: auth(),
+      payload: { model: { reasoningEffort: '快速' } },
+    });
+    assert.equal(saved.statusCode, 200);
+    assert.deepEqual(saved.json().session.model, { reasoningEffort: '快速' });
+    assert.deepEqual(repo.getSessionModelRoute(id), { reasoningEffort: '快速' });
+    const endpoint = resolveNativeModelEndpoint(repo.getSessionModelRoute(id));
+    assert.equal(endpoint?.provider, 'effort-default', '只覆盖强度时仍用默认模型');
+    assert.equal(endpoint?.model, 'mixed');
+    assert.equal(endpoint?.reasoningEffort, '快速', '会话覆盖的思考强度要进入端点解析');
+
+    // 空对象 / 半截模型 / 非法档位都 400，且不破坏已保存的覆盖
+    for (const bad of [{}, { provider: '', model: '' }, { reasoningEffort: 'bad level' }]) {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/api/assistant/sessions/${id}`,
+        headers: auth(),
+        payload: { model: bad },
+      });
+      assert.equal(res.statusCode, 400, `model=${JSON.stringify(bad)} 应当 400`);
+    }
+    assert.deepEqual(repo.getSessionModelRoute(id), { reasoningEffort: '快速' });
+
+    // 清掉会话覆盖后回到默认模型 + 设置里的默认强度
+    const cleared = await app.inject({
+      method: 'PATCH',
+      url: `/api/assistant/sessions/${id}`,
+      headers: auth(),
+      payload: { model: null },
+    });
+    assert.equal(cleared.statusCode, 200);
+    assert.equal(cleared.json().session.model, null);
+    assert.equal(resolveNativeModelEndpoint(repo.getSessionModelRoute(id))?.reasoningEffort, '平衡');
+  } finally {
+    saveNativeModelsConfig(initial);
+  }
+});
