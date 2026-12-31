@@ -76,40 +76,92 @@ after(() => {
   fs.rmSync(temp, { recursive: true, force: true });
 });
 
-test('默认配置：跟随控制台默认模型，B站字幕优先', () => {
+test('默认配置：未单独设置提炼模型（跟随对话模型），B站字幕优先', () => {
   assert.deepEqual(getInboxDistillConfig(), {
     modelRoute: null,
     bilibiliStrategy: 'subtitle-first',
   });
 });
 
-test('保存与解析：忽略历史独立模型覆盖，只保留 B站提炼策略', () => {
-  const { changed, next } = applyInboxDistillConfigInput({
+test('保存与解析：modelRoute 持久化、只改策略不清掉模型、非法值忽略、null 清空', () => {
+  const first = applyInboxDistillConfigInput({
     modelRoute: { provider: 'anthropic-gw', model: 'claude-sonnet-4' },
     bilibiliStrategy: 'video-first',
   });
-  assert.equal(changed, true);
-  assert.deepEqual(next, {
-    modelRoute: null,
+  assert.equal(first.changed, true);
+  assert.deepEqual(first.next, {
+    modelRoute: { provider: 'anthropic-gw', model: 'claude-sonnet-4' },
     bilibiliStrategy: 'video-first',
   });
-  assert.deepEqual(getInboxDistillConfig(), next);
+  assert.deepEqual(getInboxDistillConfig(), first.next);
 
-  setInboxDistillConfig({ bilibiliStrategy: 'subtitle-first' });
+  // 只改 B站策略（设置页视频面板的保存路径）不能把收集箱默认模型冲掉
+  const strategyOnly = applyInboxDistillConfigInput({ bilibiliStrategy: 'subtitle-first' });
+  assert.deepEqual(strategyOnly.next, {
+    modelRoute: { provider: 'anthropic-gw', model: 'claude-sonnet-4' },
+    bilibiliStrategy: 'subtitle-first',
+  });
+
+  // 非法路由（只有 provider / 空模型）忽略，保持原值
+  const invalid = applyInboxDistillConfigInput({ modelRoute: { provider: 'anthropic-gw', model: '  ' } });
+  assert.equal(invalid.changed, false);
+  assert.deepEqual(getInboxDistillConfig().modelRoute, { provider: 'anthropic-gw', model: 'claude-sonnet-4' });
+
+  // null 显式清回「跟随对话模型」
+  const cleared = applyInboxDistillConfigInput({ modelRoute: null });
+  assert.deepEqual(cleared.next, {
+    modelRoute: null,
+    bilibiliStrategy: 'subtitle-first',
+  });
   assert.equal(getInboxDistillConfig().modelRoute, null);
-  assert.equal(getInboxDistillConfig().bilibiliStrategy, 'subtitle-first');
 });
 
-test('inboxEditorCandidates：统一跟随内置 Agent 控制台默认模型，不受历史 modelRoute 影响', () => {
+test('resolveModelRouteConfig：旧 DSH 配置文件解析保持可用', () => {
   seedDshModels();
   const custom = resolveModelRouteConfig({ provider: 'anthropic-gw', model: 'claude-sonnet-4' }, { home: dshHome, env: {} });
   assert.equal(custom?.model, 'claude-sonnet-4');
   assert.equal(custom?.api, 'anthropic-messages');
   assert.equal(custom?.apiKey, 'sk-claude-test');
+});
 
-  setInboxDistillConfig({ modelRoute: { provider: 'anthropic-gw', model: 'claude-sonnet-4' } });
-  const chain = inboxEditorCandidates({ home: dshHome, env: {}, fallback: {} });
-  assert.equal(chain.length, 1);
-  assert.equal(chain[0].label, '控制台默认模型');
-  assert.equal(chain[0].config.model, 'deepseek-flash');
+test('inboxEditorCandidates：配置了收集箱默认模型时优先用它；未配置时交给控制台默认模型', async () => {
+  const { getNativeModelsConfig, saveNativeModelsConfig } = await import('../assistant/nativeConfig.js');
+  const initial = getNativeModelsConfig();
+  try {
+    saveNativeModelsConfig({
+      ...initial,
+      official: {
+        ...initial.official,
+        models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', inputModalities: ['text'] }],
+      },
+      providers: {
+        'anthropic-gw': {
+          displayName: 'Claude 网关',
+          api: 'anthropic-messages',
+          baseURL: 'https://claude.example/v1',
+          apiKeyEnv: 'ANTHROPIC_GW_API_KEY',
+          models: [{ id: 'claude-sonnet-4', name: 'Claude Sonnet', input: ['text'] }],
+        },
+      },
+      default: { provider: 'deepseek-official', model: 'deepseek-flash' },
+      keys: { DEEPSEEK_API_KEY: 'sk-ds-test', ANTHROPIC_GW_API_KEY: 'sk-claude-test' },
+    });
+
+    setInboxDistillConfig({ modelRoute: null });
+    const fallback = inboxEditorCandidates({ env: {}, fallback: {} });
+    assert.equal(fallback[0].config.model, 'deepseek-flash');
+    assert.equal(fallback[0].label, '控制台默认模型');
+
+    setInboxDistillConfig({ modelRoute: { provider: 'anthropic-gw', model: 'claude-sonnet-4' } });
+    const chain = inboxEditorCandidates({ env: {}, fallback: {} });
+    assert.equal(chain[0].label, '指定模型');
+    assert.equal(chain[0].config.model, 'claude-sonnet-4');
+    assert.equal(chain[0].config.api, 'anthropic-messages');
+    assert.equal(chain[0].config.apiKey, 'sk-claude-test');
+    assert.equal(chain[0].config.baseUrl, 'https://claude.example/v1');
+    assert.ok(chain.some((item) => item.config.model === 'deepseek-flash'), '控制台默认模型仍作为后续候选保留');
+  } finally {
+    saveNativeModelsConfig(initial);
+    setInboxDistillConfig({ modelRoute: null });
+  }
 });

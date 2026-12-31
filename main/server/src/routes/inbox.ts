@@ -25,6 +25,8 @@ import {
   applyInboxDistillConfigInput,
   getInboxDistillConfig,
   INBOX_DISTILL_CONFIG_KEY,
+  normalizeInboxModelRoute,
+  type InboxModelRoute,
 } from '../lib/inboxConfig.js';
 import { chatModelsPayload } from '../assistant/chatModels.js';
 import { stampPreference } from '../sync/preferences.js';
@@ -569,11 +571,24 @@ export async function inboxRoutes(app: FastifyInstance) {
   });
 
   /**
+   * 单次提炼请求里的模型覆盖（可选）：`modelRoute: { provider, model }`。
+   * 未提供 → undefined（按收集箱默认配置走）；提供了但非法 → null（调用方回 400）。
+   */
+  function parseRequestModelRoute(body: Record<string, unknown>): InboxModelRoute | null | undefined {
+    if (body.modelRoute === undefined) return undefined;
+    return normalizeInboxModelRoute(body.modelRoute);
+  }
+
+  /**
    * 收集箱统一提炼入口：自动把内置 Skill（inbox-semantic-to-md）与原件/链接推送给内置 Agent。
    * 同一份文件正在提炼时复用当前 Agent 会话；完成后再次点击会新建会话重跑。
    */
   app.post('/api/inbox/convert', async (req, reply) => {
-    const body = (req.body || {}) as { paths?: string[]; all?: boolean };
+    const body = (req.body || {}) as { paths?: string[]; all?: boolean; modelRoute?: unknown };
+    const modelRoute = parseRequestModelRoute({ modelRoute: body.modelRoute });
+    if (modelRoute === null) {
+      return reply.code(400).send({ error: '模型路由无效：provider 与 model 需要同时提供非空字符串' });
+    }
     const [
       { listInboxItems },
       { convertCapability, capabilityHint },
@@ -604,7 +619,7 @@ export async function inboxRoutes(app: FastifyInstance) {
         continue;
       }
       try {
-        const task = createInboxAgentTask(rel);
+        const task = createInboxAgentTask(rel, modelRoute ? { modelRoute } : {});
         queued.push({ path: rel, jobId: 0, sessionId: task.sessionId, runId: task.runId });
       } catch (error: any) {
         if (error instanceof InboxAgentTaskError && error.status === 409) {
@@ -624,13 +639,17 @@ export async function inboxRoutes(app: FastifyInstance) {
    * 只有 Agent 通道能读的格式。返回 sessionId 后前端打开对话抽屉即可接上事件流。
    */
   app.post('/api/inbox/agent-task', async (req, reply) => {
-    const { path: rel } = (req.body || {}) as { path?: unknown };
+    const { path: rel, modelRoute: rawModelRoute } = (req.body || {}) as { path?: unknown; modelRoute?: unknown };
     if (typeof rel !== 'string' || !rel.trim()) {
       return reply.code(400).send({ error: '缺少文件路径' });
     }
+    const modelRoute = parseRequestModelRoute({ modelRoute: rawModelRoute });
+    if (modelRoute === null) {
+      return reply.code(400).send({ error: '模型路由无效：provider 与 model 需要同时提供非空字符串' });
+    }
     try {
       const { createInboxAgentTask } = await import('../pipeline/inboxAgentTask.js');
-      return reply.code(202).send(createInboxAgentTask(rel));
+      return reply.code(202).send(createInboxAgentTask(rel, modelRoute ? { modelRoute } : {}));
     } catch (error: any) {
       return reply.code(Number(error?.status) || 400).send({ error: error?.message || '无法让 Agent 处理' });
     }

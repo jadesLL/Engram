@@ -4,6 +4,14 @@ import { api } from '../api';
 import { extractInboxLink } from '../lib/inboxLink';
 import { localRenderer, renderedPageForm } from '../lib/inboxRender';
 import { createCoalescedLoader } from '../lib/coalescedLoader';
+import { normalizeChatModelsPayload, type ChatModelRoute, type ChatModelsPayload } from '../lib/chatModel';
+import {
+  DEFAULT_INBOX_DISTILL_CONFIG,
+  inboxEffectiveModelRoute,
+  normalizeInboxDistillConfig,
+  type InboxDistillConfig,
+  type InboxModelRoute,
+} from '../lib/inboxDistillModel';
 
 /**
  * 收集箱：拖进来的文件先落在这里，属于「待整理 / 待转换」的暂存资产。
@@ -103,6 +111,57 @@ export const useInboxStore = defineStore('inbox', () => {
   const loaded = ref(false);
   const error = ref('');
   const uploading = ref<InboxUpload[]>([]);
+
+  /* ===== 收集箱提炼设置：默认提炼模型 + 视频引导 =====
+   * 读写 `/api/inbox/config`：模型目录与内置 Agent 控制台同一份（不重复配 Key），
+   * 选过的默认模型存在服务端（本机 SQLite + 设置同步），手机经中枢窄代理读写同一份。 */
+  const distillConfig = ref<InboxDistillConfig>({ ...DEFAULT_INBOX_DISTILL_CONFIG });
+  const chatModels = ref<ChatModelsPayload | null>(null);
+  const distillConfigLoaded = ref(false);
+  const savingDistillModel = ref(false);
+  let distillConfigPromise: Promise<void> | null = null;
+
+  /** 当前生效的收集箱提炼模型：收集箱默认模型 → 对话输入区全局记住的模型 → 控制台默认模型 */
+  const distillModel = computed<ChatModelRoute | null>(() =>
+    inboxEffectiveModelRoute(chatModels.value, distillConfig.value.modelRoute),
+  );
+
+  /** 读取收集箱提炼设置（含模型目录）；失败静默保留已有值，不阻塞收集箱其它操作 */
+  async function loadDistillConfig(force = false): Promise<void> {
+    if (!force && distillConfigLoaded.value) return;
+    if (distillConfigPromise) return distillConfigPromise;
+    distillConfigPromise = (async () => {
+      try {
+        const { data } = await api.get('/api/inbox/config');
+        distillConfig.value = normalizeInboxDistillConfig(data?.config);
+        chatModels.value = normalizeChatModelsPayload(data?.models);
+        distillConfigLoaded.value = true;
+      } catch {
+        // 旧服务端 / 临时失败：保留已有状态；提炼时仍由服务端使用它自己的配置
+      } finally {
+        distillConfigPromise = null;
+      }
+    })();
+    return distillConfigPromise;
+  }
+
+  /** 保存收集箱默认提炼模型（null = 清回跟随对话模型）；失败回滚并抛出给调用方提示 */
+  async function saveDistillModel(route: InboxModelRoute | null): Promise<InboxDistillConfig> {
+    const previous = distillConfig.value;
+    const nextRoute = route ? { provider: route.provider, model: route.model } : null;
+    distillConfig.value = { ...previous, modelRoute: nextRoute };
+    savingDistillModel.value = true;
+    try {
+      const { data } = await api.put('/api/inbox/config', { config: { modelRoute: nextRoute } });
+      distillConfig.value = data?.config ? normalizeInboxDistillConfig(data.config) : distillConfig.value;
+      return distillConfig.value;
+    } catch (error) {
+      distillConfig.value = previous;
+      throw error;
+    } finally {
+      savingDistillModel.value = false;
+    }
+  }
 
   const pendingItems = computed(() => items.value.filter((item) => item.status === 'pending'));
   /** 还没入库的条目（待整理 + 已转换）：首页与图标栏只关心这些，已入库的不再占位 */
@@ -230,9 +289,14 @@ export const useInboxStore = defineStore('inbox', () => {
    * 排队转换：paths 指定文件，'all' 交给服务端自己挑可转项。
    * 转换是服务端队列在跑，这里拿到的只是「已受理」的回执，所以立刻刷新一次列表，
    * 让界面马上出现 converting 状态（后续进度由视图侧的轮询接手）。
+   * `modelRoute` 是本次提炼的模型覆盖（视频引导弹窗里选的模型）；不传按收集箱默认配置走。
    */
-  async function convert(paths: string[] | 'all'): Promise<InboxConversion> {
-    const body = paths === 'all' ? { all: true } : { paths };
+  async function convert(
+    paths: string[] | 'all',
+    options: { modelRoute?: InboxModelRoute } = {},
+  ): Promise<InboxConversion> {
+    const body: Record<string, unknown> = paths === 'all' ? { all: true } : { paths };
+    if (options.modelRoute) body.modelRoute = options.modelRoute;
     const { data } = await api.post('/api/inbox/convert', body);
     const result: InboxConversion = {
       queued: Array.isArray(data?.queued) ? data.queued : [],
@@ -257,8 +321,13 @@ export const useInboxStore = defineStore('inbox', () => {
    * 失败不包装错误：409（未配置模型凭据）/ 400（路径无效）/ 404（文件不存在）的
    * 响应体 `{ error }` 已是给人看的中文，由调用方直接展示。
    */
-  async function agentTask(path: string): Promise<InboxAgentTask> {
-    const { data } = await api.post('/api/inbox/agent-task', { path });
+  async function agentTask(
+    path: string,
+    options: { modelRoute?: InboxModelRoute } = {},
+  ): Promise<InboxAgentTask> {
+    const body: Record<string, unknown> = { path };
+    if (options.modelRoute) body.modelRoute = options.modelRoute;
+    const { data } = await api.post('/api/inbox/agent-task', body);
     const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
     if (!sessionId) throw new Error('服务端没有返回 Agent 会话');
     return {
@@ -291,6 +360,13 @@ export const useInboxStore = defineStore('inbox', () => {
     pendingItems,
     activeItems,
     activeCount,
+    distillConfig,
+    chatModels,
+    distillConfigLoaded,
+    savingDistillModel,
+    distillModel,
+    loadDistillConfig,
+    saveDistillModel,
     load,
     upload,
     uploadChatAttachments,

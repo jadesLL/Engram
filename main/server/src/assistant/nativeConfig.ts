@@ -692,6 +692,29 @@ export function modelReasoningEffortsForRoute(
 }
 
 /**
+ * 模型目录里该模型是否声明了视频输入能力（与 resolveForProvider 的判定口径一致）：
+ *  - 官方 DeepSeek 模型看 inputModalities（未声明按纯文本）；
+ *  - 自定义提供商模型显式声明 input 时以声明为准，未声明按模型名兜底推断。
+ */
+export function modelSupportsVideo(
+  models: SyncedAgentModelConfig,
+  providerId: string,
+  modelId: string,
+): boolean {
+  if (providerId === OFFICIAL_PROVIDER_ID || providerId === 'deepseek') {
+    const officialModels = models.official.models || DEFAULT_OFFICIAL_MODELS;
+    const meta = officialModels.find((m) => m.id === modelId);
+    const modalities = meta?.inputModalities || ['text'];
+    return modalities.includes('video');
+  }
+  const provider = models.providers[providerId];
+  if (!provider) return false;
+  const meta = provider.models.find((m) => m.id === modelId);
+  if (Array.isArray(meta?.input) && meta.input.length > 0) return meta.input.includes('video');
+  return inferVideoSupport(modelId, meta?.name);
+}
+
+/**
  * 解析当前生效的模型端点（按：显式指定会话模型 → 本机默认模型 → 官方 DeepSeek → 第一个有凭据的自定义提供商）。
  */
 export function resolveNativeModelEndpoint(

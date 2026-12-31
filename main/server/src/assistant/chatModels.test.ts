@@ -142,7 +142,48 @@ test('chatModelOptions 携带全局记忆 preference，运行时 runner 用全�
   const runnerSource = readFileSync(new URL('./runner.ts', import.meta.url), 'utf8');
   assert.match(
     runnerSource,
-    /sessionRow\?\.systemKey \? null : chatModelPreferenceRoute\(getChatModelPreference\(\)\)/,
-    '用户会话运行时必须读全局记忆偏好（系统会话才走控制台默认），不能再用 session.model_route 导致换会话就变',
+    /sessionRow\?\.systemKey[\s\S]{0,160}?contextModelRoute \?\? chatModelPreferenceRoute\(getChatModelPreference\(\)\)/,
+    '用户会话运行时必须读全局记忆偏好（系统会话才走控制台默认）；本轮上下文显式模型覆盖（收集箱提炼）优先于全局记忆',
+  );
+});
+
+test('模型目录暴露视频能力 supportsVideo：官方看 inputModalities，自定义看 input 声明并按模型名兜底', () => {
+  const payload = chatModelOptions(
+    config({
+      official: {
+        models: [
+          { id: 'deepseek-flash', name: 'DeepSeek Flash', inputModalities: ['text', 'image'] },
+          { id: 'deepseek-omni', name: 'DeepSeek Omni', inputModalities: ['text', 'image', 'video'] },
+        ],
+      },
+      providers: {
+        dashscope: {
+          displayName: 'DashScope',
+          models: [
+            { id: 'qwen3.8-omni-flash', name: 'Qwen Omni', input: ['text', 'image', 'video'] },
+            { id: 'qwen-plus', name: 'Qwen Plus', input: ['text'] },
+          ],
+        },
+        gateway: {
+          displayName: 'Gateway',
+          models: [
+            { id: 'gemini-2.5-pro', name: 'Gemini Pro' },
+            { id: 'plain-chat', name: 'Plain Chat' },
+          ],
+        },
+      },
+    }),
+    { provider: 'deepseek-official', model: 'deepseek-flash' },
+  );
+  assert.deepEqual(
+    payload.options.map((item) => [item.model, item.supportsVideo]),
+    [
+      ['deepseek-flash', false],
+      ['deepseek-omni', true],
+      ['qwen3.8-omni-flash', true],
+      ['qwen-plus', false],
+      ['gemini-2.5-pro', true],
+      ['plain-chat', false],
+    ],
   );
 });
