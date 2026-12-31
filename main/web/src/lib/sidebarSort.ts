@@ -21,6 +21,31 @@ export interface SidebarSortFieldMeta {
   defaultDir: SidebarSortDirection;
 }
 
+/**
+ * 侧栏列表默认排序：首次下载/首次打开即按「创建时间（倒序）」排列（最新创建的排在最前）。
+ * 用户主动选过其它排序后，以用户选择为最高优先级，跨软件更新、重启与端口变化都保持不变。
+ */
+export const DEFAULT_SIDEBAR_SORT_MODE: SidebarSortMode = 'created-desc';
+
+/** 参与持久化的四个排序分区（原始资料排序同时作用于文档/对话/灵感碎片）。 */
+export const SIDEBAR_SORT_STORAGE_KEYS = {
+  concept: 'sortConcept',
+  entity: 'sortEntity',
+  archived: 'sortArchived',
+  files: 'sortFiles',
+} as const;
+
+export type SidebarSortBucket = keyof typeof SIDEBAR_SORT_STORAGE_KEYS;
+export type SidebarSortPreferences = Record<SidebarSortBucket, SidebarSortMode>;
+export type SidebarSortPreferencesPatch = Partial<SidebarSortPreferences>;
+
+export interface SidebarSortStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+const SORT_BUCKETS: readonly SidebarSortBucket[] = ['concept', 'entity', 'archived', 'files'];
+
 export const SIDEBAR_SORT_FIELDS: readonly SidebarSortFieldMeta[] = [
   { key: 'name', label: '名称', defaultDir: 'asc' },
   { key: 'updated', label: '更新时间', defaultDir: 'desc' },
@@ -56,6 +81,140 @@ export function parseSidebarSortMode(mode: string): {
     default:
       return { field: 'name', dir: 'asc' };
   }
+}
+
+/** 是否为合法的侧栏排序模式字符串（防止 localStorage/服务端残留坏值让排序失效）。 */
+export function isSidebarSortMode(value: unknown): value is SidebarSortMode {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(SORT_LABELS, value);
+}
+
+export function normalizeSidebarSortMode(
+  value: unknown,
+  fallback: SidebarSortMode = DEFAULT_SIDEBAR_SORT_MODE
+): SidebarSortMode {
+  return isSidebarSortMode(value) ? value : fallback;
+}
+
+export function defaultSidebarSortPreferences(): SidebarSortPreferences {
+  return {
+    concept: DEFAULT_SIDEBAR_SORT_MODE,
+    entity: DEFAULT_SIDEBAR_SORT_MODE,
+    archived: DEFAULT_SIDEBAR_SORT_MODE,
+    files: DEFAULT_SIDEBAR_SORT_MODE,
+  };
+}
+
+/** 把任意部分排序偏好补全为完整四分区偏好：缺省/坏值一律落默认「创建时间倒序」。 */
+export function normalizeSidebarSortPreferences(
+  patch?: SidebarSortPreferencesPatch | null
+): SidebarSortPreferences {
+  const out = defaultSidebarSortPreferences();
+  if (!patch || typeof patch !== 'object') return out;
+  for (const key of SORT_BUCKETS) {
+    const v = patch[key];
+    if (isSidebarSortMode(v)) out[key] = v;
+  }
+  return out;
+}
+
+/**
+ * 解析服务端 `settings.sidebar_sort`（JSON 字符串或对象）。
+ * 只返回明确写过的合法字段，不填默认值——这样才能区分「用户主动选了」与「从未设置」。
+ */
+export function parseSidebarSortPreferences(raw: unknown): SidebarSortPreferencesPatch {
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (!text) return {};
+    try {
+      obj = JSON.parse(text);
+    } catch {
+      return {};
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const out: SidebarSortPreferencesPatch = {};
+  for (const key of SORT_BUCKETS) {
+    const v = (obj as Record<string, unknown>)[key];
+    if (isSidebarSortMode(v)) out[key] = v;
+  }
+  return out;
+}
+
+export function serializeSidebarSortPreferences(prefs: SidebarSortPreferences): string {
+  const full = normalizeSidebarSortPreferences(prefs);
+  return JSON.stringify({
+    concept: full.concept,
+    entity: full.entity,
+    archived: full.archived,
+    files: full.files,
+  });
+}
+
+/**
+ * 读 localStorage 里用户显式存过的排序（仅返回合法字段；兼容早期共用的 sortWiki）。
+ * 返回部分对象而非补全后的默认值：上层据此判断哪些字段需要从服务端补齐。
+ */
+export function readStoredSidebarSortPreferences(
+  storage?: SidebarSortStorageLike | null
+): SidebarSortPreferencesPatch {
+  const out: SidebarSortPreferencesPatch = {};
+  if (!storage) return out;
+  try {
+    const legacy = storage.getItem('sortWiki');
+    const legacyMode = isSidebarSortMode(legacy) ? legacy : undefined;
+    for (const key of SORT_BUCKETS) {
+      const raw = storage.getItem(SIDEBAR_SORT_STORAGE_KEYS[key]);
+      if (isSidebarSortMode(raw)) {
+        out[key] = raw;
+      } else if (key !== 'files' && legacyMode) {
+        out[key] = legacyMode;
+      }
+    }
+  } catch {
+    /* 隐私模式 / 禁用 localStorage：按无本地记录处理 */
+  }
+  return out;
+}
+
+export function writeStoredSidebarSortPreferences(
+  storage: SidebarSortStorageLike | null | undefined,
+  prefs: SidebarSortPreferences
+): void {
+  if (!storage) return;
+  const full = normalizeSidebarSortPreferences(prefs);
+  try {
+    for (const key of SORT_BUCKETS) {
+      storage.setItem(SIDEBAR_SORT_STORAGE_KEYS[key], full[key]);
+    }
+  } catch {
+    /* localStorage 不可用时仅靠内存与本地服务端数据库 */
+  }
+}
+
+/**
+ * 合并服务端持久化偏好与本机 localStorage 记录：
+ * - 服务端已保存的字段优先级最高：更新软件后即使端口回退（18180→18181）或换了来源导致
+ *   localStorage 读不到，也能从本机服务端数据库（wiki.db）恢复原排序；
+ * - 服务端没写过的字段，若本机 localStorage 里有用户以前亲手选的值（老版本只存 localStorage），
+ *   就继承并回写到服务端完成迁移；两边都没有则回落默认「创建时间倒序」。
+ */
+export function resolveSidebarSortPreferences(
+  serverRaw: unknown,
+  local: SidebarSortPreferencesPatch
+): { preferences: SidebarSortPreferences; needsServerSync: boolean } {
+  const server = parseSidebarSortPreferences(serverRaw);
+  const preferences = defaultSidebarSortPreferences();
+  let needsServerSync = false;
+  for (const key of SORT_BUCKETS) {
+    if (server[key] !== undefined) {
+      preferences[key] = server[key]!;
+    } else if (local[key] !== undefined) {
+      preferences[key] = local[key]!;
+      needsServerSync = true;
+    }
+  }
+  return { preferences, needsServerSync };
 }
 
 /**

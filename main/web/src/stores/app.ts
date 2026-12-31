@@ -9,6 +9,14 @@ import {
 import { clampContentWidthRatio } from '../lib/contentWidth';
 import { defaultDrawerWidth } from '../lib/chatDrawer';
 import {
+  type SidebarSortPreferencesPatch,
+  normalizeSidebarSortPreferences,
+  readStoredSidebarSortPreferences,
+  resolveSidebarSortPreferences,
+  serializeSidebarSortPreferences,
+  writeStoredSidebarSortPreferences,
+} from '../lib/sidebarSort';
+import {
   pushTrail,
   settleTrail,
   takeTrailBack,
@@ -125,6 +133,16 @@ export const useAppStore = defineStore('app', {
        * 开关存服务端设置（show_ai_workspace），多端一致。
        */
       showAiWorkspace: false,
+      /**
+       * 侧栏四个分区（概念/实体/归档/原始资料）的排序方式。
+       * 首次打开默认「创建时间倒序」（created-desc）；用户选过的排序持久化在服务端设置
+       * （settings.sidebar_sort，落数据目录的 SQLite，随软件更新保留）并镜像 localStorage
+       * （首屏即时绘制用）。localStorage 按「域名+端口」隔离，源码更新端口回退或换访问地址时
+       * 读不到也不丢，会从服务端恢复用户所选项（用户主动选择优先级最高）。
+       */
+      sidebarSort: normalizeSidebarSortPreferences(readStoredSidebarSortPreferences(localStorage)),
+      /** 本机用户对排序的修改代数：防止在途 GET /api/settings 的旧响应覆盖刚点选的新排序 */
+      sidebarSortRevision: 0,
     };
   },
   actions: {
@@ -196,6 +214,7 @@ export const useAppStore = defineStore('app', {
     },
     /** 读一次界面偏好（服务端设置 show_ai_workspace：'1' 才显示 AI 工作区） */
     async loadUiPreferences() {
+      const sortRevAtRequest = this.sidebarSortRevision;
       try {
         const { data } = await api.get('/api/settings');
         this.showAiWorkspace = data?.settings?.show_ai_workspace === '1';
@@ -203,9 +222,38 @@ export const useAppStore = defineStore('app', {
         if (['system', 'light', 'dark'].includes(theme)) { this.theme = theme; this.applyTheme(); }
         const mode = data?.settings?.editor_mode;
         if (mode === 'ir' || mode === 'sv') { this.editorMode = mode; localStorage.setItem('editorMode', mode); }
+        // 只有返回了 sidebar_sort 字符串的后端才支持落库这项偏好（旧后端/鸿蒙本地接口会忽略它，
+        // 此时保留 localStorage 记忆，不反复尝试写服务端）。
+        if (typeof data?.settings?.sidebar_sort === 'string' && sortRevAtRequest === this.sidebarSortRevision) {
+          const local = readStoredSidebarSortPreferences(localStorage);
+          const { preferences, needsServerSync } = resolveSidebarSortPreferences(
+            data.settings.sidebar_sort,
+            local
+          );
+          if (serializeSidebarSortPreferences(preferences) !== serializeSidebarSortPreferences(this.sidebarSort)) {
+            this.sidebarSort = preferences;
+            writeStoredSidebarSortPreferences(localStorage, preferences);
+          }
+          if (needsServerSync) {
+            void api.put('/api/settings', { sidebar_sort: serializeSidebarSortPreferences(preferences) }).catch(() => {});
+          }
+        }
       } catch {
         /* 未登录或旧服务端：保持默认隐藏 */
       }
+    },
+    /** 保存侧栏排序：先改内存与 localStorage 立即生效，再写服务端 settings 持久化（跨软件更新不丢） */
+    setSidebarSort(patch: SidebarSortPreferencesPatch) {
+      const next = normalizeSidebarSortPreferences({ ...this.sidebarSort, ...patch });
+      const nextText = serializeSidebarSortPreferences(next);
+      if (nextText === serializeSidebarSortPreferences(this.sidebarSort)) {
+        writeStoredSidebarSortPreferences(localStorage, next);
+        return;
+      }
+      this.sidebarSort = next;
+      this.sidebarSortRevision += 1;
+      writeStoredSidebarSortPreferences(localStorage, next);
+      void api.put('/api/settings', { sidebar_sort: nextText }).catch(() => {});
     },
     /** 切换「AI 工作区」显示：先本地生效再写服务端，失败回滚（界面与设置项不会各说各话） */
     async setShowAiWorkspace(on: boolean) {

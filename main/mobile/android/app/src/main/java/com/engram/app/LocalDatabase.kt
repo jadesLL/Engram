@@ -1597,6 +1597,7 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
         .put("home_layout", setting("home_layout") ?: "")
         .put("theme", setting("theme") ?: "")
         .put("editor_mode", setting("editor_mode") ?: "")
+        .put("sidebar_sort", setting("sidebar_sort") ?: "")
 
     /** 页面图片资产数（assets/<pageId>/ 下的文件数）：侧栏「查看引用图片」按它决定入口是否可点 */
     fun assetCount(pageId: String): Int = File(brain, "assets/$pageId").listFiles()?.count { it.isFile } ?: 0
