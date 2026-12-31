@@ -79,6 +79,8 @@ export interface OfficialProviderPayload {
   };
   models: OfficialModelEntry[];
   maxTokens: number;
+  /** 官方 DeepSeek 提供商是否参与多端同步（缺省 / true = 同步；false = 仅本机保留） */
+  sync?: boolean;
   revision: number;
 }
 
@@ -96,6 +98,8 @@ export interface CustomProviderPayload {
   baseURL: string;
   apiKeyConfigured: boolean;
   models: CustomProviderModelEntry[];
+  /** 整个提供商是否参与多端同步（缺省 / true = 同步；false = 仅本机保留） */
+  sync?: boolean;
   revision: number;
 }
 
@@ -131,6 +135,8 @@ export interface UpdateOfficialModelsBody {
   baseURL?: string;
   models?: OfficialModelEntry[];
   maxTokens?: number;
+  /** 是否参与多端同步；不传时沿用本机已有选择（新客户端传显式 boolean） */
+  sync?: boolean;
   /** 乐观锁版本；不传时服务端按当前 revision 写（首启只填 Key 时不必先读一次模型目录） */
   expectedRevision?: number;
 }
@@ -142,6 +148,8 @@ export interface UpsertProviderBody {
   models: CustomProviderModelEntry[];
   apiKey?: string;
   clearApiKey?: boolean;
+  /** 整个提供商是否参与多端同步；不传时沿用已有选择（新提供商默认同步） */
+  sync?: boolean;
   expectedRevision?: number;
 }
 

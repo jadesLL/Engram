@@ -105,7 +105,8 @@ import AdvancedPanel from '../components/agentConsole/AdvancedPanel.vue';
 import ModelsPanel from '../components/agentConsole/ModelsPanel.vue';
 import PluginsPanel from '../components/agentConsole/PluginsPanel.vue';
 import { notify } from '../lib/notify';
-import { useRuntimeCapabilities } from '../lib/capabilities';
+import { isLocalShellRuntime, useRuntimeCapabilities } from '../lib/capabilities';
+import { openPageStream } from '../lib/events';
 import {
   errorMessage,
   getAdvanced,
@@ -154,6 +155,7 @@ const TABS: ConsoleTab[] = [
 
 const router = useRouter();
 const { capabilities, load: loadCapabilities } = useRuntimeCapabilities();
+let closeModelStream: (() => void) | null = null;
 
 /**
  * 页面滚动接管（2026-10-24 报「顶栏和左侧分组被滚走、只剩右列内容」的修复）。
@@ -357,6 +359,14 @@ onMounted(async () => {
     return;
   }
   await loadStatus();
+  // 多端同步：别端取消某模型同步或更新模型配置后自动刷新模型面板（本机不同步的模型由服务端保留）。
+  // 手机的本地 API 与 WebView 同进程，没有常驻 SSE（与 SpeechInputPanel / Home 口径一致），跳过订阅。
+  if (!isLocalShellRuntime(capabilities.value.runtime)) {
+    closeModelStream = openPageStream((ev) => {
+      if (ev.type !== 'settings-changed' || ev.key !== 'agent_model_config') return;
+      reloadSection('models');
+    });
+  }
 });
 
 // keep-alive 场景（页面被缓存后再次进入）也要重新接管外层滚动
@@ -371,6 +381,8 @@ onDeactivated(() => {
 onBeforeUnmount(() => {
   desktopMedia?.removeEventListener('change', applyPageScrollLock);
   desktopMedia = null;
+  closeModelStream?.();
+  closeModelStream = null;
   unlockPageScroll();
 });
 </script>
