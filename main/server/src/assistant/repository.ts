@@ -1227,7 +1227,8 @@ export function snapshot(sessionId: string): Snapshot | null {
   const session = getSession(sessionId);
   if (!session) return null;
   const messages = (db
-    .prepare(`SELECT * FROM assistant_messages WHERE session_id = ? ORDER BY created_at`)
+    // 同一毫秒内落库的「总结正文 + 结果卡」按写入顺序排，避免卡片跑到总结前面
+    .prepare(`SELECT * FROM assistant_messages WHERE session_id = ? ORDER BY created_at, rowid`)
     .all(sessionId) as any[]).map(toMessage);
   return {
     session,

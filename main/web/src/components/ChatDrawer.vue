@@ -61,7 +61,7 @@
            停止就挂在胶囊右边——输入框右下角固定留给「发送」，运行中照样能发消息 -->
       <span v-if="liveRun" class="head-live">
         <AppSpinner :size="11" />
-        <span class="head-live-text">{{ liveConversionRun ? '转换中' : '回复中' }} <LiveDuration :from="liveRun?.createdAt" /></span>
+        <span class="head-live-text">{{ liveConversionRun ? '转换中' : liveInboxDistillRun ? '提炼中' : '回复中' }} <LiveDuration :from="liveRun?.createdAt" /></span>
         <span v-if="queuedCount" class="head-live-queued">排队 {{ queuedCount }}</span>
       </span>
       <span v-else-if="conversionActive" class="head-live">
@@ -177,55 +177,73 @@
           <div v-if="index > 0 && startsNewRun(timeline, index)" class="run-sep" aria-hidden="true" />
 
           <div v-if="item.kind === 'message'" class="entry" :class="item.role">
-            <div class="entry-head" :class="{ 'no-name': !showName(index) }">
+            <div
+              v-if="!inboxDistillResultOf(item.message)"
+              class="entry-head"
+              :class="{ 'no-name': !showName(index) }"
+            >
               <template v-if="showName(index)">
                 <span class="entry-avatar"><Icon :name="item.role === 'user' ? 'user' : 'ai'" :size="11" /></span>
                 <span class="entry-name">{{ item.role === 'user' ? '你' : agentName }}</span>
               </template>
               <button
-                v-if="item.role === 'assistant' && item.message.content"
+                v-if="item.role === 'assistant' && item.message.content && !inboxDistillResultOf(item.message)"
                 class="text-action"
                 type="button"
                 @click="copy(item.message.content)"
               >复制</button>
             </div>
-            <div v-if="item.role === 'user'" class="entry-user">
-              <!-- 这条消息引用的知识库文件（Wiki 页面 / 原始资料）：整份交给 Agent 读，metadata 里留路径 -->
-              <div v-if="messageLibraryFiles(item.message).length" class="entry-attachments">
-                <span
-                  v-for="file in messageLibraryFiles(item.message)"
-                  :key="`library-${file.path}`"
-                  class="entry-attachment library"
-                  v-tooltip="libraryFileTip(file)"
-                >
-                  <Icon :name="file.kind === 'page' ? 'pages' : 'file'" :size="11" />
-                  {{ file.name || file.path }}
+            <template v-if="item.role === 'user'">
+              <!-- 收集箱提炼：把硬邦邦的长提示词包装成一张任务卡（状态跟随这一轮 run） -->
+              <InboxDistillRequestCard
+                v-if="inboxDistillRequestOf(item.message)"
+                :message="item.message"
+              />
+              <div v-else class="entry-user">
+                <!-- 这条消息引用的知识库文件（Wiki 页面 / 原始资料）：整份交给 Agent 读，metadata 里留路径 -->
+                <div v-if="messageLibraryFiles(item.message).length" class="entry-attachments">
+                  <span
+                    v-for="file in messageLibraryFiles(item.message)"
+                    :key="`library-${file.path}`"
+                    class="entry-attachment library"
+                    v-tooltip="libraryFileTip(file)"
+                  >
+                    <Icon :name="file.kind === 'page' ? 'pages' : 'file'" :size="11" />
+                    {{ file.name || file.path }}
+                  </span>
+                </div>
+                <!-- 这条消息附带的文件（对话附件 / 收集箱）：路径清单随消息落 metadata，刷新/多端同步后照样画得出来 -->
+                <div v-if="messageInboxFiles(item.message).length" class="entry-attachments">
+                  <span
+                    v-for="file in messageInboxFiles(item.message)"
+                    :key="file.path"
+                    class="entry-attachment"
+                    v-tooltip="attachmentTip(file)"
+                  >
+                    <Icon :name="attachmentIcon(file)" :size="11" />
+                    {{ file.name || file.path }}
+                  </span>
+                </div>
+                <div class="entry-plain md-body" v-html="renderEntry(`${item.key}:msg`, item.message.content)" />
+                <!-- 排队中：这轮还没轮到它（前一轮收口后自动接着回复），标出来免得用户以为卡住了 -->
+                <span v-if="isQueuedMessage(item.message)" class="queued-chip">
+                  <AppSpinner :size="10" />
+                  排队中 · 当前这轮跑完自动接着回复
                 </span>
               </div>
-              <!-- 这条消息附带的文件（对话附件 / 收集箱）：路径清单随消息落 metadata，刷新/多端同步后照样画得出来 -->
-              <div v-if="messageInboxFiles(item.message).length" class="entry-attachments">
-                <span
-                  v-for="file in messageInboxFiles(item.message)"
-                  :key="file.path"
-                  class="entry-attachment"
-                  v-tooltip="attachmentTip(file)"
-                >
-                  <Icon :name="attachmentIcon(file)" :size="11" />
-                  {{ file.name || file.path }}
-                </span>
-              </div>
-              <div class="entry-plain md-body" v-html="renderEntry(`${item.key}:msg`, item.message.content)" />
-              <!-- 排队中：这轮还没轮到它（前一轮收口后自动接着回复），标出来免得用户以为卡住了 -->
-              <span v-if="isQueuedMessage(item.message)" class="queued-chip">
-                <AppSpinner :size="10" />
-                排队中 · 当前这轮跑完自动接着回复
-              </span>
-            </div>
-            <div
-              v-else-if="item.message.content"
-              class="entry-markdown md-body"
-              v-html="renderEntry(`${item.key}:msg`, item.message.content)"
-            />
+            </template>
+            <template v-else>
+              <!-- 收集箱提炼结果：Agent 发给用户的卡片（一键入库 / 查看原文 / 查看提炼稿） -->
+              <InboxDistillResultCard
+                v-if="inboxDistillResultOf(item.message)"
+                :message="item.message"
+              />
+              <div
+                v-else-if="item.message.content"
+                class="entry-markdown md-body"
+                v-html="renderEntry(`${item.key}:msg`, item.message.content)"
+              />
+            </template>
             <span v-if="streamingKey === item.key" class="cursor">▍</span>
           </div>
 
@@ -368,7 +386,7 @@
           @click="chat.retry(terminalRun.id)"
         >重试</button>
         <button
-          v-if="terminalRun.status === 'completed' && !isConversionRun(terminalRun)"
+          v-if="terminalRun.status === 'completed' && !isConversionRun(terminalRun) && !isInboxDistillRun(terminalRun)"
           class="btn small"
           type="button"
           @click="ingest"
@@ -393,7 +411,7 @@
       <!-- 常驻运行状态：只要这一轮还在跑就贴在转录区底部（滚到哪都看得见），收口即消失 -->
       <div v-if="liveRun" class="run-live" role="status" aria-live="polite">
         <AppSpinner :size="13" />
-        <b class="run-live-title">{{ liveConversionRun ? '收集箱正在转换' : `${agentName} 正在回复` }}</b>
+        <b class="run-live-title">{{ liveConversionRun ? '收集箱正在转换' : liveInboxDistillRun ? '收集箱正在提炼' : `${agentName} 正在回复` }}</b>
         <span class="run-live-detail">{{ liveDetail }}</span>
         <!-- 缓存命中率：每一步（一次模型请求）结束都会随快照刷新，跑动中就能看到往上走 -->
         <span v-if="liveUsageText" class="run-live-usage" v-tooltip="liveUsageTip">{{ liveUsageText }}</span>
@@ -715,6 +733,8 @@ import AppSpinner from './ui/AppSpinner.vue';
 import LiveDuration from './ui/LiveDuration.vue';
 import InboxFilePicker from './InboxFilePicker.vue';
 import LibraryFilePicker from './LibraryFilePicker.vue';
+import InboxDistillRequestCard from './InboxDistillRequestCard.vue';
+import InboxDistillResultCard from './InboxDistillResultCard.vue';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
 import {
@@ -785,6 +805,7 @@ import {
   startsNewRun,
   toolCallSummary,
 } from '../lib/chatTimeline';
+import { inboxDistillRequestOf, inboxDistillResultOf } from '../lib/inboxDistillCard';
 import { chatSuggestions } from '../lib/chatSuggestions';
 import { isStuckToBottom, shouldShowJumpToBottom } from '../lib/chatScroll';
 import { formatDuration, formatSessionTime } from '../lib/chatTime';
@@ -1349,6 +1370,18 @@ function isConversionRun(run: ChatRun | null): boolean {
 }
 /** 当前正在 SSE 流式运行的收集箱转换轮次（无需轮询） */
 const liveConversionRun = computed(() => isConversionRun(chat.currentRun));
+/**
+ * 收集箱提炼轮次（统一到内置 Agent 后的真实对话轮，不再是旧独立队列任务）：
+ * 只用来改状态文案与隐藏「沉淀对话到原始资料」入口，不拦输入框（仍然可以追问、排队）。
+ */
+function isInboxDistillRun(run: ChatRun | null): boolean {
+  if (!run) return false;
+  return chat.messages.some(
+    (message) => message.runId === run.id
+      && (Boolean(inboxDistillRequestOf(message)) || Boolean(inboxDistillResultOf(message))),
+  );
+}
+const liveInboxDistillRun = computed(() => isInboxDistillRun(chat.currentRun));
 /** 兼容旧会话（没有 assistant_runs 记录的在途转换任务），仅此时才启用低频轮询兜底 */
 const legacyConversionActive = computed(() =>
   conversionSession.value && Boolean(chat.snapshot?.session.running) && !chat.currentRun
@@ -1359,7 +1392,10 @@ const conversionActive = computed(() => liveConversionRun.value || legacyConvers
 const composerPlaceholder = computed(() => {
   if (conversionActive.value) return '转换完成后可继续在此对话';
   const keys = touchPointer.value ? '' : '（Enter 发送，Shift+Enter 换行）';
-  if (chat.currentRun) return `正在回复…可以继续输入，发送后会排队，等这轮跑完自动接着回复${keys}`;
+  if (chat.currentRun) {
+    const verb = liveInboxDistillRun.value ? '正在提炼' : '正在回复';
+    return `${verb}…可以继续输入，发送后会排队，等这轮跑完自动接着回复${keys}`;
+  }
   return `问点什么，或让我整理知识库${keys}`;
 });
 const conversionDetail = computed(() => {
@@ -2039,6 +2075,8 @@ onMounted(() => {
   sync.subscribe();
   // 首启引导：没配模型时在输入区上方给一个只填 Key 的入口（不阻塞已有会话的浏览）
   void loadAgentStatus();
+  // 卡片里的收集箱状态（是否已入库等）以最新列表为准；合并加载器会对在途请求去重
+  void inbox.load();
   // 首次打开时抽屉是随开关一起挂载的，上面那个 watch 不会触发，这里补一次初始化 + 聚焦。
   // 嵌入形态（全屏 Agent 页）同理：宿主页不置 chatDrawerOpen（置了会让 Home 再挂一只真抽屉），
   // 所以这里按 props 判定，否则全屏页会是空白转录。
@@ -2051,6 +2089,15 @@ onMounted(() => {
     });
   }
 });
+
+// 一轮收口后刷新收集箱列表：提炼产物落盘即可拿到 converted / derivedPath，请求卡与结果卡不必等页面切换
+watch(
+  () => chat.latestRun?.status,
+  (status, prev) => {
+    if (!status || status === prev) return;
+    if (['completed', 'failed', 'cancelled', 'interrupted'].includes(status)) void inbox.load();
+  }
+);
 
 onUnmounted(() => {
   if (conversionPollTimer !== undefined) window.clearInterval(conversionPollTimer);

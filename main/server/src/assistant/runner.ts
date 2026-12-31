@@ -180,9 +180,14 @@ function libraryFilesMetadata(context?: InterfaceContext): Record<string, unknow
 }
 
 function userMessageMetadata(context?: InterfaceContext): Record<string, unknown> | undefined {
+  const inboxDistillPath = typeof context?.inboxDistillPath === 'string'
+    ? context.inboxDistillPath.trim()
+    : '';
   const metadata = {
     ...(inboxFilesMetadata(context) || {}),
     ...(libraryFilesMetadata(context) || {}),
+    // 收集箱提炼轮次的用户消息：界面据此把那条硬邦邦的长提示词画成「收集箱提炼」任务卡
+    ...(inboxDistillPath ? { inboxDistillPath } : {}),
   };
   return Object.keys(metadata).length ? metadata : undefined;
 }
@@ -385,14 +390,28 @@ function beginRun(input: {
 
     const lastId = getRun(run.id)?.assistantMessageId;
     const last = lastId ? getMessage(lastId) : undefined;
+    // 收集箱提炼成功且产物已落盘：在回复末尾补一条由 Agent 发出的结果卡
+    const ctx = runContext(run.id);
+    const distillPath = typeof ctx?.inboxDistillPath === 'string' ? ctx.inboxDistillPath.trim() : '';
+    let distillCard: import('./inboxDistillCard.js').InboxDistillResultCardData | null = null;
+    if (ok && distillPath) {
+      try {
+        const { buildInboxDistillResultCard } = await import('./inboxDistillCard.js');
+        distillCard = buildInboxDistillResultCard(distillPath);
+      } catch (error) {
+        console.warn('[assistant] 生成收集箱提炼结果卡失败', error);
+      }
+    }
     if (!last?.content.trim()) {
-      const fallback = !ok
-        ? cancelled
-          ? '（已停止）'
-          : `运行失败：${briefError(error)}`
-        : turnReason && turnReason !== 'stop' && turnReason !== 'end_turn' && turnReason !== 'completed'
-          ? `本轮没有产出内容（结束原因：${turnReason}）——请到 设置 → Agent 与自动化 → 内置 Agent 控制台 检查模型配置或额度。`
-          : '（本轮没有产出内容）';
+      const fallback = distillCard
+        ? `提炼产物已就绪：《${distillCard.title}》，见下方结果卡片。`
+        : !ok
+          ? cancelled
+            ? '（已停止）'
+            : `运行失败：${briefError(error)}`
+          : turnReason && turnReason !== 'stop' && turnReason !== 'end_turn' && turnReason !== 'completed'
+            ? `本轮没有产出内容（结束原因：${turnReason}）——请到 设置 → Agent 与自动化 → 内置 Agent 控制台 检查模型配置或额度。`
+            : '（本轮没有产出内容）';
       if (last) setMessageContent(last.id, fallback);
       else {
         const message = insertMessage({
@@ -403,6 +422,15 @@ function beginRun(input: {
         });
         updateRun(run.id, { assistantMessageId: message.id });
       }
+    }
+    if (distillCard) {
+      insertMessage({
+        sessionId: input.sessionId,
+        runId: run.id,
+        role: 'assistant',
+        content: `收集箱提炼完成：《${distillCard.title}》。可在卡片中一键入库、查看原文或查看提炼稿。`,
+        metadata: { card: distillCard },
+      });
     }
 
     if (ok && namingTask) {
@@ -420,9 +448,8 @@ function beginRun(input: {
     touchSession(input.sessionId);
     recordSessionChange(input.sessionId);
     clearRun(run.id);
-    const ctx = runContext(run.id);
-    if (typeof ctx?.inboxDistillPath === 'string' && ctx.inboxDistillPath.trim()) {
-      emit('file-changed', { path: ctx.inboxDistillPath.trim() });
+    if (distillPath) {
+      emit('file-changed', { path: distillPath });
     }
   }
 
