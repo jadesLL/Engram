@@ -49,10 +49,11 @@ test('设置目录：展开提示、父项降级与 0fr 展开', () => {
     /:inert="activeDomain === domain\.id \? undefined : true"/,
     '收起的二级目录没有 inert：Tab 会落到看不见的按钮上',
   );
+  // 2026-12-31 用户反馈回改：父项和子项不能同时铺两块蓝底（叠出阶梯缺口）
   assert.match(
     ruleBody(css, '.settings-nav-domain.is-expanded .settings-nav-item.active'),
-    /background:\s*var\(--accent-soft\)/,
-    '展开后父项没有轻洗底：用户看不出当前所在的大类',
+    /background:\s*transparent/,
+    '展开后父项不应再铺选中底色：整块蓝底只留给当前子项，避免双胶囊叠块',
   );
   assert.match(
     ruleBody(css, '.settings-nav-sub-wrap'),
@@ -81,6 +82,11 @@ test('设置目录：展开提示、父项降级与 0fr 展开', () => {
     '二级项选中缺少淡蓝洗底',
   );
   assert.doesNotMatch(css, /\.settings-nav-subitem::before/, '二级项又加回竖条：与洗底选中叠加成两套信号');
+  assert.match(
+    ruleBody(css, '.settings-nav-domain.is-expanded .settings-nav-sub-wrap'),
+    /margin-top:\s*4px/,
+    '父项与二级列表之间缺少呼吸间距：父子贴太近会读成上下连块',
+  );
 });
 
 test('分段控件恢复浅灰轨道 + 白底选中块（2026-12-31 用户确认原型）', () => {

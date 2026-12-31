@@ -144,28 +144,37 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.settings-nav-item.active .settings-nav-meta { color: var(--accent-text); }
+/* 行尾状态（已登录 / 浅色）保持弱灰说明色：选中蓝底只出现在当前子项上，行尾不跟着变蓝 */
+.settings-nav-item.active .settings-nav-meta { color: var(--text-faint); }
 .settings-nav-item:hover {
   background: var(--bg-hover);
   color: var(--text);
 }
 /*
- * 2026-12-31 选中态回改「淡蓝洗底」：细空心环与键盘焦点框分不清，
- * 改用与搜索弹层一致的 --accent-soft 洗底 + --accent-text 文字（用户对原型确认）。
+ * 选中态（2026-12-31 第二轮回改）：一级与二级绝不同时铺两块蓝底。
+ * 展开的大类是「分组头」——透明底、墨色加粗、小蓝图标提示所在类；
+ * 整块淡蓝洗底只给当前选中的二级子项，全屏只有一枚选中胶囊。
  */
 .settings-nav-item.active {
-  background: var(--accent-soft);
+  background: transparent;
   border-color: transparent;
   box-shadow: none;
-  color: var(--accent-text);
+  color: var(--text);
   font-weight: 600;
 }
-/* 展开后父项保留轻洗底标识「当前所在大类」，层级交给缩进后的二级项区分 */
 .settings-nav-domain.is-expanded .settings-nav-item.active {
-  background: var(--accent-soft);
+  background: transparent;
   border-color: transparent;
   box-shadow: none;
-  color: var(--accent-text);
+  color: var(--text);
+  font-weight: 600;
+}
+.settings-nav-domain.is-expanded .settings-nav-item.active:hover {
+  background: var(--bg-hover);
+}
+/* 父项与二级列表之间留 4px 呼吸：margin 挂在外层 wrap（0fr 网格轨道之外），不影响收起高度 */
+.settings-nav-domain.is-expanded .settings-nav-sub-wrap {
+  margin-top: 4px;
 }
 .settings-nav-chevron {
   flex: none;
@@ -208,11 +217,11 @@
 .settings-nav-sub {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-height: 0;
-  margin: 0 0 0 28px;
-  /* 不要给这里加 padding：0fr 轨道收不到 0 高度（padding 会撑出 8px 底），
-     上下留白交给 .settings-nav-domain 的 margin-bottom 与二级项自身高度 */
+  /* 25(左缩进) + 10(子项左内边距) = 35px = 父项文字起点 1(透明边框) + 9(左内边距) + 17(图标) + 8(间距)，父子文字左沿精确对齐 */
+  margin: 0 0 0 25px;
+  /* 不要给这里加 padding：0fr 轨道收不到 0 高度（padding 会撑出高度） */
   padding: 0;
 }
 .settings-nav-subitem {
@@ -220,8 +229,8 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 32px;
-  padding: 5px 8px;
+  min-height: 34px;
+  padding: 5px 10px;
   border-radius: var(--r-row);
   color: var(--text-secondary);
   font-size: var(--fs-body);
@@ -233,7 +242,7 @@
   background: var(--bg-hover);
   color: var(--text);
 }
-/* 当前阅读分组：淡蓝洗底 + 高对比点缀文字，不铺空心环（2026-12-31） */
+/* 当前阅读分组：全左栏唯一的一枚淡蓝选中胶囊 */
 .settings-nav-subitem.active {
   background: var(--accent-soft);
   color: var(--accent-text);
