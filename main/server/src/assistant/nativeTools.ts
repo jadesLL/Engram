@@ -85,6 +85,12 @@ export interface NativeToolContext {
   signal?: AbortSignal;
   supportsImage?: boolean;
   endpoint?: ResolvedAgentEndpoint;
+  /** 当前运行所属会话 ID（供 ask_user 等精准路由） */
+  sessionId?: string;
+  /** 当前运行轮次 ID（供 ask_user 等精准路由） */
+  runId?: string;
+  /** 是否无人值守后台运行 */
+  unattended?: boolean;
   /** 运行中的工具进度（例如分块转换到第几段），经 status 事件实时展示 */
   onStatus?: (text: string) => void;
 }
@@ -92,6 +98,8 @@ export interface NativeToolContext {
 interface NativeToolSpec {
   definition: LlmToolDefinition;
   write?: boolean;
+  /** false 表示在无人值守任务（如梦境思考）中不暴露该工具 */
+  allowUnattended?: boolean;
   execute: (args: Record<string, unknown>, ctx: NativeToolContext) => Promise<NativeToolResult>;
 }
 
@@ -1238,6 +1246,7 @@ function buildAllTools(): NativeToolSpec[] {
 
     /* ======================== 界面结构化提问 ======================== */
     {
+      allowUnattended: false,
       definition: {
         name: 'ask_user',
         description: '在 Engram 对话框底部弹出结构化选项卡片向用户提问并等待点选（用于需要用户拍板的事项，如公司全名联网查验/改名确认、是否覆盖旧报告等）。注意：无人值守后台任务（如梦境思考）禁止调用。',
@@ -1274,11 +1283,16 @@ function buildAllTools(): NativeToolSpec[] {
           required: ['questions'],
         },
       },
-      execute: async (args) => {
+      execute: async (args, ctx) => {
+        if (ctx.unattended) {
+          return { ok: false, text: '当前为无人值守后台任务，禁止调用 ask_user 提问；请按现有材料继续推进并将待确认项记入结果。' };
+        }
         try {
           const outcome = await askUserQuestions({
             questions: (Array.isArray(args.questions) ? args.questions : []) as QuestionInput[],
             timeoutMs: Number.isFinite(Number(args.timeoutMs)) ? Number(args.timeoutMs) : undefined,
+            target: ctx.sessionId && ctx.runId ? { sessionId: ctx.sessionId, runId: ctx.runId } : undefined,
+            signal: ctx.signal,
           });
           return { ok: outcome.ok, text: formatAskOutcome(outcome) };
         } catch (error: any) {
@@ -1410,14 +1424,15 @@ function buildAllTools(): NativeToolSpec[] {
   return specs;
 }
 
-/** 按当前权限模式返回可用工具表（read-only 自动剥离全部写入工具） */
-export function resolveNativeToolRegistry(): {
+/** 按当前权限模式与运行场景返回可用工具表（read-only 剥离写工具；unattended 剥离交互提问工具） */
+export function resolveNativeToolRegistry(options?: { unattended?: boolean }): {
   definitions: LlmToolDefinition[];
   execute: (name: string, rawArgs: string, ctx: NativeToolContext) => Promise<NativeToolResult>;
 } {
   const mode = agentPermissionMode();
   const readOnly = mode === 'read-only';
-  const specs = buildAllTools().filter((spec) => !(readOnly && spec.write));
+  const unattended = options?.unattended === true;
+  const specs = buildAllTools().filter((spec) => !(readOnly && spec.write) && !(unattended && spec.allowUnattended === false));
   const map = new Map<string, NativeToolSpec>(specs.map((spec) => [spec.definition.name, spec]));
 
   return {
@@ -1427,9 +1442,11 @@ export function resolveNativeToolRegistry(): {
       if (!spec) {
         return {
           ok: false,
-          text: readOnly
-            ? `当前为只读权限模式，工具「${name}」不可用。如需写入请到 设置 → Agent 与自动化 切换权限模式。`
-            : `未知工具：${name}`,
+          text: unattended && name === 'ask_user'
+            ? '当前为无人值守后台任务，工具「ask_user」已禁用。'
+            : readOnly
+              ? `当前为只读权限模式，工具「${name}」不可用。如需写入请到 设置 → Agent 与自动化 切换权限模式。`
+              : `未知工具：${name}`,
         };
       }
       let parsed: Record<string, unknown> = {};

@@ -30,6 +30,10 @@ export type LlmMessage =
       role: 'assistant';
       content: string;
       reasoning?: string;
+      /** Anthropic Extended Thinking 签名（多步工具调用回传必需） */
+      reasoningSignature?: string;
+      /** Anthropic redacted_thinking 密文块（多步工具调用需原样回传） */
+      redactedThinking?: string[];
       toolCalls?: LlmToolCall[];
     }
   | {
@@ -64,9 +68,26 @@ export interface LlmStreamOptions {
 export interface LlmStepResult {
   text: string;
   reasoning: string;
+  reasoningSignature?: string;
+  redactedThinking?: string[];
   toolCalls: LlmToolCall[];
   finishReason: string;
   usage?: UsageStep;
+}
+
+function normalizeReasoningEffort(raw?: string): 'low' | 'medium' | 'high' | undefined {
+  const value = (raw || '').trim().toLowerCase();
+  if (!value || value === 'none' || value === 'off' || value === 'default') return undefined;
+  if (value === 'minimal' || value === 'low') return 'low';
+  if (value === 'medium') return 'medium';
+  if (value === 'high' || value === 'xhigh' || value === 'max') return 'high';
+  return undefined;
+}
+
+function anthropicThinkingBudget(effort: 'low' | 'medium' | 'high', maxTokens: number): number | null {
+  if (maxTokens < 2048) return null;
+  const desired = effort === 'low' ? 2048 : effort === 'medium' ? 4096 : 8192;
+  return Math.max(1024, Math.min(desired, maxTokens - 1024));
 }
 
 function joinUrl(base: string, suffix: string): string {
@@ -160,7 +181,30 @@ function extractHttpError(status: number, bodyText: string): string {
 
 function toOpenAiMessages(messages: LlmMessage[]): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
+  let pendingToolImages: Array<{ toolName: string; mimeType: string; dataBase64: string }> = [];
+
+  const flushPendingToolImages = () => {
+    if (!pendingToolImages.length) return;
+    // OpenAI Chat Completions 严格要求同一轮 assistant(tool_calls) 的全部 tool 消息连续紧跟，
+    // 不能在 tool(call_1) 与 tool(call_2) 之间插入 user 消息，否则触发 HTTP 400。
+    const names = [...new Set(pendingToolImages.map((img) => img.toolName))].join(' / ');
+    out.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: `[工具 ${names} 返回的图片内容，请结合上下文直接查看]` },
+        ...pendingToolImages.map((img) => ({
+          type: 'image_url',
+          image_url: { url: `data:${img.mimeType};base64,${img.dataBase64}` },
+        })),
+      ],
+    });
+    pendingToolImages = [];
+  };
+
   for (const msg of messages) {
+    if (msg.role !== 'tool') {
+      flushPendingToolImages();
+    }
     if (msg.role === 'system') {
       out.push({ role: 'system', content: msg.content });
       continue;
@@ -203,21 +247,18 @@ function toOpenAiMessages(messages: LlmMessage[]): Array<Record<string, unknown>
         tool_call_id: msg.toolCallId,
         content: msg.content,
       });
-      // 若工具返回了图片，紧随一条 user 多模态消息供视觉模型直接看图（全厂商 OpenAI 兼容最高）
       if (msg.images && msg.images.length > 0) {
-        out.push({
-          role: 'user',
-          content: [
-            { type: 'text', text: `[工具 ${msg.toolName} 返回的图片内容，请结合上下文直接查看]` },
-            ...msg.images.map((img) => ({
-              type: 'image_url',
-              image_url: { url: `data:${img.mimeType};base64,${img.dataBase64}` },
-            })),
-          ],
-        });
+        for (const img of msg.images) {
+          pendingToolImages.push({
+            toolName: msg.toolName,
+            mimeType: img.mimeType,
+            dataBase64: img.dataBase64,
+          });
+        }
       }
     }
   }
+  flushPendingToolImages();
   return out;
 }
 
@@ -257,6 +298,10 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
   if (typeof options.temperature === 'number' && !/reasoner|r1|o1|o3|o4/i.test(endpoint.model)) {
     body.temperature = options.temperature;
   }
+  const effort = normalizeReasoningEffort(endpoint.reasoningEffort);
+  if (effort) {
+    body.reasoning_effort = effort;
+  }
   if (options.cacheKey && shouldSendOpenAiCacheKey(endpoint)) {
     body.prompt_cache_key = options.cacheKey;
   }
@@ -282,9 +327,8 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
     signal,
   });
 
-  // 部分兼容网关不支持 stream_options，遇到 400 时自动去掉重发一次
-  // 部分兼容网关不支持 stream_options 或 prompt_cache_key，遇到 400 时自动剔除对应字段重发
-  let retryBudget = 2;
+  // 部分兼容网关不支持 stream_options / prompt_cache_key / reasoning_effort，遇到 400 时自动剔除对应字段重发
+  let retryBudget = 3;
   while (!response.ok && response.status === 400 && retryBudget > 0) {
     const errText = await response.text().catch(() => '');
     let stripped = false;
@@ -294,6 +338,10 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
     }
     if (body.prompt_cache_key && /prompt_cache_key|unrecognized|extra_forbidden|unknown field/i.test(errText)) {
       delete body.prompt_cache_key;
+      stripped = true;
+    }
+    if (body.reasoning_effort && /reasoning_effort|unrecognized|extra_forbidden|unknown field|not supported/i.test(errText)) {
+      delete body.reasoning_effort;
       stripped = true;
     }
     if (!stripped) {
@@ -361,6 +409,12 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
     } catch {
       return;
     }
+    if (chunk?.error) {
+      const msg = typeof chunk.error === 'string'
+        ? chunk.error
+        : chunk.error?.message || chunk.error?.type || '未知错误';
+      throw new Error(`模型接口流式错误：${msg}`);
+    }
     if (chunk?.usage) {
       const parsed = normalizeOpenAiUsage(chunk.usage);
       if (parsed) usage = parsed;
@@ -414,6 +468,38 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
  * Anthropic Messages 协议
  * ------------------------------------------------------------------ */
 
+function toAnthropicUserBlocks(content: string | LlmContentBlock[]): Array<Record<string, unknown>> {
+  if (typeof content === 'string') {
+    return [{ type: 'text', text: content }];
+  }
+  return content.map((block) =>
+    block.type === 'text'
+      ? { type: 'text', text: block.text }
+      : { type: 'image', source: { type: 'base64', media_type: block.mimeType, data: block.dataBase64 } },
+  );
+}
+
+function appendAnthropicUser(
+  out: Array<Record<string, unknown>>,
+  content: string | LlmContentBlock[],
+): void {
+  const prev = out[out.length - 1];
+  if (prev && prev.role === 'user') {
+    const prevBlocks = typeof prev.content === 'string'
+      ? [{ type: 'text', text: prev.content }]
+      : Array.isArray(prev.content)
+        ? (prev.content as Array<Record<string, unknown>>)
+        : [];
+    prev.content = [...prevBlocks, ...toAnthropicUserBlocks(content)];
+    return;
+  }
+  if (typeof content === 'string') {
+    out.push({ role: 'user', content });
+  } else {
+    out.push({ role: 'user', content: toAnthropicUserBlocks(content) });
+  }
+}
+
 function toAnthropicPayload(messages: LlmMessage[]): { system: string; anthropicMessages: Array<Record<string, unknown>> } {
   const systems: string[] = [];
   const out: Array<Record<string, unknown>> = [];
@@ -424,22 +510,17 @@ function toAnthropicPayload(messages: LlmMessage[]): { system: string; anthropic
       continue;
     }
     if (msg.role === 'user') {
-      if (typeof msg.content === 'string') {
-        out.push({ role: 'user', content: msg.content });
-      } else {
-        out.push({
-          role: 'user',
-          content: msg.content.map((block) =>
-            block.type === 'text'
-              ? { type: 'text', text: block.text }
-              : { type: 'image', source: { type: 'base64', media_type: block.mimeType, data: block.dataBase64 } },
-          ),
-        });
-      }
+      appendAnthropicUser(out, msg.content);
       continue;
     }
     if (msg.role === 'assistant') {
       const blocks: Array<Record<string, unknown>> = [];
+      if (msg.reasoning && msg.reasoningSignature) {
+        blocks.push({ type: 'thinking', thinking: msg.reasoning, signature: msg.reasoningSignature });
+      }
+      for (const redacted of msg.redactedThinking || []) {
+        if (redacted) blocks.push({ type: 'redacted_thinking', data: redacted });
+      }
       if (msg.content) blocks.push({ type: 'text', text: msg.content });
       for (const call of msg.toolCalls || []) {
         let inputObj: Record<string, unknown> = {};
@@ -471,8 +552,14 @@ function toAnthropicPayload(messages: LlmMessage[]): { system: string; anthropic
         ...(msg.isError ? { is_error: true } : {}),
       };
       const prev = out[out.length - 1];
-      if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
-        (prev.content as Array<unknown>).push(toolBlock);
+      if (prev && prev.role === 'user') {
+        if (typeof prev.content === 'string') {
+          prev.content = [{ type: 'text', text: prev.content }, toolBlock];
+        } else if (Array.isArray(prev.content)) {
+          (prev.content as Array<unknown>).push(toolBlock);
+        } else {
+          prev.content = [toolBlock];
+        }
       } else {
         out.push({ role: 'user', content: [toolBlock] });
       }
@@ -495,8 +582,10 @@ function buildAnthropicRequestBody(
   system: string,
   anthropicMessages: Array<Record<string, unknown>>,
   enableCacheControl: boolean,
+  enableThinking = true,
 ): Record<string, unknown> {
   const { endpoint, tools } = options;
+  const maxTokens = options.maxTokens ?? endpoint.maxTokens ?? 8192;
 
   let messagesPayload = anthropicMessages;
   if (enableCacheControl && anthropicMessages.length > 0) {
@@ -525,10 +614,19 @@ function buildAnthropicRequestBody(
 
   const body: Record<string, unknown> = {
     model: endpoint.model,
-    max_tokens: options.maxTokens ?? endpoint.maxTokens ?? 8192,
+    max_tokens: maxTokens,
     messages: messagesPayload,
     stream: true,
   };
+  if (enableThinking) {
+    const effort = normalizeReasoningEffort(endpoint.reasoningEffort);
+    if (effort) {
+      const budget = anthropicThinkingBudget(effort, maxTokens);
+      if (budget !== null) {
+        body.thinking = { type: 'enabled', budget_tokens: budget };
+      }
+    }
+  }
   if (system) {
     body.system = enableCacheControl
       ? [{ type: 'text', text: system, cache_control: ANTHROPIC_EPHEMERAL_CACHE }]
@@ -557,28 +655,40 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
     'anthropic-version': '2023-06-01',
   };
 
-  const cachedBody = buildAnthropicRequestBody(options, system, anthropicMessages, true);
+  let enableCacheControl = true;
+  let enableThinking = true;
+  let body = buildAnthropicRequestBody(options, system, anthropicMessages, enableCacheControl, enableThinking);
   let response = await fetchImpl(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify(cachedBody),
+    body: JSON.stringify(body),
     signal,
   });
 
-  // 极少数第三方 Anthropic 兼容代理不认 cache_control 时自动降级重发
-  if (!response.ok && response.status === 400) {
+  // 第三方 Anthropic 兼容代理不认 cache_control 或 thinking 参数时自动降级重发
+  let retryBudget = 2;
+  while (!response.ok && response.status === 400 && retryBudget > 0) {
     const errText = await response.text().catch(() => '');
-    if (/cache_control|ephemeral/i.test(errText)) {
-      const fallbackBody = buildAnthropicRequestBody(options, system, anthropicMessages, false);
-      response = await fetchImpl(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(fallbackBody),
-        signal,
-      });
-    } else {
+    let stripped = false;
+    if (enableCacheControl && /cache_control|ephemeral/i.test(errText)) {
+      enableCacheControl = false;
+      stripped = true;
+    }
+    if (enableThinking && body.thinking && /thinking|budget_tokens|unrecognized|extra_forbidden|not supported/i.test(errText)) {
+      enableThinking = false;
+      stripped = true;
+    }
+    if (!stripped) {
       throw new Error(extractHttpError(response.status, errText));
     }
+    retryBudget -= 1;
+    body = buildAnthropicRequestBody(options, system, anthropicMessages, enableCacheControl, enableThinking);
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
   }
 
   if (!response.ok) {
@@ -586,8 +696,72 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
     throw new Error(extractHttpError(response.status, errText));
   }
 
+  const contentType = response.headers.get('content-type') || '';
+  if (!response.body || contentType.includes('application/json')) {
+    const json: any = await response.json();
+    if (json?.type === 'error' || json?.error) {
+      const msg = json?.error?.message || json?.message || '未知错误';
+      throw new Error(`模型接口返回错误：${msg}`);
+    }
+    let text = '';
+    let reasoning = '';
+    let reasoningSignature = '';
+    const redactedThinking: string[] = [];
+    const toolCalls: LlmToolCall[] = [];
+    const contentBlocks: any[] = Array.isArray(json?.content) ? json.content : [];
+    for (let idx = 0; idx < contentBlocks.length; idx += 1) {
+      const cb = contentBlocks[idx];
+      if (!cb || typeof cb !== 'object') continue;
+      if (cb.type === 'text' && typeof cb.text === 'string') {
+        text += cb.text;
+        options.onTextDelta?.(cb.text);
+      } else if (cb.type === 'thinking') {
+        if (typeof cb.thinking === 'string' && cb.thinking) {
+          reasoning += cb.thinking;
+          options.onReasoningDelta?.(cb.thinking);
+        }
+        if (typeof cb.signature === 'string' && cb.signature) {
+          reasoningSignature += cb.signature;
+        }
+      } else if (cb.type === 'redacted_thinking' && typeof cb.data === 'string' && cb.data) {
+        redactedThinking.push(cb.data);
+      } else if (cb.type === 'tool_use' && typeof cb.name === 'string' && cb.name) {
+        toolCalls.push({
+          id: String(cb.id || `call_${idx + 1}`),
+          name: cb.name,
+          arguments: typeof cb.input === 'string' ? cb.input : JSON.stringify(cb.input ?? {}),
+        });
+      }
+    }
+    const u = json?.usage;
+    const usage: UsageStep | undefined = u && typeof u === 'object'
+      ? {
+          inputTokens: typeof u.input_tokens === 'number' ? u.input_tokens : 0,
+          outputTokens: typeof u.output_tokens === 'number' ? u.output_tokens : 0,
+          ...(typeof u.cache_read_input_tokens === 'number' ? { cacheReadTokens: u.cache_read_input_tokens } : {}),
+          ...(typeof u.cache_creation_input_tokens === 'number' ? { cacheWriteTokens: u.cache_creation_input_tokens } : {}),
+          totalTokens:
+            (typeof u.input_tokens === 'number' ? u.input_tokens : 0)
+            + (typeof u.cache_read_input_tokens === 'number' ? u.cache_read_input_tokens : 0)
+            + (typeof u.cache_creation_input_tokens === 'number' ? u.cache_creation_input_tokens : 0)
+            + (typeof u.output_tokens === 'number' ? u.output_tokens : 0),
+        }
+      : undefined;
+    return {
+      text,
+      reasoning,
+      ...(reasoningSignature ? { reasoningSignature } : {}),
+      ...(redactedThinking.length ? { redactedThinking } : {}),
+      toolCalls,
+      finishReason: String(json?.stop_reason || 'stop'),
+      usage,
+    };
+  }
+
   let text = '';
   let reasoning = '';
+  let reasoningSignature = '';
+  const redactedThinking: string[] = [];
   let finishReason = 'stop';
   let inputTokens = 0;
   let outputTokens = 0;
@@ -597,7 +771,7 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
   const blocks = new Map<number, { type: string; id: string; name: string; inputJson: string }>();
 
   if (response.body) {
-    await readSseEvents(response.body, (_event, rawData) => {
+    await readSseEvents(response.body, (eventName, rawData) => {
       const trimmed = rawData.trim();
       if (!trimmed || trimmed === '[DONE]') return;
       let data: any;
@@ -605,6 +779,10 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
         data = JSON.parse(trimmed);
       } catch {
         return;
+      }
+      if (eventName === 'error' || data.type === 'error') {
+        const msg = data?.error?.message || data?.message || data?.error?.type || '未知错误';
+        throw new Error(`模型接口流式错误：${msg}`);
       }
       if (data.type === 'message_start' && data.message?.usage) {
         const u = data.message.usage;
@@ -622,6 +800,12 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
       } else if (data.type === 'content_block_start') {
         const index = Number(data.index ?? blocks.size);
         const cb = data.content_block || {};
+        if (cb.type === 'redacted_thinking' && typeof cb.data === 'string' && cb.data) {
+          redactedThinking.push(cb.data);
+        }
+        if (cb.type === 'thinking' && typeof cb.signature === 'string' && cb.signature) {
+          reasoningSignature += cb.signature;
+        }
         blocks.set(index, {
           type: String(cb.type || 'text'),
           id: String(cb.id || `call_${index + 1}`),
@@ -638,6 +822,8 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
         } else if (d.type === 'thinking_delta' && typeof d.thinking === 'string') {
           reasoning += d.thinking;
           options.onReasoningDelta?.(d.thinking);
+        } else if (d.type === 'signature_delta' && typeof d.signature === 'string') {
+          reasoningSignature += d.signature;
         } else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string' && slot) {
           slot.inputJson += d.partial_json;
         }
@@ -664,7 +850,15 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
       }
     : undefined;
 
-  return { text, reasoning, toolCalls, finishReason, usage };
+  return {
+    text,
+    reasoning,
+    ...(reasoningSignature ? { reasoningSignature } : {}),
+    ...(redactedThinking.length ? { redactedThinking } : {}),
+    toolCalls,
+    finishReason,
+    usage,
+  };
 }
 
 /* ------------------------------------------------------------------ *
@@ -674,8 +868,28 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
 function toResponsesInput(messages: LlmMessage[]): { instructions: string; input: Array<Record<string, unknown>> } {
   const instructions: string[] = [];
   const input: Array<Record<string, unknown>> = [];
+  let pendingToolImages: Array<{ toolName: string; mimeType: string; dataBase64: string }> = [];
+
+  const flushPendingToolImages = () => {
+    if (!pendingToolImages.length) return;
+    const names = [...new Set(pendingToolImages.map((img) => img.toolName))].join(' / ');
+    input.push({
+      role: 'user',
+      content: [
+        { type: 'input_text', text: `[工具 ${names} 返回的图片内容]` },
+        ...pendingToolImages.map((img) => ({
+          type: 'input_image',
+          image_url: `data:${img.mimeType};base64,${img.dataBase64}`,
+        })),
+      ],
+    });
+    pendingToolImages = [];
+  };
 
   for (const msg of messages) {
+    if (msg.role !== 'tool') {
+      flushPendingToolImages();
+    }
     if (msg.role === 'system') {
       if (msg.content.trim()) instructions.push(msg.content);
       continue;
@@ -714,21 +928,33 @@ function toResponsesInput(messages: LlmMessage[]): { instructions: string; input
         output: msg.content,
       });
       if (msg.images && msg.images.length > 0) {
-        input.push({
-          role: 'user',
-          content: [
-            { type: 'input_text', text: `[工具 ${msg.toolName} 返回的图片内容]` },
-            ...msg.images.map((img) => ({
-              type: 'input_image',
-              image_url: `data:${img.mimeType};base64,${img.dataBase64}`,
-            })),
-          ],
-        });
+        for (const img of msg.images) {
+          pendingToolImages.push({
+            toolName: msg.toolName,
+            mimeType: img.mimeType,
+            dataBase64: img.dataBase64,
+          });
+        }
       }
     }
   }
+  flushPendingToolImages();
 
   return { instructions: instructions.join('\n\n'), input };
+}
+
+function normalizeResponsesUsage(u: any): UsageStep | undefined {
+  if (!u || typeof u !== 'object') return undefined;
+  if (typeof u.input_tokens !== 'number' || typeof u.output_tokens !== 'number') return undefined;
+  const cached = typeof u.input_tokens_details?.cached_tokens === 'number'
+    ? u.input_tokens_details.cached_tokens
+    : undefined;
+  return {
+    inputTokens: cached !== undefined ? Math.max(0, u.input_tokens - cached) : u.input_tokens,
+    outputTokens: u.output_tokens,
+    ...(cached !== undefined ? { cacheReadTokens: cached } : {}),
+    totalTokens: typeof u.total_tokens === 'number' ? u.total_tokens : u.input_tokens + u.output_tokens,
+  };
 }
 
 async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepResult> {
@@ -744,6 +970,10 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
     stream: true,
     ...(instructions ? { instructions } : {}),
   };
+  const effort = normalizeReasoningEffort(endpoint.reasoningEffort);
+  if (effort) {
+    body.reasoning = { effort };
+  }
   if (options.cacheKey && shouldSendOpenAiCacheKey(endpoint)) {
     body.prompt_cache_key = options.cacheKey;
   }
@@ -766,27 +996,81 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
     signal,
   });
 
-  if (!response.ok && response.status === 400 && body.prompt_cache_key) {
+  let retryBudget = 2;
+  while (!response.ok && response.status === 400 && retryBudget > 0) {
     const errText = await response.text().catch(() => '');
-    if (/prompt_cache_key|unrecognized|extra_forbidden|unknown/i.test(errText)) {
+    let stripped = false;
+    if (body.prompt_cache_key && /prompt_cache_key|unrecognized|extra_forbidden|unknown/i.test(errText)) {
       delete body.prompt_cache_key;
-      response = await fetchImpl(url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${endpoint.apiKey}`,
-        },
-        body: JSON.stringify(body),
-        signal,
-      });
-    } else {
+      stripped = true;
+    }
+    if (body.reasoning && /reasoning|unrecognized|extra_forbidden|unknown|not supported/i.test(errText)) {
+      delete body.reasoning;
+      stripped = true;
+    }
+    if (!stripped) {
       throw new Error(extractHttpError(response.status, errText));
     }
+    retryBudget -= 1;
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${endpoint.apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
   }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
     throw new Error(extractHttpError(response.status, errText));
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+  if (!response.body || contentType.includes('application/json')) {
+    const json: any = await response.json();
+    if (json?.status === 'failed' || json?.error) {
+      const msg = json?.error?.message || json?.message || '未知错误';
+      throw new Error(`模型接口返回错误：${msg}`);
+    }
+    let text = typeof json?.output_text === 'string' ? json.output_text : '';
+    let reasoning = '';
+    const toolCalls: LlmToolCall[] = [];
+    const outputItems: any[] = Array.isArray(json?.output) ? json.output : [];
+    for (let idx = 0; idx < outputItems.length; idx += 1) {
+      const item = outputItems[idx];
+      if (!item || typeof item !== 'object') continue;
+      if (item.type === 'message' && !text) {
+        const parts = Array.isArray(item.content) ? item.content : [];
+        for (const p of parts) {
+          if (typeof p?.text === 'string') text += p.text;
+        }
+      } else if (item.type === 'reasoning' && Array.isArray(item.summary)) {
+        for (const s of item.summary) {
+          if (typeof s?.text === 'string') reasoning += s.text;
+        }
+      } else if (item.type === 'function_call' && typeof item.name === 'string' && item.name) {
+        toolCalls.push({
+          id: String(item.call_id || item.id || `call_${idx + 1}`),
+          name: item.name,
+          arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {}),
+        });
+      }
+    }
+    if (reasoning) options.onReasoningDelta?.(reasoning);
+    if (text) options.onTextDelta?.(text);
+    const finishReason = json?.status === 'incomplete'
+      ? String(json?.incomplete_details?.reason || 'length')
+      : 'stop';
+    return {
+      text,
+      reasoning,
+      toolCalls,
+      finishReason,
+      usage: normalizeResponsesUsage(json?.usage),
+    };
   }
 
   let text = '';
@@ -796,7 +1080,7 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
   const calls = new Map<string, { id: string; name: string; arguments: string }>();
 
   if (response.body) {
-    await readSseEvents(response.body, (_event, rawData) => {
+    await readSseEvents(response.body, (eventName, rawData) => {
       const trimmed = rawData.trim();
       if (!trimmed || trimmed === '[DONE]') return;
       let data: any;
@@ -804,6 +1088,10 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
         data = JSON.parse(trimmed);
       } catch {
         return;
+      }
+      if (eventName === 'error' || data.type === 'error' || data.type === 'response.failed') {
+        const msg = data?.response?.error?.message || data?.error?.message || data?.message || '未知错误';
+        throw new Error(`模型接口流式错误：${msg}`);
       }
       if (data.type === 'response.output_text.delta' && typeof data.delta === 'string') {
         text += data.delta;
@@ -822,21 +1110,36 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
         const key = String(data.item_id || '');
         const slot = calls.get(key);
         if (slot) slot.arguments += data.delta;
+      } else if (data.type === 'response.function_call_arguments.done' && typeof data.arguments === 'string') {
+        const key = String(data.item_id || '');
+        const slot = calls.get(key);
+        if (slot && data.arguments) slot.arguments = data.arguments;
+      } else if (data.type === 'response.output_item.done' && data.item?.type === 'function_call') {
+        const key = String(data.item.id || data.item.call_id || calls.size);
+        const existing = calls.get(key);
+        const args = typeof data.item.arguments === 'string' ? data.item.arguments : '';
+        if (existing) {
+          if (!existing.name && data.item.name) existing.name = String(data.item.name);
+          if (args) existing.arguments = args;
+        } else {
+          calls.set(key, {
+            id: String(data.item.call_id || data.item.id || `call_${calls.size + 1}`),
+            name: String(data.item.name || ''),
+            arguments: args,
+          });
+        }
+      } else if (data.type === 'response.incomplete') {
+        const resp = data.response || {};
+        finishReason = String(resp.incomplete_details?.reason || 'length');
+        const parsedUsage = normalizeResponsesUsage(resp.usage);
+        if (parsedUsage) usage = parsedUsage;
       } else if (data.type === 'response.completed') {
         const resp = data.response || {};
-        if (resp.status === 'incomplete') finishReason = 'length';
-        const u = resp.usage;
-        if (u && typeof u.input_tokens === 'number' && typeof u.output_tokens === 'number') {
-          const cached = typeof u.input_tokens_details?.cached_tokens === 'number'
-            ? u.input_tokens_details.cached_tokens
-            : undefined;
-          usage = {
-            inputTokens: cached !== undefined ? Math.max(0, u.input_tokens - cached) : u.input_tokens,
-            outputTokens: u.output_tokens,
-            ...(cached !== undefined ? { cacheReadTokens: cached } : {}),
-            totalTokens: typeof u.total_tokens === 'number' ? u.total_tokens : u.input_tokens + u.output_tokens,
-          };
+        if (resp.status === 'incomplete') {
+          finishReason = String(resp.incomplete_details?.reason || 'length');
         }
+        const parsedUsage = normalizeResponsesUsage(resp.usage);
+        if (parsedUsage) usage = parsedUsage;
       }
     });
   }

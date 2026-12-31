@@ -44,6 +44,12 @@ export type AgentEvent =
 export interface AgentTurnOptions {
   /** 会话池化键（用于追踪活跃运行以便优雅停机或取消） */
   key: string;
+  /** 当前会话 ID（供 ask_user 等进程内工具精准绑定，避免多会话并发串话） */
+  sessionId?: string;
+  /** 当前运行轮次 ID（与 sessionId 成对传入） */
+  runId?: string;
+  /** 是否为无人值守后台任务（如梦境思考：自动剥离 ask_user 等需用户交互的工具） */
+  unattended?: boolean;
   /** 独占 System Prompt（含知识库核心规范与命中作业手册） */
   systemPrompt: string;
   /** 会话尚无完整转写时的兜底历史（仅 user / assistant 正文，旧会话/同步来的会话） */
@@ -216,9 +222,25 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
   // 过去这里取 Math.min(..., settings.contextWindow) 把 1M 模型硬夹到 128k，96k 就触发压缩重写，
   // 每一次折叠/摘要都会击穿整段前缀缓存（单轮多步命中率因此掉到 60% 出头）。
   const contextWindow = resolveAgentContextWindow(endpoint.contextWindow, settings.contextWindow);
-  const registry = resolveNativeToolRegistry();
+  const registry = resolveNativeToolRegistry({ unattended: options.unattended });
   // 工具定义同样参与请求前缀且计入 prompt tokens，压缩预算必须把它算进去
   const toolsReserveTokens = estimateTextTokens(JSON.stringify(registry.definitions));
+
+  const isLengthTruncated = (reason: string): boolean => {
+    const r = (reason || '').trim().toLowerCase();
+    return r === 'length' || r === 'max_tokens' || r === 'max_output_tokens';
+  };
+
+  const isValidJsonObjectArgs = (raw: string): boolean => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return true;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return Boolean(parsed) && typeof parsed === 'object' && !Array.isArray(parsed);
+    } catch {
+      return false;
+    }
+  };
 
   const done = (async (): Promise<{ ok: boolean; error?: string }> => {
     let messages = buildInitialMessages(options, endpoint.supportsImage);
@@ -298,6 +320,8 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           role: 'assistant',
           content: result.text,
           ...(result.reasoning ? { reasoning: result.reasoning } : {}),
+          ...(result.reasoningSignature ? { reasoningSignature: result.reasoningSignature } : {}),
+          ...(result.redactedThinking?.length ? { redactedThinking: result.redactedThinking } : {}),
           ...(result.toolCalls.length ? { toolCalls: result.toolCalls } : {}),
         });
 
@@ -307,6 +331,39 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           stopReason = result.finishReason || 'stop';
           emitSafe(options.onEvent, { kind: 'turn-end', reason: stopReason });
           return { ok: true };
+        }
+
+        // 若因输出上限（length / max_tokens）截断且任一工具调用参数 JSON 残缺，禁止执行残缺调用，
+        // 为全部 tool_call 写入明确错误结果保持对话协议合法并让模型精简参数重试。
+        const truncatedInvalidBatch =
+          isLengthTruncated(result.finishReason)
+          && result.toolCalls.some((call) => !isValidJsonObjectArgs(call.arguments));
+
+        if (truncatedInvalidBatch) {
+          for (const call of result.toolCalls) {
+            const errText = `本步模型输出因达到最大输出长度（${result.finishReason}）被截断，导致工具「${call.name}」参数 JSON 不完整，未执行该批次调用。请精简回复或拆分写入内容后重试。`;
+            emitSafe(options.onEvent, {
+              kind: 'tool-call',
+              callId: call.id,
+              name: call.name,
+              args: call.arguments,
+            });
+            emitSafe(options.onEvent, {
+              kind: 'tool-result',
+              callId: call.id,
+              ok: false,
+              text: errText,
+            });
+            messages.push({
+              role: 'tool',
+              toolCallId: call.id,
+              toolName: call.name,
+              content: errText,
+              isError: true,
+            });
+          }
+          persistTranscript();
+          continue;
         }
 
         // 逐个执行工具调用（串行保持顺序清晰与证据写入确定性）
@@ -324,6 +381,9 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
             signal: controller.signal,
             supportsImage: endpoint.supportsImage,
             endpoint,
+            sessionId: options.sessionId,
+            runId: options.runId,
+            unattended: options.unattended,
             onStatus: (text) => emitSafe(options.onEvent, { kind: 'status', text }),
           });
           emitSafe(options.onEvent, {
@@ -345,6 +405,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
         persistTranscript();
       }
 
+      persistTranscript();
       stopReason = 'max_steps';
       emitSafe(options.onEvent, { kind: 'turn-end', reason: stopReason });
       return { ok: true };

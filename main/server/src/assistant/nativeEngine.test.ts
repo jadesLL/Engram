@@ -652,3 +652,271 @@ test('webTools (auto)：无独立搜索 Key 但存在 DeepSeek 官方 Key 时自
   assert.equal(out.provider, 'deepseek-messages');
   assert.equal(out.hits[0].url, 'https://example.com/auto');
 });
+
+test('llmStream (OpenAI)：多工具调用带图不破坏 tool 连续性，且支持 reasoning_effort 与 400 自动降级', async () => {
+  const bodies: any[] = [];
+  let attempt = 0;
+  const endpoint: ResolvedAgentEndpoint = {
+    provider: 'openai',
+    providerLabel: 'OpenAI',
+    model: 'o3-mini',
+    api: 'openai-completions',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'sk-test',
+    contextWindow: 128000,
+    supportsImage: true,
+    reasoningEffort: 'high',
+  };
+
+  const result = await streamLlmStep({
+    endpoint,
+    messages: [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: '看这两项' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          { id: 'c1', name: 'pages_asset_read', arguments: '{"ref":"assets/a/1.png"}' },
+          { id: 'c2', name: 'pages_read', arguments: '{"ref":"Wiki/测试.md"}' },
+        ],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'c1',
+        toolName: 'pages_asset_read',
+        content: '已加载图片',
+        images: [{ mimeType: 'image/png', dataBase64: 'AAAA' }],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'c2',
+        toolName: 'pages_read',
+        content: '正文内容',
+      },
+    ],
+    fetchImpl: async (_url, init) => {
+      attempt += 1;
+      bodies.push(JSON.parse(String(init?.body || '{}')));
+      if (attempt === 1) {
+        return new Response(JSON.stringify({ error: { message: 'unknown field: reasoning_effort' } }), { status: 400 });
+      }
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"完成"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    },
+  });
+
+  assert.equal(attempt, 2);
+  assert.equal(bodies[0].reasoning_effort, 'high');
+  assert.equal('reasoning_effort' in bodies[1], false);
+  // 校验 tool(c1) 与 tool(c2) 紧邻，多模态图片 user 消息在整批 tool 之后
+  const roles = bodies[1].messages.map((m: any) => m.role);
+  assert.deepEqual(roles, ['system', 'user', 'assistant', 'tool', 'tool', 'user']);
+  assert.equal(bodies[1].messages[3].tool_call_id, 'c1');
+  assert.equal(bodies[1].messages[4].tool_call_id, 'c2');
+  assert.equal(result.text, '完成');
+});
+
+test('llmStream (Anthropic)：合并连续 user、保留思考 signature 回传、捕获 SSE error 与激活 thinking effort', async () => {
+  const captured: any[] = [];
+  const endpoint: ResolvedAgentEndpoint = {
+    provider: 'anthropic',
+    providerLabel: 'Anthropic',
+    model: 'claude-sonnet-4-20250514',
+    api: 'anthropic-messages',
+    baseUrl: 'https://api.anthropic.com',
+    apiKey: 'sk-ant',
+    maxTokens: 16000,
+    contextWindow: 200000,
+    supportsImage: true,
+    reasoningEffort: 'medium',
+  };
+
+  const res = await streamLlmStep({
+    endpoint,
+    messages: [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: '原始任务' },
+      { role: 'user', content: '【早期步骤工作纪要】已检索页面 A' },
+      {
+        role: 'assistant',
+        content: '',
+        reasoning: '先思考一下',
+        reasoningSignature: 'sig-prev-123',
+        redactedThinking: ['enc-blob'],
+        toolCalls: [{ id: 'tu1', name: 'pages_read', arguments: '{"ref":"A"}' }],
+      },
+      { role: 'tool', toolCallId: 'tu1', toolName: 'pages_read', content: '页面 A 正文' },
+    ],
+    fetchImpl: async (_url, init) => {
+      captured.push(JSON.parse(String(init?.body || '{}')));
+      return sseResponse([
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"第二步思考"}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-next-456"}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"最终结论"}}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20}}\n\n',
+      ]);
+    },
+  });
+
+  assert.equal(captured.length, 1);
+  assert.deepEqual(captured[0].thinking, { type: 'enabled', budget_tokens: 4096 });
+  // 连续两条 user 被合并成一条，严格交替 user -> assistant -> user
+  assert.deepEqual(captured[0].messages.map((m: any) => m.role), ['user', 'assistant', 'user']);
+  assert.equal(captured[0].messages[0].content.length, 2);
+  // assistant 保留了 thinking(signature) 与 redacted_thinking 块
+  assert.equal(captured[0].messages[1].content[0].type, 'thinking');
+  assert.equal(captured[0].messages[1].content[0].signature, 'sig-prev-123');
+  assert.equal(captured[0].messages[1].content[1].type, 'redacted_thinking');
+  assert.equal(res.reasoning, '第二步思考');
+  assert.equal(res.reasoningSignature, 'sig-next-456');
+  assert.equal(res.text, '最终结论');
+
+  // Anthropic SSE error 事件必须抛错而不是静默空输出
+  await assert.rejects(
+    () => streamLlmStep({
+      endpoint,
+      messages: [{ role: 'user', content: 'hi' }],
+      fetchImpl: async () => sseResponse([
+        'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}\n\n',
+      ]),
+    }),
+    /Overloaded/,
+  );
+});
+
+test('llmStream (Responses)：支持多工具插图顺延、reasoning.effort、function_call_arguments.done 与 response.failed 抛错', async () => {
+  const bodies: any[] = [];
+  const endpoint: ResolvedAgentEndpoint = {
+    provider: 'openai',
+    providerLabel: 'OpenAI',
+    model: 'gpt-5',
+    api: 'openai-responses',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'sk-test',
+    contextWindow: 200000,
+    supportsImage: true,
+    reasoningEffort: 'low',
+  };
+
+  const ok = await streamLlmStep({
+    endpoint,
+    messages: [
+      { role: 'user', content: '查图并读文' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          { id: 'fc1', name: 'pages_asset_read', arguments: '{}' },
+          { id: 'fc2', name: 'pages_read', arguments: '{}' },
+        ],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'fc1',
+        toolName: 'pages_asset_read',
+        content: '图',
+        images: [{ mimeType: 'image/png', dataBase64: 'BBBB' }],
+      },
+      { role: 'tool', toolCallId: 'fc2', toolName: 'pages_read', content: '文' },
+    ],
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body || '{}')));
+      return sseResponse([
+        'data: {"type":"response.output_item.added","item":{"type":"function_call","id":"item_1","call_id":"call_done","name":"pages_list"}}\n\n',
+        'data: {"type":"response.function_call_arguments.done","item_id":"item_1","arguments":"{\\"outdated\\":true}"}\n\n',
+        'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":100,"output_tokens":20}}}\n\n',
+      ]);
+    },
+  });
+
+  assert.deepEqual(bodies[0].reasoning, { effort: 'low' });
+  const types = bodies[0].input.map((item: any) => item.type || item.role);
+  assert.deepEqual(types, ['user', 'function_call', 'function_call', 'function_call_output', 'function_call_output', 'user']);
+  assert.equal(ok.toolCalls.length, 1);
+  assert.equal(ok.toolCalls[0].arguments, '{"outdated":true}');
+
+  await assert.rejects(
+    () => streamLlmStep({
+      endpoint,
+      messages: [{ role: 'user', content: 'hi' }],
+      fetchImpl: async () => sseResponse([
+        'data: {"type":"response.failed","response":{"error":{"message":"server_error_from_stream"}}}\n\n',
+      ]),
+    }),
+    /server_error_from_stream/,
+  );
+});
+
+test('webTools SSRF 与 OOM 加固：拦截 IPv4-mapped IPv6/DNS 解析私网/302 跳内网，且流式按上限断流', async () => {
+  // 1. IPv4-mapped IPv6、未指定地址与 .localhost 全部拦截
+  assert.equal(isBlockedFetchHost('::'), true);
+  assert.equal(isBlockedFetchHost('::1'), true);
+  assert.equal(isBlockedFetchHost('::ffff:127.0.0.1'), true);
+  assert.equal(isBlockedFetchHost('[::ffff:7f00:1]'), true);
+  assert.equal(isBlockedFetchHost('::ffff:169.254.169.254'), true);
+  assert.equal(isBlockedFetchHost('::ffff:10.0.0.5'), true);
+  assert.equal(isBlockedFetchHost('sub.localhost'), true);
+  assert.equal(isBlockedFetchHost('localhost.'), true);
+  assert.equal(isBlockedFetchHost('93.184.216.34'), false);
+  assert.equal(isBlockedFetchHost('2606:2800:220:1:248:1893:25c8:1946'), false);
+
+  // 2. DNS 解析到内网地址在发请求前直接拦截（零请求发出）
+  let dnsFetchCount = 0;
+  await assert.rejects(
+    () => executeWebFetch('https://rebind.example.com/secret', {
+      config: { enabled: true, provider: 'duckduckgo', apiKey: '', baseUrl: '', fallbackDuckDuckGo: true, maxResults: 5 },
+      lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }],
+      fetchImpl: async () => {
+        dnsFetchCount += 1;
+        return new Response('should not happen');
+      },
+    }),
+    /内网或本机地址/,
+  );
+  assert.equal(dnsFetchCount, 0);
+
+  // 3. 302 重定向指向内网地址时，在发出第二跳前即拦截（内网目标零命中）
+  const hitUrls: string[] = [];
+  await assert.rejects(
+    () => executeWebFetch('https://public.example.com/jump', {
+      config: { enabled: true, provider: 'duckduckgo', apiKey: '', baseUrl: '', fallbackDuckDuckGo: true, maxResults: 5 },
+      lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+      fetchImpl: async (url) => {
+        hitUrls.push(String(url));
+        return new Response('', { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data/' } });
+      },
+    }),
+    /禁止抓取内网或本机地址/,
+  );
+  assert.deepEqual(hitUrls, ['https://public.example.com/jump']);
+
+  // 4. 大流式响应在达到 FETCH_MAX_BYTES 后立即 cancel 断流，不读完整个响应
+  let chunksPushed = 0;
+  let cancelled = false;
+  const bigStream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      chunksPushed += 1;
+      if (chunksPushed > 100) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(new Uint8Array(256 * 1024).fill(65)); // 256KB 'A' per chunk -> 25MB total if unchecked
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const bigOutcome = await executeWebFetch('https://public.example.com/huge.txt', {
+    maxChars: 2000,
+    config: { enabled: true, provider: 'duckduckgo', apiKey: '', baseUrl: '', fallbackDuckDuckGo: true, maxResults: 5 },
+    fetchImpl: async () => new Response(bigStream, { status: 200, headers: { 'content-type': 'text/plain' } }),
+  });
+  assert.equal(cancelled, true, '超出 FETCH_MAX_BYTES 必须立刻 cancel 流，防止大响应 OOM');
+  assert.ok(chunksPushed <= 8, `应在前几个分块就断流，实际拉取了 ${chunksPushed} 块`);
+  assert.equal(bigOutcome.truncated, true);
+});

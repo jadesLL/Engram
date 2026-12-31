@@ -262,7 +262,7 @@ export function startDreamRun(options: {
   const { run } = submit({
     sessionId: session.id,
     message: buildDreamMessage(audit, now),
-    context: { playbook: DREAM_PLAYBOOK },
+    context: { playbook: DREAM_PLAYBOOK, unattended: true },
   });
   writeDreamState({
     currentRunId: run.id,

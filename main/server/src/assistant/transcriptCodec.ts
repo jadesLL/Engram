@@ -85,6 +85,10 @@ export function sanitizeTranscriptForStorage(messages: LlmMessage[]): LlmMessage
           arguments: call.arguments,
         }));
         if (msg.reasoning) assistant.reasoning = msg.reasoning;
+        if (msg.reasoningSignature) assistant.reasoningSignature = msg.reasoningSignature;
+        if (msg.redactedThinking?.length) {
+          assistant.redactedThinking = msg.redactedThinking.filter((x) => typeof x === 'string' && x);
+        }
       }
       out.push(assistant);
       continue;
@@ -156,6 +160,13 @@ export function hydrateTranscript(raw: unknown): LlmMessage[] {
         content: msg.content,
       };
       if (typeof msg.reasoning === 'string' && msg.reasoning) assistant.reasoning = msg.reasoning;
+      if (typeof msg.reasoningSignature === 'string' && msg.reasoningSignature) {
+        assistant.reasoningSignature = msg.reasoningSignature;
+      }
+      if (Array.isArray(msg.redactedThinking)) {
+        const redacted = msg.redactedThinking.filter((x: unknown): x is string => typeof x === 'string' && Boolean(x));
+        if (redacted.length) assistant.redactedThinking = redacted;
+      }
       if (Array.isArray(msg.toolCalls)) {
         const calls = msg.toolCalls.filter(
           (call: any) =>

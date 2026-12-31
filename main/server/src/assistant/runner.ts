@@ -1,4 +1,5 @@
 import { startAgentTurn, type AgentTurn } from './nativeRuntime.js';
+import { DREAM_PLAYBOOK } from './playbooks.js';
 import { agentModelConfigured } from './config.js';
 import { publishRun, clearRun, hasRunSubscribers } from './events.js';
 import {
@@ -257,8 +258,13 @@ function beginRun(input: {
   let namingTask: Promise<boolean> | null = null;
   const queue = new ContentQueue();
 
+  const unattended = Boolean(input.context?.unattended || input.context?.playbook === DREAM_PLAYBOOK);
+
   const turn = startAgentTurn({
     key: input.sessionId,
+    sessionId: input.sessionId,
+    runId: run.id,
+    unattended,
     systemPrompt: bundle.systemPrompt,
     history,
     historyTranscript: savedTranscript,
@@ -415,9 +421,11 @@ function beginRun(input: {
           ? cancelled
             ? '（已停止）'
             : `运行失败：${briefError(error)}`
-          : turnReason && turnReason !== 'stop' && turnReason !== 'end_turn' && turnReason !== 'completed'
-            ? `本轮没有产出内容（结束原因：${turnReason}）——请到 设置 → Agent 与自动化 → 内置 Agent 控制台 检查模型配置或额度。`
-            : '（本轮没有产出内容）';
+          : turnReason === 'max_steps'
+            ? '已达到单轮最大推理步数上限，当前进度已保留；如需继续完成，可直接发送「继续」或在内置 Agent 控制台调大最大步数。'
+            : turnReason && turnReason !== 'stop' && turnReason !== 'end_turn' && turnReason !== 'completed'
+              ? `本轮没有产出内容（结束原因：${turnReason}）——请到 设置 → Agent 与自动化 → 内置 Agent 控制台 检查模型配置或额度。`
+              : '（本轮没有产出内容）';
       if (last) setMessageContent(last.id, fallback);
       else {
         const message = insertMessage({
@@ -428,6 +436,15 @@ function beginRun(input: {
         });
         updateRun(run.id, { assistantMessageId: message.id });
       }
+    } else if (ok && turnReason === 'max_steps') {
+      const notice = '已达到单轮最大推理步数上限，以上为目前已完成步骤；如需接着处理，可直接发送「继续」。';
+      const message = insertMessage({
+        sessionId: input.sessionId,
+        runId: run.id,
+        role: 'assistant',
+        content: notice,
+      });
+      updateRun(run.id, { assistantMessageId: message.id });
     }
     if (distillCard) {
       insertMessage({

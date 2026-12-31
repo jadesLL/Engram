@@ -1,4 +1,6 @@
+import dns from 'node:dns';
 import net from 'node:net';
+import { Agent as UndiciAgent } from 'undici';
 import {
   getNativeWebSearchConfig,
   resolveDeepSeekOfficialApiKey,
@@ -153,23 +155,201 @@ export function extractReadableText(html: string, maxChars = FETCH_MAX_CHARS): {
   return { title, content: joined, truncated: false };
 }
 
-/** 拦截私网 / 环回 / 云元数据地址，防止 SSRF */
+function isBlockedIpv4Octets(a: number, b: number, c: number, _d: number): boolean {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function parseIpv6Groups(raw: string): number[] | null {
+  let text = raw.toLowerCase();
+  const zoneIdx = text.indexOf('%');
+  if (zoneIdx >= 0) text = text.slice(0, zoneIdx);
+
+  // 处理尾部的嵌入 IPv4（如 ::ffff:127.0.0.1）
+  const lastColon = text.lastIndexOf(':');
+  if (lastColon >= 0 && text.slice(lastColon + 1).includes('.')) {
+    const v4Part = text.slice(lastColon + 1);
+    if (net.isIP(v4Part) !== 4) return null;
+    const octets = v4Part.split('.').map(Number);
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    text = `${text.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const halves = text.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  const parts = [...left, ...Array<string>(missing).fill('0'), ...right];
+  if (parts.length !== 8) return null;
+
+  const groups: number[] = [];
+  for (const part of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    groups.push(Number.parseInt(part, 16));
+  }
+  return groups;
+}
+
+function isBlockedIpv6(host: string): boolean {
+  const g = parseIpv6Groups(host);
+  if (!g) return true;
+  // :: 未指定地址、::1 环回
+  const allZeroExceptLast = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0;
+  if (allZeroExceptLast && (g[7] === 0 || g[7] === 1)) return true;
+  // ::ffff:0:0/96（IPv4-mapped IPv6）与 64:ff9b::/96（NAT64）与 ::/96（IPv4-compatible）
+  const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && (g[5] === 0xffff || g[5] === 0);
+  const isNat64 = g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+  if (isV4Mapped || isNat64) {
+    const a = (g[6] >> 8) & 0xff;
+    const b = g[6] & 0xff;
+    const c = (g[7] >> 8) & 0xff;
+    const d = g[7] & 0xff;
+    if (isBlockedIpv4Octets(a, b, c, d)) return true;
+  }
+  // fc00::/7 (ULA), fe80::/10 (link-local), fec0::/10 (deprecated site-local), ff00::/8 (multicast), 2001:db8::/32 (doc)
+  if ((g[0] & 0xfe00) === 0xfc00) return true;
+  if ((g[0] & 0xffc0) === 0xfe80) return true;
+  if ((g[0] & 0xffc0) === 0xfec0) return true;
+  if ((g[0] & 0xff00) === 0xff00) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+  return false;
+}
+
+/** 拦截私网 / 环回 / IPv4-mapped IPv6 / 云元数据地址，防止 SSRF */
 export function isBlockedFetchHost(hostname: string): boolean {
-  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const host = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
   if (!host) return true;
-  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return true;
-  const ipType = net.isIP(host);
+  if (
+    host === 'localhost'
+    || host.endsWith('.localhost')
+    || host.endsWith('.local')
+    || host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const withoutZone = host.includes('%') ? host.slice(0, host.indexOf('%')) : host;
+  const ipType = net.isIP(withoutZone);
   if (ipType === 4) {
-    const parts = host.split('.').map(Number);
-    if (parts[0] === 127 || parts[0] === 10 || parts[0] === 0) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
-    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
-  } else if (ipType === 6) {
-    if (host === '::1' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return true;
+    const parts = withoutZone.split('.').map(Number);
+    return isBlockedIpv4Octets(parts[0], parts[1], parts[2], parts[3]);
+  }
+  if (ipType === 6) {
+    return isBlockedIpv6(host);
   }
   return false;
+}
+
+export type FetchLookupImpl = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+
+const MAX_FETCH_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/** 建连级 SSRF 防护 Dispatcher：在 TCP 建连前校验 DNS 解析出的全部 IP，防止 DNS Rebinding */
+let safeFetchDispatcher: UndiciAgent | null = null;
+function getSafeFetchDispatcher(): UndiciAgent {
+  if (!safeFetchDispatcher) {
+    safeFetchDispatcher = new UndiciAgent({
+      connect: {
+        lookup: (hostname, options, callback) => {
+          dns.lookup(hostname, { ...options, all: true }, (err, addresses) => {
+            if (err) {
+              callback(err, []);
+              return;
+            }
+            const list = Array.isArray(addresses) ? addresses : [];
+            if (!list.length) {
+              callback(new Error(`无法解析目标主机：${hostname}`), []);
+              return;
+            }
+            for (const entry of list) {
+              if (isBlockedFetchHost(entry.address)) {
+                callback(new Error(`出于安全策略，目标域名解析到内网或本机地址（${entry.address}），已拦截`), []);
+                return;
+              }
+            }
+            if ((options as any)?.all) {
+              callback(null, list);
+            } else {
+              callback(null, list[0].address, list[0].family);
+            }
+          });
+        },
+      },
+    });
+  }
+  return safeFetchDispatcher;
+}
+
+async function assertSafeUrlTarget(target: URL, lookupImpl?: FetchLookupImpl): Promise<void> {
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    throw new Error('仅支持抓取 http / https 网页');
+  }
+  if (isBlockedFetchHost(target.hostname)) {
+    throw new Error(`出于安全策略，禁止抓取内网或本机地址：${target.hostname}`);
+  }
+  if (lookupImpl && net.isIP(target.hostname.replace(/^\[|\]$/g, '')) === 0) {
+    const records = await lookupImpl(target.hostname);
+    for (const rec of records) {
+      if (isBlockedFetchHost(rec.address)) {
+        throw new Error(`出于安全策略，目标域名解析到内网或本机地址（${rec.address}），已拦截`);
+      }
+    }
+  }
+}
+
+/** 流式读取响应体并在达到字节上限时立刻断流，避免大响应 / 压缩炸弹打爆内存 */
+async function readResponseBytesLimited(res: Response, maxBytes: number): Promise<Uint8Array> {
+  if (!res.body) {
+    const buf = await res.arrayBuffer();
+    return new Uint8Array(buf.byteLength > maxBytes ? buf.slice(0, maxBytes) : buf);
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const remaining = maxBytes - total;
+      if (value.byteLength >= remaining) {
+        if (remaining > 0) {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+        }
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 /* ------------------------------------------------------------------ *
@@ -648,6 +828,7 @@ export async function executeWebFetch(
     config?: NativeWebSearchConfig;
     officialApiKey?: string;
     fetchImpl?: typeof fetch;
+    lookupImpl?: FetchLookupImpl;
     signal?: AbortSignal;
   } = {},
 ): Promise<WebFetchOutcome> {
@@ -658,14 +839,10 @@ export async function executeWebFetch(
   } catch {
     throw new Error(`无效的网址：${rawUrl}`);
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('仅支持抓取 http / https 网页');
-  }
-  if (isBlockedFetchHost(parsed.hostname)) {
-    throw new Error(`出于安全策略，禁止抓取内网或本机地址：${parsed.hostname}`);
-  }
+  await assertSafeUrlTarget(parsed, options.lookupImpl);
 
   const fetchImpl = options.fetchImpl ?? fetch;
+  const useSafeDispatcher = !options.fetchImpl;
   const maxChars = Math.min(Math.max(options.maxChars ?? FETCH_MAX_CHARS, 1000), 40_000);
   const fetchSignal = combineSignal(options.signal, 25_000);
 
@@ -690,24 +867,56 @@ export async function executeWebFetch(
     }
   }
 
-  const res = await fetchImpl(parsed.toString(), {
-    headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5' },
-    redirect: 'follow',
-    signal: fetchSignal,
-  });
-  if (!res.ok) throw new Error(`网页抓取返回 HTTP ${res.status}`);
+  let currentUrl = parsed;
+  let res: Response | null = null;
+  for (let hop = 0; hop <= MAX_FETCH_REDIRECTS; hop += 1) {
+    const init: Record<string, unknown> = {
+      headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5' },
+      redirect: 'manual',
+      signal: fetchSignal,
+      ...(useSafeDispatcher ? { dispatcher: getSafeFetchDispatcher() } : {}),
+    };
+    const nextRes = await fetchImpl(currentUrl.toString(), init as RequestInit);
+    if (REDIRECT_STATUSES.has(nextRes.status)) {
+      const location = nextRes.headers.get('location');
+      await nextRes.body?.cancel().catch(() => {});
+      if (!location) {
+        throw new Error(`网页抓取返回 HTTP ${nextRes.status}`);
+      }
+      if (hop >= MAX_FETCH_REDIRECTS) {
+        throw new Error('网页重定向次数过多，已中止抓取');
+      }
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch {
+        throw new Error('网页返回了无效的重定向地址，已拦截');
+      }
+      await assertSafeUrlTarget(nextUrl, options.lookupImpl);
+      currentUrl = nextUrl;
+      continue;
+    }
+    res = nextRes;
+    break;
+  }
 
-  const finalUrl = res.url || parsed.toString();
+  if (!res) throw new Error('网页抓取未能获得响应');
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`网页抓取返回 HTTP ${res.status}`);
+  }
+
+  const finalUrl = res.url || currentUrl.toString();
   try {
     if (isBlockedFetchHost(new URL(finalUrl).hostname)) {
+      await res.body?.cancel().catch(() => {});
       throw new Error('重定向目标为内网地址，已拦截');
     }
   } catch (error) {
     if (error instanceof Error && error.message.includes('内网')) throw error;
   }
 
-  const buffer = await res.arrayBuffer();
-  const sliced = buffer.byteLength > FETCH_MAX_BYTES ? buffer.slice(0, FETCH_MAX_BYTES) : buffer;
+  const sliced = await readResponseBytesLimited(res, FETCH_MAX_BYTES);
   const rawText = new TextDecoder('utf-8', { fatal: false }).decode(sliced);
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
 

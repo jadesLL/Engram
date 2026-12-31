@@ -227,3 +227,29 @@ test('跨轮转写回放模拟：长会话续聊走同一前缀，Prompt Cache �
   const hitRate = (totalCachedTokens / totalPromptTokens) * 100;
   assert.ok(hitRate >= 99, `续聊轮命中率应 ≥ 99%，实际 ${hitRate.toFixed(2)}%`);
 });
+
+test('transcriptCodec：保留并还原带工具调用步骤的 Anthropic thinking signature 与 redactedThinking', () => {
+  const raw: LlmMessage[] = [
+    { role: 'user', content: '查页面' },
+    {
+      role: 'assistant',
+      content: '',
+      reasoning: '思考内容',
+      reasoningSignature: 'sig-abc-999',
+      redactedThinking: ['blob-1'],
+      toolCalls: [{ id: 'c1', name: 'pages_list', arguments: '{}' }],
+    },
+    { role: 'tool', toolCallId: 'c1', toolName: 'pages_list', content: '[]' },
+    { role: 'assistant', content: '查完了', reasoning: '终态思考不落库', reasoningSignature: 'sig-drop' },
+  ];
+  const stored = sanitizeTranscriptForStorage(raw);
+  const restored = hydrateTranscript(JSON.parse(JSON.stringify(stored)));
+  assert.equal(restored.length, 4);
+  const step1 = restored[1] as Extract<LlmMessage, { role: 'assistant' }>;
+  assert.equal(step1.reasoning, '思考内容');
+  assert.equal(step1.reasoningSignature, 'sig-abc-999');
+  assert.deepEqual(step1.redactedThinking, ['blob-1']);
+  const finalStep = restored[3] as Extract<LlmMessage, { role: 'assistant' }>;
+  assert.equal(finalStep.reasoning, undefined);
+  assert.equal(finalStep.reasoningSignature, undefined);
+});

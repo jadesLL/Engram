@@ -246,3 +246,14 @@ test('收集箱原生工具：inbox_read 支持 offset/limit 分段读取，暴�
   assert.match(page2.text, /第 2501–5000 字 \/ 共 5000 字/);
   assert.equal(page2.text.includes('还有'), false);
 });
+
+test('无人值守模式（unattended）从工具表剥离 ask_user，禁止后台任务阻塞等待弹窗', async () => {
+  const normal = nativeTools.resolveNativeToolRegistry();
+  assert.ok(normal.definitions.some((d) => d.name === 'ask_user'));
+
+  const unattended = nativeTools.resolveNativeToolRegistry({ unattended: true });
+  assert.equal(unattended.definitions.some((d) => d.name === 'ask_user'), false);
+  const blocked = await unattended.execute('ask_user', '{"questions":[{"question":"测试"}]}', { unattended: true });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.text, /无人值守/);
+});
