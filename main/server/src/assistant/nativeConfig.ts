@@ -261,6 +261,7 @@ function normalizeNativeModels(input: SyncedAgentModelConfig | null | undefined)
               id: m.id.trim(),
               ...(m.name ? { name: m.name.trim() } : {}),
               ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
+              ...(typeof m.maxTokens === 'number' && m.maxTokens > 0 ? { maxTokens: Math.round(m.maxTokens) } : {}),
               ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
             }))
         : [],
@@ -565,6 +566,7 @@ function resolveForProvider(
     api: normalizeApi(provider.api),
     baseUrl,
     apiKey: effectiveKey,
+    ...(typeof meta?.maxTokens === 'number' && meta.maxTokens > 0 ? { maxTokens: meta.maxTokens } : {}),
     // 0 = 模型目录未声明窗口，由运行时设置里的「默认上下文窗口」兜底
     contextWindow: meta?.contextWindow || 0,
     supportsImage: modalities.includes('image'),

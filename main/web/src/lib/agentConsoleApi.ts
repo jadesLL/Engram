@@ -87,6 +87,10 @@ export interface OfficialProviderPayload {
 export interface CustomProviderModelEntry {
   id: string;
   name: string;
+  /** 单模型上下文窗口（token）；缺省表示使用全局默认上下文窗口 */
+  contextWindow?: number;
+  /** 单模型最大输出 token；缺省表示使用运行时默认（8192） */
+  maxTokens?: number;
   /** pi-ai 提供者模型支持读取的输入类型（字段名就是 input；缺省表示未声明） */
   input?: ModelInputModality[];
 }
@@ -282,8 +286,10 @@ export async function deleteProvider(id: string): Promise<ModelsPayload> {
   return data;
 }
 
-export async function discoverModels(body: DiscoverModelsBody): Promise<{ models: Array<{ id: string; name: string }> }> {
-  const { data } = await api.post<{ models: Array<{ id: string; name: string }> }>(
+export async function discoverModels(body: DiscoverModelsBody): Promise<{
+  models: Array<{ id: string; name: string; contextWindow?: number; maxTokens?: number }>;
+}> {
+  const { data } = await api.post<{ models: Array<{ id: string; name: string; contextWindow?: number; maxTokens?: number }> }>(
     '/api/agent-console/models/discover',
     body,
   );

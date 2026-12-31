@@ -47,6 +47,8 @@ export interface SyncedProviderModel {
   id: string;
   name?: string;
   contextWindow?: number;
+  /** 单模型最大输出 token；缺省 = 由运行时默认值（8192）兜底 */
+  maxTokens?: number;
   /** pi-ai 的输入能力字段名是 input（缺省表示继承提供商默认） */
   input?: string[];
 }
@@ -400,6 +402,7 @@ export function readAgentModelConfig(home: string): SyncedAgentModelConfig {
         id: model.id,
         ...(model.name ? { name: model.name } : {}),
         ...(typeof model.contextWindow === 'number' ? { contextWindow: model.contextWindow } : {}),
+        ...(typeof model.maxTokens === 'number' && model.maxTokens > 0 ? { maxTokens: model.maxTokens } : {}),
         ...(model.input?.length ? { input: [...model.input] } : {}),
       })),
     };
@@ -444,6 +447,9 @@ function normalizeProvider(id: string, raw: Record<string, unknown>): SyncedProv
         ...(trimmedText(item.name) ? { name: trimmedText(item.name) } : {}),
         ...(typeof item.contextWindow === 'number' && Number.isFinite(item.contextWindow) && item.contextWindow > 0
           ? { contextWindow: item.contextWindow }
+          : {}),
+        ...(typeof item.maxTokens === 'number' && Number.isFinite(item.maxTokens) && item.maxTokens > 0
+          ? { maxTokens: Math.round(item.maxTokens) }
           : {}),
         ...(input?.length ? { input } : {}),
       });
@@ -996,6 +1002,9 @@ function setProviderModels(lines: string[], providerId: string, models: SyncedPr
     if (typeof model.contextWindow === 'number' && model.contextWindow > 0) {
       serialized.push(childIndent + 'contextWindow: ' + model.contextWindow);
     }
+    if (typeof model.maxTokens === 'number' && model.maxTokens > 0) {
+      serialized.push(childIndent + 'maxTokens: ' + model.maxTokens);
+    }
     if (model.input?.length) {
       serialized.push(childIndent + 'input:');
       for (const item of model.input) serialized.push(childIndent + '- ' + yamlScalar(item));
@@ -1054,6 +1063,9 @@ function serializeProviderBlock(providerId: string, provider: SyncedProviderConf
       if (model.name) lines.push(childIndent + 'name: ' + yamlScalar(model.name));
       if (typeof model.contextWindow === 'number' && model.contextWindow > 0) {
         lines.push(childIndent + 'contextWindow: ' + model.contextWindow);
+      }
+      if (typeof model.maxTokens === 'number' && model.maxTokens > 0) {
+        lines.push(childIndent + 'maxTokens: ' + model.maxTokens);
       }
       if (model.input?.length) {
         lines.push(childIndent + 'input:');
