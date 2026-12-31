@@ -92,9 +92,11 @@ test('自定义地址：openai-completions / openai-responses / anthropic-messag
   const anthropicV1 = titleRequest({ apiKey: 'k', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-x', api: 'anthropic-messages' }, 'p');
   assert.equal(anthropicV1?.url, 'https://api.anthropic.com/v1/messages');
 
-  // 推理模型不传 temperature，避免部分网关 400
+  // 所有标题请求都不带 temperature，交给模型默认值（推理/思考模型普遍锁定 1 或拒绝自定义值）
   const reasoner = titleRequest({ apiKey: 'k', baseUrl: 'https://api.deepseek.com', model: 'deepseek-reasoner', api: 'openai-completions' }, 'p');
-  assert.equal('temperature' in (reasoner?.body || {}), false);
+  for (const request of [chat, reasoner]) {
+    assert.equal('temperature' in (request?.body || {}), false);
+  }
 });
 
 test('模型命名：拿到标题就归一化返回，失败一律返回 null', async () => {

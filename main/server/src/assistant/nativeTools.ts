@@ -182,7 +182,7 @@ async function summarizeConvertedInboxMarkdown(
           content: `原件：${path.posix.basename(relPath)}\n\n转换稿：\n${source}`,
         },
       ],
-      { config, maxTokens: 16_384, temperature: 0.2, signal },
+      { config, maxTokens: 16_384, signal },
     );
     const summary = result.text.trim();
     return summary || fallback || '（未能生成摘要，请用 inbox_read 查看产物）';

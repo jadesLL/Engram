@@ -64,7 +64,6 @@ export async function completeVideo(
   const messages: ChatMessage[] = [{ role: 'user', content: parts }];
   const common = {
     maxTokens: options.maxTokens ?? VIDEO_MAX_TOKENS,
-    temperature: 0.2,
     signal: options.signal,
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs ?? 600_000,
@@ -104,7 +103,6 @@ export async function probeVideoModel(): Promise<ProbeResult> {
   try {
     const result = await completeText([{ role: 'user', content: '只回复两个字：已连通' }], {
       maxTokens: 64,
-      temperature: 0,
       timeoutMs: 60_000,
       config: videoAgentConfig(model),
     });

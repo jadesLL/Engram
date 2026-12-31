@@ -333,7 +333,6 @@ export async function beautifyDocument(
     try {
       const result = await complete(buildEditorAiMessages({ task: 'beautify', document: text }), {
         maxTokens: options.maxTokens ?? BEAUTIFY_MAX_TOKENS,
-        temperature: 0.1,
         timeoutMs: options.timeoutMs ?? 240_000,
         signal: options.signal,
         config,

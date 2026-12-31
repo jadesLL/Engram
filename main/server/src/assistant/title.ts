@@ -7,7 +7,6 @@ import {
   pickAnthropicText,
   pickChatCompletionsText,
   pickResponsesText,
-  supportsOpenAiTemperature,
 } from '../lib/llmWire.js';
 
 /**
@@ -127,7 +126,6 @@ export function titleRequest(config: AgentConfig, prompt: string): TitleRequest 
         model,
         messages: [{ role: 'user', content: prompt }],
         max_tokens: TITLE_MAX_TOKENS,
-        ...(supportsOpenAiTemperature(model) ? { temperature: 0.2 } : {}),
         stream: false,
       },
       pick: pickChatCompletionsText,
@@ -164,7 +162,6 @@ export function titleRequest(config: AgentConfig, prompt: string): TitleRequest 
       model: route.model,
       messages: [{ role: 'user', content: prompt }],
       max_tokens: TITLE_MAX_TOKENS,
-      ...(supportsOpenAiTemperature(route.model) ? { temperature: 0.2 } : {}),
       stream: false,
     },
     pick: pickChatCompletionsText,

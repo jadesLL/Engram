@@ -250,29 +250,19 @@ test('流式请求遇到 max_tokens 超限错误时自动降到 8192 重试流�
   assert.deepEqual(deltas, ['重试成功']);
 });
 
-test('固定温度模型：400 invalid temperature 时去掉 temperature 重试流式请求', async () => {
-  const deltas: string[] = [];
+test('流式请求统一不带 temperature（Kimi K3.2 等固定温度模型也能直接跑通）', async () => {
   const bodies: any[] = [];
   const result = await streamText([{ role: 'user', content: '写一段' }], {
-    config: { ...CONFIG, model: 'custom-m' },
-    temperature: 0.2,
+    config: { ...CONFIG, model: 'kimi-k3.2-flash' },
     fetchImpl: async (_url, init) => {
-      const body = JSON.parse(String(init?.body || '{}'));
-      bodies.push(body);
-      if (bodies.length === 1) {
-        return jsonResponse({ error: { message: 'invalid temperature: only 1 is allowed for this model', type: 'invalid_request_error' } }, 400);
-      }
+      bodies.push(JSON.parse(String(init?.body || '{}')));
       return sseResponse([
-        frame({ choices: [{ delta: { content: '可以写' } }] }),
-        frame({ choices: [{ delta: { content: '。' }, finish_reason: 'stop' }] }),
+        frame({ choices: [{ delta: { content: '可以写' }, finish_reason: 'stop' }] }),
         'data: [DONE]\n\n',
       ]);
     },
-    onDelta: (text) => deltas.push(text),
   });
-  assert.equal(result.text, '可以写。');
-  assert.deepEqual(deltas, ['可以写', '。']);
-  assert.equal(bodies.length, 2);
-  assert.equal(bodies[0].temperature, 0.2);
-  assert.equal('temperature' in bodies[1], false);
+  assert.equal(result.text, '可以写');
+  assert.equal(bodies.length, 1);
+  assert.equal('temperature' in bodies[0], false);
 });

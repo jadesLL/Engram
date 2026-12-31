@@ -235,7 +235,6 @@ export async function compactMessagesIfNeeded(options: {
         },
       ],
       maxTokens: 1500,
-      temperature: 0.1,
       maxRetries: 1,
       signal: options.signal,
       fetchImpl: options.fetchImpl,
