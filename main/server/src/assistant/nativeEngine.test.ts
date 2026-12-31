@@ -720,6 +720,45 @@ test('llmStream (OpenAI)：多工具调用带图不破坏 tool 连续性，且�
   assert.equal(result.text, '完成');
 });
 
+test('llmStream (openai-completions)：模型只接受 temperature=1 时自动去掉 temperature 重试，Kimi K3 预先不发送', async () => {
+  const bodies: any[] = [];
+  const result = await streamLlmStep({
+    endpoint: { ...baseEndpoint, model: 'custom-m', baseUrl: 'https://gw.example/v1' },
+    messages: [{ role: 'user', content: 'hi' }],
+    temperature: 0.1,
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body || '{}')));
+      if (bodies.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'invalid temperature: only 1 is allowed for this model', type: 'invalid_request_error' } }), { status: 400 });
+      }
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    },
+  });
+  assert.equal(result.text, 'ok');
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].temperature, 0.1);
+  assert.equal('temperature' in bodies[1], false);
+
+  const kimiBodies: any[] = [];
+  await streamLlmStep({
+    endpoint: { ...baseEndpoint, model: 'kimi-k3.2-flash', baseUrl: 'https://api.moonshot.cn/v1' },
+    messages: [{ role: 'user', content: 'hi' }],
+    temperature: 0.1,
+    fetchImpl: async (_url, init) => {
+      kimiBodies.push(JSON.parse(String(init?.body || '{}')));
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    },
+  });
+  assert.equal(kimiBodies.length, 1);
+  assert.equal('temperature' in kimiBodies[0], false);
+});
+
 test('llmStream (Anthropic)：合并连续 user、保留思考 signature 回传、捕获 SSE error 与激活 thinking effort', async () => {
   const captured: any[] = [];
   const endpoint: ResolvedAgentEndpoint = {

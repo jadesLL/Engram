@@ -233,6 +233,39 @@ test('普通 400 不因 token 关键词之外的原因重试', async () => {
   assert.equal(calls.length, 1);
 });
 
+test('固定温度模型：Kimi K2.5/K3 不发送自定义 temperature，避免 400 invalid temperature', () => {
+  for (const model of ['kimi-k3.2-flash', 'kimi-k2.5-preview']) {
+    const request = modelRequest(
+      { apiKey: 'k', baseUrl: 'https://api.moonshot.cn/v1', model, api: 'openai-completions' } as any,
+      messages,
+      { temperature: 0.2 },
+    );
+    assert.equal('temperature' in (request.body as any), false, model);
+  }
+  const normal = modelRequest(
+    { apiKey: 'k', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k2-0905-preview', api: 'openai-completions' } as any,
+    messages,
+    { temperature: 0.2 },
+  );
+  assert.equal((normal.body as any).temperature, 0.2, '未固定温度的模型照常发送');
+});
+
+test('未预判到的固定温度模型：400 invalid temperature 时去掉 temperature 自动重试一次', async () => {
+  const { fetchImpl, calls } = fakeFetch([
+    { status: 400, body: { error: { message: 'invalid temperature: only 1 is allowed for this model', type: 'invalid_request_error' } } },
+    { body: { choices: [{ message: { content: '重试成功' }, finish_reason: 'stop' }] } },
+  ]);
+  const result = await completeText(messages, {
+    fetchImpl,
+    config: { apiKey: 'k', baseUrl: 'https://gw.example/v1', model: 'custom-m', api: 'openai-completions' } as any,
+    temperature: 0.2,
+  });
+  assert.equal(result.text, '重试成功');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].body.temperature, 0.2);
+  assert.equal('temperature' in calls[1].body, false);
+});
+
 /** 视频/图片内容块：只允许自定义 OpenAI 兼容网关，其余路由/协议必须明确失败而不是丢媒体 */
 test('多模态：OpenAI 兼容网关的内容块原样进入请求体', () => {
   const request = modelRequest(
