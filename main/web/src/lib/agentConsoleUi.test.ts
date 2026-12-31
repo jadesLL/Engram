@@ -640,3 +640,37 @@ test('ModelsPanel：每个模型提供商（官方与自定义）提供默认勾
   assert.doesNotMatch(panel, /每个模型可单独(?:勾选|开启|关闭)?同步/, '同步开关粒度是提供商，不是单个模型');
   assert.match(panel, /\.sync-chip/, '缺少提供商级同步胶囊样式');
 });
+
+test('normalizeModels：保留 ZCode 请求参数映射与新增 Google 协议默认值', () => {
+  const models = normalizeModels({
+    writable: true,
+    official: {
+      providerId: 'deepseek-official',
+      models: [{
+        id: 'deepseek-flash',
+        reasoningEfforts: { low: 'low', high: 'max' },
+        reasoningLevelMap: '{"reasoning_effort": reasoningLevel}',
+        maxOutputTokensMap: '{"max_tokens": maxOutputTokens}',
+      }],
+    },
+    customProviders: [{
+      id: 'gateway',
+      api: 'google-generative-ai',
+      baseURL: 'https://g.example.test/v1beta',
+      models: [{
+        id: 'gemini-test',
+        input: ['text', 'image', 'video'],
+        reasoningEfforts: { low: 'low', high: 'high' },
+        reasoningLevelMap: '{"generationConfig":{"thinkingConfig":{"thinkingLevel": reasoningLevel}}}',
+        maxOutputTokensMap: '{"generationConfig":{"maxOutputTokens": maxOutputTokens}}',
+      }],
+    }],
+  });
+  assert.equal(models.official?.models[0]?.reasoningLevelMap, '{"reasoning_effort": reasoningLevel}');
+  assert.equal(models.official?.models[0]?.maxOutputTokensMap, '{"max_tokens": maxOutputTokens}');
+  assert.equal(models.customProviders[0]?.models[0]?.reasoningLevelMap, '{"generationConfig":{"thinkingConfig":{"thinkingLevel": reasoningLevel}}}');
+  assert.equal(models.customProviders[0]?.models[0]?.maxOutputTokensMap, '{"generationConfig":{"maxOutputTokens": maxOutputTokens}}');
+  assert.deepEqual(models.apiProtocols, DEFAULT_API_PROTOCOLS);
+  assert.ok(models.apiProtocols.includes('google-generative-ai'));
+  assert.ok(models.apiProtocols.includes('google-interactions'));
+});

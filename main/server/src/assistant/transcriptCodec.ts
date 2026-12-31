@@ -83,7 +83,12 @@ export function sanitizeTranscriptForStorage(messages: LlmMessage[]): LlmMessage
           id: call.id,
           name: call.name,
           arguments: call.arguments,
+          ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
         }));
+      }
+      if (msg.googleThoughtSignature) assistant.googleThoughtSignature = msg.googleThoughtSignature;
+      if (msg.googleReasoningSignature) assistant.googleReasoningSignature = msg.googleReasoningSignature;
+      if (msg.toolCalls?.length || msg.googleReasoningSignature) {
         if (msg.reasoning) assistant.reasoning = msg.reasoning;
         if (msg.reasoningSignature) assistant.reasoningSignature = msg.reasoningSignature;
         if (msg.redactedThinking?.length) {
@@ -175,6 +180,12 @@ export function hydrateTranscript(raw: unknown): LlmMessage[] {
       if (typeof msg.reasoningSignature === 'string' && msg.reasoningSignature) {
         assistant.reasoningSignature = msg.reasoningSignature;
       }
+      if (typeof msg.googleThoughtSignature === 'string' && msg.googleThoughtSignature) {
+        assistant.googleThoughtSignature = msg.googleThoughtSignature;
+      }
+      if (typeof msg.googleReasoningSignature === 'string' && msg.googleReasoningSignature) {
+        assistant.googleReasoningSignature = msg.googleReasoningSignature;
+      }
       if (Array.isArray(msg.redactedThinking)) {
         const redacted = msg.redactedThinking.filter((x: unknown): x is string => typeof x === 'string' && Boolean(x));
         if (redacted.length) assistant.redactedThinking = redacted;
@@ -192,6 +203,9 @@ export function hydrateTranscript(raw: unknown): LlmMessage[] {
             id: call.id,
             name: call.name,
             arguments: call.arguments,
+            ...(typeof call.thoughtSignature === 'string' && call.thoughtSignature
+              ? { thoughtSignature: call.thoughtSignature }
+              : {}),
           }));
         }
       }

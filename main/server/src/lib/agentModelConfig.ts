@@ -18,6 +18,7 @@ import {
   normalizeModelReasoningEfforts,
   type ModelReasoningEfforts,
 } from './reasoningEffort.js';
+import { compileModelOptionMap } from './modelOptionMap.js';
 
 /**
  * 内置 Agent 模型配置的读取 / 合并 / 写回（多端同步 `agent_model_config` 的数据面）。
@@ -58,6 +59,10 @@ export interface SyncedProviderModel {
   reasoningEfforts?: ModelReasoningEfforts;
   /** pi-ai 的输入能力字段名是 input（缺省表示继承提供商默认） */
   input?: string[];
+  /** ZCode 规则解析出的思考档位请求参数映射（受限 CEL → JSON Merge Patch） */
+  reasoningLevelMap?: string;
+  /** ZCode 规则解析出的最大输出请求参数映射（受限 CEL → JSON Merge Patch） */
+  maxOutputTokensMap?: string;
 }
 
 /** 第三方 / 自定义提供商（llm-pi-ai 的 config.providers.<id>） */
@@ -81,6 +86,9 @@ export interface SyncedOfficialModel {
   /** 模型支持的思考强度档位（DSH reasoningEfforts 形状）；缺省 = 沿用全部三档 */
   reasoningEfforts?: ModelReasoningEfforts;
   inputModalities?: string[];
+  /** ZCode 规则解析出的请求参数映射（受限 CEL → JSON Merge Patch） */
+  reasoningLevelMap?: string;
+  maxOutputTokensMap?: string;
 }
 
 export interface SyncedOfficialConfig {
@@ -417,6 +425,21 @@ function readDefaultModel(patchText: string): SyncedDefaultModel {
 }
 
 /** 官方配置的凭据引用名（缺省 DEEPSEEK_API_KEY） */
+const MAX_MODEL_OPTION_MAP_LENGTH = 16_000;
+
+/** 校验并归一化 ZCode 请求参数映射；坏表达式 / 超长值直接丢弃，避免同步脏数据进入请求期。 */
+export function normalizeModelOptionMapField(value: unknown, variableName: 'reasoningLevel' | 'maxOutputTokens'): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_MODEL_OPTION_MAP_LENGTH) return undefined;
+  try {
+    compileModelOptionMap(trimmed, variableName);
+    return trimmed;
+  } catch {
+    return undefined;
+  }
+}
+
 export function officialKeyRef(official: SyncedOfficialConfig): string {
   return (official.apiKeyEnv || '').trim() || 'DEEPSEEK_API_KEY';
 }
@@ -484,6 +507,8 @@ function normalizeProvider(id: string, raw: Record<string, unknown>): SyncedProv
         ? item.input.filter((value): value is string => typeof value === 'string' && value.length > 0)
         : undefined;
       const reasoningEfforts = normalizeModelReasoningEfforts(item.reasoningEfforts);
+      const reasoningLevelMap = normalizeModelOptionMapField(item.reasoningLevelMap, 'reasoningLevel');
+      const maxOutputTokensMap = normalizeModelOptionMapField(item.maxOutputTokensMap, 'maxOutputTokens');
       models.push({
         id: modelId,
         ...(trimmedText(item.name) ? { name: trimmedText(item.name) } : {}),
@@ -495,6 +520,8 @@ function normalizeProvider(id: string, raw: Record<string, unknown>): SyncedProv
           : {}),
         ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
         ...(input?.length ? { input } : {}),
+        ...(reasoningLevelMap ? { reasoningLevelMap } : {}),
+        ...(maxOutputTokensMap ? { maxOutputTokensMap } : {}),
       });
     }
   }
@@ -530,6 +557,8 @@ function normalizeOfficial(raw: Record<string, unknown>): SyncedOfficialConfig {
         ? item.inputModalities.filter((value): value is string => typeof value === 'string' && value.length > 0)
         : undefined;
       const reasoningEfforts = normalizeModelReasoningEfforts(item.reasoningEfforts);
+      const reasoningLevelMap = normalizeModelOptionMapField(item.reasoningLevelMap, 'reasoningLevel');
+      const maxOutputTokensMap = normalizeModelOptionMapField(item.maxOutputTokensMap, 'maxOutputTokens');
       models.push({
         id: modelId,
         ...(trimmedText(item.name) ? { name: trimmedText(item.name) } : {}),
@@ -538,6 +567,8 @@ function normalizeOfficial(raw: Record<string, unknown>): SyncedOfficialConfig {
           : {}),
         ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
         ...(inputModalities?.length ? { inputModalities } : {}),
+        ...(reasoningLevelMap ? { reasoningLevelMap } : {}),
+        ...(maxOutputTokensMap ? { maxOutputTokensMap } : {}),
       });
     }
     if (models.length) out.models = models;

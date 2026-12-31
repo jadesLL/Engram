@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DATA_DIR } from '../config.js';
 import { getSetting, setSetting } from '../lib/db.js';
 import {
+  normalizeModelOptionMapField,
   officialKeyRef,
   parseAgentModelConfig,
   readAgentModelConfig,
@@ -50,7 +51,7 @@ export const DEFAULT_OFFICIAL_MODEL = 'deepseek-chat';
 export const NATIVE_ENGINE_NAME = 'engram-native';
 export const NATIVE_ENGINE_VERSION = '1.0.0';
 
-export type ModelWireApi = 'openai-completions' | 'openai-responses' | 'anthropic-messages';
+export type ModelWireApi = 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai' | 'google-interactions';
 
 export type WebSearchProvider =
   | 'auto'
@@ -118,6 +119,10 @@ export interface ResolvedAgentEndpoint {
   reasoningEffort?: string;
   /** 该档位实际发送给模型 API 的参数值；空字符串表示显式不发送 */
   reasoningEffortValue?: string;
+  /** ZCode 规则解析出的思考档位请求参数映射（受限 CEL → JSON Merge Patch） */
+  reasoningLevelMap?: string;
+  /** ZCode 规则解析出的最大输出请求参数映射（受限 CEL → JSON Merge Patch） */
+  maxOutputTokensMap?: string;
 }
 
 export interface ProviderPresetTemplate {
@@ -198,6 +203,14 @@ export const PROVIDER_PRESET_TEMPLATES: ProviderPresetTemplate[] = [
     ],
   },
   {
+    id: 'google',
+    displayName: 'Google Gemini',
+    api: 'google-generative-ai',
+    baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+    apiKeyEnv: 'GOOGLE_GENERATIVE_AI_API_KEY',
+    defaultModels: [],
+  },
+  {
     id: 'openrouter',
     displayName: 'OpenRouter',
     api: 'openai-completions',
@@ -243,7 +256,7 @@ function normalizeRuntimeMaxOutputTokens(value: unknown, fallback: number): numb
   return parsed == null ? fallback : Math.min(parsed, MAX_TOKEN_LIMIT);
 }
 
-const VALID_APIS = new Set<ModelWireApi>(['openai-completions', 'openai-responses', 'anthropic-messages']);
+const VALID_APIS = new Set<ModelWireApi>(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'google-interactions']);
 const VALID_SEARCH_PROVIDERS = new Set<WebSearchProvider>([
   'auto', 'deepseek', 'deepseek-messages', 'bocha', 'tavily', 'serper', 'exa', 'searxng', 'duckduckgo',
 ]);
@@ -275,12 +288,16 @@ function normalizeNativeModels(input: SyncedAgentModelConfig | null | undefined)
   const officialModels = Array.isArray(input.official?.models)
     ? input.official.models.map((item) => {
         const reasoningEfforts = normalizeModelReasoningEfforts(item.reasoningEfforts);
+        const reasoningLevelMap = normalizeModelOptionMapField(item.reasoningLevelMap, 'reasoningLevel');
+        const maxOutputTokensMap = normalizeModelOptionMapField(item.maxOutputTokensMap, 'maxOutputTokens');
         return {
           id: item.id,
           ...(item.name ? { name: item.name } : {}),
           ...(typeof item.contextWindow === 'number' && item.contextWindow > 0 ? { contextWindow: item.contextWindow } : {}),
           ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
           inputModalities: normalizeInputModalities(item.inputModalities, ['text']),
+          ...(reasoningLevelMap ? { reasoningLevelMap } : {}),
+          ...(maxOutputTokensMap ? { maxOutputTokensMap } : {}),
         };
       })
     : base.official.models;
@@ -311,6 +328,8 @@ function normalizeNativeModels(input: SyncedAgentModelConfig | null | undefined)
             .filter((m) => m && typeof m.id === 'string' && m.id.trim())
             .map((m) => {
               const reasoningEfforts = normalizeModelReasoningEfforts(m.reasoningEfforts);
+              const reasoningLevelMap = normalizeModelOptionMapField(m.reasoningLevelMap, 'reasoningLevel');
+              const maxOutputTokensMap = normalizeModelOptionMapField(m.maxOutputTokensMap, 'maxOutputTokens');
               return {
                 id: m.id.trim(),
                 ...(m.name ? { name: m.name.trim() } : {}),
@@ -318,6 +337,8 @@ function normalizeNativeModels(input: SyncedAgentModelConfig | null | undefined)
                 ...(typeof m.maxTokens === 'number' && m.maxTokens > 0 ? { maxTokens: Math.round(m.maxTokens) } : {}),
                 ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
                 ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
+                ...(reasoningLevelMap ? { reasoningLevelMap } : {}),
+                ...(maxOutputTokensMap ? { maxOutputTokensMap } : {}),
               };
             })
         : [],
@@ -607,6 +628,8 @@ function resolveForProvider(
       ...(reasoningChoice
         ? { reasoningEffort: reasoningChoice.level, reasoningEffortValue: reasoningChoice.value }
         : {}),
+      ...(meta?.reasoningLevelMap ? { reasoningLevelMap: meta.reasoningLevelMap } : {}),
+      ...(meta?.maxOutputTokensMap ? { maxOutputTokensMap: meta.maxOutputTokensMap } : {}),
     };
   }
 
@@ -644,6 +667,8 @@ function resolveForProvider(
     ...(reasoningChoice
       ? { reasoningEffort: reasoningChoice.level, reasoningEffortValue: reasoningChoice.value }
       : {}),
+    ...(meta?.reasoningLevelMap ? { reasoningLevelMap: meta.reasoningLevelMap } : {}),
+    ...(meta?.maxOutputTokensMap ? { maxOutputTokensMap: meta.maxOutputTokensMap } : {}),
   };
 }
 

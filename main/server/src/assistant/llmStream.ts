@@ -1,6 +1,7 @@
 import type { ResolvedAgentEndpoint } from './nativeConfig.js';
 import type { UsageStep } from './usage.js';
 import { DEFAULT_MAX_OUTPUT_TOKENS } from '../lib/tokenLimits.js';
+import { applyModelOptionMaps, type JsonObject } from '../lib/modelOptionMap.js';
 import {
   anthropicMessagesUrl,
   classifyHttpError,
@@ -18,10 +19,12 @@ export { LlmStreamError, type LlmErrorCode };
 /**
  * 纯 TypeScript 零依赖多协议流式 LLM 客户端（支持工具调用、思考流、多模态图片、AbortSignal）。
  *
- * 覆盖三大主流线协议：
+ * 覆盖五类线协议：
  *  - `openai-completions`（DeepSeek / OpenAI / DashScope / GLM / Kimi / SiliconFlow / OpenRouter / Ollama）
  *  - `anthropic-messages`（Anthropic Claude 及兼容网关）
  *  - `openai-responses`（OpenAI Responses API）
+ *  - `google-generative-ai`（Gemini generateContent / streamGenerateContent）
+ *  - `google-interactions`（Gemini Interactions，无状态模式）
  *
  * 每一帧正文 / 思考内容通过回调实时推送，支持前端真正逐字打字机渲染，
  * 用户停止时直接通过 AbortSignal 中断底层 HTTP 连接。
@@ -35,6 +38,8 @@ export interface LlmToolCall {
   id: string;
   name: string;
   arguments: string;
+  /** Gemini thoughtSignature：generateContent 的 functionCall / Interactions 的 function_call 回放签名 */
+  thoughtSignature?: string;
 }
 
 export type LlmMessage =
@@ -48,6 +53,10 @@ export type LlmMessage =
       reasoningSignature?: string;
       /** Anthropic redacted_thinking 密文块（多步工具调用需原样回传） */
       redactedThinking?: string[];
+      /** Gemini 文字 part / 普通输出的 thoughtSignature（跨轮回放） */
+      googleThoughtSignature?: string;
+      /** Gemini 思考 step 的 thoughtSignature（Interactions 的 thought 回放） */
+      googleReasoningSignature?: string;
       toolCalls?: LlmToolCall[];
     }
   | {
@@ -101,6 +110,8 @@ export interface LlmStepResult {
   reasoning: string;
   reasoningSignature?: string;
   redactedThinking?: string[];
+  googleThoughtSignature?: string;
+  googleReasoningSignature?: string;
   toolCalls: LlmToolCall[];
   finishReason: string;
   usage?: UsageStep;
@@ -110,6 +121,24 @@ export interface LlmStepResult {
 function reasoningWireValue(endpoint: ResolvedAgentEndpoint): string | undefined {
   const raw = endpoint.reasoningEffortValue ?? endpoint.reasoningEffort;
   return typeof raw === 'string' ? raw.trim() : undefined;
+}
+
+/** 把 ZCode 规则的 option map 以 JSON Merge Patch 叠加到协议请求体上；坏规则不阻断请求。 */
+function applyEndpointOptionMaps(
+  endpoint: ResolvedAgentEndpoint,
+  body: Record<string, unknown>,
+  values: { reasoningLevel?: string; maxOutputTokens: number },
+): Record<string, unknown> {
+  const specs = {
+    ...(endpoint.reasoningLevelMap ? { reasoningLevel: endpoint.reasoningLevelMap } : {}),
+    ...(endpoint.maxOutputTokensMap ? { maxOutputTokens: endpoint.maxOutputTokensMap } : {}),
+  };
+  if (!specs.reasoningLevel && !specs.maxOutputTokens) return body;
+  try {
+    return applyModelOptionMaps(body as JsonObject, specs, values) as Record<string, unknown>;
+  } catch {
+    return body;
+  }
 }
 
 function anthropicThinkingBudget(effort: string, maxTokens: number): number | null {
@@ -377,34 +406,43 @@ async function runOpenAiCompletions(options: LlmStreamOptions, attempt: AttemptC
   const url = joinApiUrl(endpoint.baseUrl, '/chat/completions');
   const maxTokens = options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
 
-  const body: Record<string, unknown> = {
-    model: endpoint.model,
-    messages: toOpenAiMessages(messages),
-    max_tokens: maxTokens,
-    stream: true,
-    stream_options: { include_usage: true },
+  let useReasoningMap = Boolean(endpoint.reasoningLevelMap);
+  const buildBody = (): Record<string, unknown> => {
+    const next: Record<string, unknown> = {
+      model: endpoint.model,
+      messages: toOpenAiMessages(messages),
+      max_tokens: maxTokens,
+      stream: true,
+      stream_options: { include_usage: true },
+    };
+    if (typeof options.temperature === 'number' && supportsOpenAiTemperature(endpoint.model)) {
+      next.temperature = options.temperature;
+    }
+    const effort = reasoningWireValue(endpoint);
+    if (effort && !useReasoningMap) {
+      next.reasoning_effort = effort;
+    }
+    if (options.cacheKey && shouldSendOpenAiCacheKey(endpoint)) {
+      next.prompt_cache_key = options.cacheKey;
+    }
+    if (tools && tools.length > 0) {
+      next.tools = tools.map((tool) => ({
+        type: 'function',
+        function: {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters,
+        },
+      }));
+      next.tool_choice = 'auto';
+    }
+    return applyEndpointOptionMaps(
+      useReasoningMap ? endpoint : { ...endpoint, reasoningLevelMap: undefined },
+      next,
+      { reasoningLevel: endpoint.reasoningEffort, maxOutputTokens: maxTokens },
+    );
   };
-  if (typeof options.temperature === 'number' && supportsOpenAiTemperature(endpoint.model)) {
-    body.temperature = options.temperature;
-  }
-  const effort = reasoningWireValue(endpoint);
-  if (effort) {
-    body.reasoning_effort = effort;
-  }
-  if (options.cacheKey && shouldSendOpenAiCacheKey(endpoint)) {
-    body.prompt_cache_key = options.cacheKey;
-  }
-  if (tools && tools.length > 0) {
-    body.tools = tools.map((tool) => ({
-      type: 'function',
-      function: {
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.parameters,
-      },
-    }));
-    body.tool_choice = 'auto';
-  }
+  let body = buildBody();
 
   let response = await fetchWithFirstByteTimeout(
     fetchImpl,
@@ -420,22 +458,29 @@ async function runOpenAiCompletions(options: LlmStreamOptions, attempt: AttemptC
     attempt,
   );
 
-  // 部分兼容网关不支持 stream_options / prompt_cache_key / reasoning_effort，遇到 400 时自动剔除对应字段重发
-  let retryBudget = 3;
+  // 部分兼容网关不支持 ZCode 参数映射 / stream_options / prompt_cache_key / reasoning_effort，遇到 400 时自动降级重发
+  let retryBudget = 4;
   while (!response.ok && response.status === 400 && retryBudget > 0) {
     const errText = await response.text().catch(() => '');
     let stripped = false;
-    if (body.stream_options && /stream_options/i.test(errText)) {
-      delete body.stream_options;
+    if (useReasoningMap && /thinking|enable_thinking|reasoning|unrecognized|extra_forbidden|unknown field|not supported/i.test(errText)) {
+      // 先退回旧 reasoning_effort 路径（保留最大输出 map），不因为厂商不认映射字段就整个对话失败
+      useReasoningMap = false;
+      body = buildBody();
       stripped = true;
-    }
-    if (body.prompt_cache_key && /prompt_cache_key|unrecognized|extra_forbidden|unknown field/i.test(errText)) {
-      delete body.prompt_cache_key;
-      stripped = true;
-    }
-    if (body.reasoning_effort && /reasoning_effort|unrecognized|extra_forbidden|unknown field|not supported/i.test(errText)) {
-      delete body.reasoning_effort;
-      stripped = true;
+    } else {
+      if (body.stream_options && /stream_options/i.test(errText)) {
+        delete body.stream_options;
+        stripped = true;
+      }
+      if (body.prompt_cache_key && /prompt_cache_key|unrecognized|extra_forbidden|unknown field/i.test(errText)) {
+        delete body.prompt_cache_key;
+        stripped = true;
+      }
+      if (body.reasoning_effort && /reasoning_effort|unrecognized|extra_forbidden|unknown field|not supported/i.test(errText)) {
+        delete body.reasoning_effort;
+        stripped = true;
+      }
     }
     if (!stripped) {
       throw classifyHttpError(response.status, errText, response.headers, attempt.isPartialEmitted());
@@ -719,7 +764,7 @@ function buildAnthropicRequestBody(
     messages: messagesPayload,
     stream: true,
   };
-  if (enableThinking) {
+  if (enableThinking && !endpoint.reasoningLevelMap) {
     const effort = reasoningWireValue(endpoint);
     if (effort !== undefined) {
       const thinking = anthropicThinkingBody(effort, maxTokens);
@@ -739,7 +784,10 @@ function buildAnthropicRequestBody(
       ...(enableCacheControl && idx === tools.length - 1 ? { cache_control: ANTHROPIC_EPHEMERAL_CACHE } : {}),
     }));
   }
-  return body;
+  return applyEndpointOptionMaps(enableThinking ? endpoint : { ...endpoint, reasoningLevelMap: undefined }, body, {
+    reasoningLevel: endpoint.reasoningEffort,
+    maxOutputTokens: maxTokens,
+  });
 }
 
 async function runAnthropicMessages(options: LlmStreamOptions, attempt: AttemptContext): Promise<LlmStepResult> {
@@ -1074,15 +1122,16 @@ async function runOpenAiResponses(options: LlmStreamOptions, attempt: AttemptCon
   const url = joinApiUrl(endpoint.baseUrl, '/responses');
   const { instructions, input } = toResponsesInput(messages);
 
-  const body: Record<string, unknown> = {
+  const maxTokens = options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+  let body: Record<string, unknown> = {
     model: endpoint.model,
     input,
-    max_output_tokens: options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+    max_output_tokens: maxTokens,
     stream: true,
     ...(instructions ? { instructions } : {}),
   };
   const effort = reasoningWireValue(endpoint);
-  if (effort) {
+  if (effort && !endpoint.reasoningLevelMap) {
     body.reasoning = { effort };
   }
   if (options.cacheKey && shouldSendOpenAiCacheKey(endpoint)) {
@@ -1096,6 +1145,10 @@ async function runOpenAiResponses(options: LlmStreamOptions, attempt: AttemptCon
       parameters: tool.parameters,
     }));
   }
+  body = applyEndpointOptionMaps(endpoint, body, {
+    reasoningLevel: endpoint.reasoningEffort,
+    maxOutputTokens: maxTokens,
+  });
 
   let response = await fetchWithFirstByteTimeout(
     fetchImpl,
@@ -1274,6 +1327,621 @@ async function runOpenAiResponses(options: LlmStreamOptions, attempt: AttemptCon
   return { text, reasoning, toolCalls, finishReason, usage };
 }
 
+
+/* ------------------------------------------------------------------ *
+ * Google Gemini 协议（generateContent / Interactions）
+ * ------------------------------------------------------------------ */
+
+function googleGenerateContentUrl(baseUrl: string, model: string): string {
+  const base = baseUrl.replace(/\/+$/, '');
+  const path = model.split('/').map(encodeURIComponent).join('/');
+  return `${base}/models/${path}:streamGenerateContent?alt=sse`;
+}
+
+function googleInteractionsUrl(baseUrl: string): string {
+  return `${baseUrl.replace(/\/+$/, '')}/interactions`;
+}
+
+function extractGoogleErrorMessage(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw);
+    const message = parsed?.error?.message ?? parsed?.message;
+    if (typeof message === 'string' && message.trim()) return message.trim();
+  } catch { /* 非 JSON 错误体保留原文 */ }
+  return raw;
+}
+
+function normalizeGoogleGenerativeUsage(raw: any): UsageStep | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const input = typeof raw.promptTokenCount === 'number' ? raw.promptTokenCount : undefined;
+  const output = (typeof raw.candidatesTokenCount === 'number' ? raw.candidatesTokenCount : 0)
+    + (typeof raw.thoughtsTokenCount === 'number' ? raw.thoughtsTokenCount : 0);
+  const total = typeof raw.totalTokenCount === 'number' ? raw.totalTokenCount : undefined;
+  if (input === undefined && total === undefined) return undefined;
+  const cached = typeof raw.cachedContentTokenCount === 'number' ? raw.cachedContentTokenCount : undefined;
+  return {
+    inputTokens: input === undefined ? Math.max(0, (total ?? 0) - output) : input,
+    outputTokens: output,
+    ...(cached !== undefined ? { cacheReadTokens: cached } : {}),
+    totalTokens: total ?? ((input ?? 0) + output),
+  };
+}
+
+function normalizeGoogleInteractionsUsage(raw: any): UsageStep | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const input = typeof raw.total_input_tokens === 'number' ? raw.total_input_tokens : undefined;
+  const output = (typeof raw.total_output_tokens === 'number' ? raw.total_output_tokens : 0)
+    + (typeof raw.total_thought_tokens === 'number' ? raw.total_thought_tokens : 0);
+  const total = typeof raw.total_tokens === 'number' ? raw.total_tokens : undefined;
+  if (input === undefined && total === undefined) return undefined;
+  const cached = typeof raw.total_cached_tokens === 'number' ? raw.total_cached_tokens : undefined;
+  return {
+    inputTokens: input === undefined ? Math.max(0, (total ?? 0) - output) : input,
+    ...(cached !== undefined ? { cacheReadTokens: cached } : {}),
+    outputTokens: output,
+    totalTokens: total ?? ((input ?? 0) + output),
+  };
+}
+
+function mapGoogleFinishReason(raw: unknown, hasToolCalls: boolean): string {
+  const value = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (value === 'MAX_TOKENS') return 'length';
+  if (value === 'SAFETY' || value === 'RECITATION' || value === 'BLOCKLIST' || value === 'PROHIBITED_CONTENT' || value === 'SPII') {
+    return 'content_filter';
+  }
+  if (!value || value === 'STOP' || value === 'FINISH_REASON_UNSPECIFIED') {
+    return hasToolCalls ? 'tool_calls' : 'stop';
+  }
+  return value.toLowerCase();
+}
+
+function parseJsonObjectArgs(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch { /* 非对象参数按空对象发送，避免把原始字符串发成 args */ }
+  }
+  return {};
+}
+
+function googleUserParts(content: string | LlmContentBlock[]): Array<Record<string, unknown>> {
+  const parts: Array<Record<string, unknown>> = [];
+  if (typeof content === 'string') {
+    if (content) parts.push({ text: content });
+    return parts;
+  }
+  for (const block of content) {
+    if (block.type === 'text') {
+      if (block.text) parts.push({ text: block.text });
+    } else if (block.type === 'image' && block.dataBase64) {
+      parts.push({ inlineData: { mimeType: block.mimeType, data: block.dataBase64 } });
+    }
+  }
+  return parts;
+}
+
+function toGoogleGenerativePayload(messages: LlmMessage[]): {
+  system?: string;
+  contents: Array<Record<string, unknown>>;
+} {
+  const systems: string[] = [];
+  const contents: Array<Record<string, unknown>> = [];
+  let lastWasTool = false;
+  for (const msg of messages) {
+    if (msg.role === 'system') {
+      if (msg.content) systems.push(msg.content);
+      continue;
+    }
+    if (msg.role === 'user') {
+      const parts = googleUserParts(msg.content);
+      if (parts.length) contents.push({ role: 'user', parts });
+      lastWasTool = false;
+      continue;
+    }
+    if (msg.role === 'assistant') {
+      const parts: Array<Record<string, unknown>> = [];
+      if (msg.reasoning) {
+        parts.push({
+          text: msg.reasoning,
+          thought: true,
+          ...(msg.googleReasoningSignature ? { thoughtSignature: msg.googleReasoningSignature } : {}),
+        });
+      }
+      if (msg.content) {
+        parts.push({
+          text: msg.content,
+          ...(msg.googleThoughtSignature ? { thoughtSignature: msg.googleThoughtSignature } : {}),
+        });
+      }
+      for (const call of msg.toolCalls || []) {
+        parts.push({
+          functionCall: {
+            ...(call.id ? { id: call.id } : {}),
+            name: call.name,
+            args: parseJsonObjectArgs(call.arguments),
+          },
+          ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
+        });
+      }
+      if (parts.length) contents.push({ role: 'model', parts });
+      lastWasTool = false;
+      continue;
+    }
+    if (msg.role === 'tool') {
+      const part = {
+        functionResponse: {
+          id: msg.toolCallId,
+          name: msg.toolName,
+          response: { name: msg.toolName, content: msg.content },
+        },
+      };
+      const previous = contents[contents.length - 1];
+      if (lastWasTool && previous && previous.role === 'user' && Array.isArray(previous.parts)) {
+        (previous.parts as unknown[]).push(part);
+      } else {
+        contents.push({ role: 'user', parts: [part] });
+      }
+      lastWasTool = true;
+    }
+  }
+  return { ...(systems.length ? { system: systems.join('\n\n') } : {}), contents };
+}
+
+function toGoogleInteractionsInput(messages: LlmMessage[]): {
+  system?: string;
+  input: Array<Record<string, unknown>>;
+} {
+  const systems: string[] = [];
+  const input: Array<Record<string, unknown>> = [];
+  for (const msg of messages) {
+    if (msg.role === 'system') {
+      if (msg.content) systems.push(msg.content);
+      continue;
+    }
+    if (msg.role === 'user') {
+      const content: Array<Record<string, unknown>> = [];
+      if (typeof msg.content === 'string') {
+        if (msg.content) content.push({ type: 'text', text: msg.content });
+      } else {
+        for (const block of msg.content) {
+          if (block.type === 'text') {
+            if (block.text) content.push({ type: 'text', text: block.text });
+          } else if (block.type === 'image' && block.dataBase64) {
+            content.push({ type: 'image', data: block.dataBase64, mime_type: block.mimeType });
+          }
+        }
+      }
+      if (content.length) input.push({ type: 'user_input', content });
+      continue;
+    }
+    if (msg.role === 'assistant') {
+      if (msg.reasoning) {
+        input.push({
+          type: 'thought',
+          ...(msg.googleReasoningSignature ? { signature: msg.googleReasoningSignature } : {}),
+          summary: [{ type: 'text', text: msg.reasoning }],
+        });
+      }
+      if (msg.content) {
+        input.push({ type: 'model_output', content: [{ type: 'text', text: msg.content }] });
+      }
+      for (const call of msg.toolCalls || []) {
+        input.push({
+          type: 'function_call',
+          id: call.id,
+          name: call.name,
+          arguments: parseJsonObjectArgs(call.arguments),
+          ...(call.thoughtSignature ? { signature: call.thoughtSignature } : {}),
+        });
+      }
+      continue;
+    }
+    if (msg.role === 'tool') {
+      input.push({
+        type: 'function_result',
+        call_id: msg.toolCallId,
+        name: msg.toolName,
+        result: msg.content,
+        ...(msg.isError ? { is_error: true } : {}),
+      });
+    }
+  }
+  return { ...(systems.length ? { system: systems.join('\n\n') } : {}), input };
+}
+
+function googleToolsForGenerative(tools: LlmToolDefinition[] | undefined): Array<Record<string, unknown>> | undefined {
+  if (!tools || tools.length === 0) return undefined;
+  return [{
+    functionDeclarations: tools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+    })),
+  }];
+}
+
+function googleToolsForInteractions(tools: LlmToolDefinition[] | undefined): Array<Record<string, unknown>> | undefined {
+  if (!tools || tools.length === 0) return undefined;
+  return tools.map((tool) => ({
+    type: 'function',
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  }));
+}
+
+async function readGoogleErrorResponse(response: Response, attempt: AttemptContext): Promise<never> {
+  const raw = await response.text().catch(() => '');
+  throw classifyHttpError(response.status, extractGoogleErrorMessage(raw), response.headers, attempt.isPartialEmitted());
+}
+
+function consumeGoogleGenerativeParts(
+  parts: unknown,
+  state: {
+    text: string;
+    reasoning: string;
+    googleThoughtSignature: string;
+    googleReasoningSignature: string;
+    toolCalls: LlmToolCall[];
+  },
+  options: LlmStreamOptions,
+): void {
+  if (!Array.isArray(parts)) return;
+  for (const part of parts) {
+    if (!part || typeof part !== 'object') continue;
+    const record = part as Record<string, any>;
+    const signature = typeof record.thoughtSignature === 'string' && record.thoughtSignature
+      ? String(record.thoughtSignature)
+      : '';
+    if (typeof record.text === 'string') {
+      if (record.thought === true) {
+        if (record.text) {
+          state.reasoning += record.text;
+          options.onReasoningDelta?.(record.text);
+        }
+        if (signature) state.googleReasoningSignature = signature;
+      } else {
+        if (record.text) {
+          state.text += record.text;
+          options.onTextDelta?.(record.text);
+        }
+        if (signature) state.googleThoughtSignature = signature;
+      }
+      continue;
+    }
+    if (record.functionCall && typeof record.functionCall === 'object') {
+      const fc = record.functionCall as Record<string, unknown>;
+      if (typeof fc.name !== 'string' || !fc.name) continue;
+      state.toolCalls.push({
+        id: typeof fc.id === 'string' && fc.id ? fc.id : `call_${state.toolCalls.length + 1}`,
+        name: fc.name,
+        arguments: JSON.stringify(fc.args ?? {}),
+        ...(signature ? { thoughtSignature: signature } : {}),
+      });
+    }
+  }
+}
+
+async function runGoogleGenerativeAi(options: LlmStreamOptions, attempt: AttemptContext): Promise<LlmStepResult> {
+  const { endpoint, messages, tools } = options;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const url = googleGenerateContentUrl(endpoint.baseUrl, endpoint.model);
+  const maxTokens = options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+  const { system, contents } = toGoogleGenerativePayload(messages);
+  let body: Record<string, unknown> = {
+    contents,
+    generationConfig: { maxOutputTokens: maxTokens },
+    ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+    ...(googleToolsForGenerative(tools) ? { tools: googleToolsForGenerative(tools) } : {}),
+  };
+  const effort = reasoningWireValue(endpoint);
+  if (effort && !endpoint.reasoningLevelMap) {
+    (body.generationConfig as Record<string, unknown>).thinkingConfig = { thinkingLevel: effort };
+  }
+  body = applyEndpointOptionMaps(endpoint, body, {
+    reasoningLevel: endpoint.reasoningEffort,
+    maxOutputTokens: maxTokens,
+  });
+
+  const response = await fetchWithFirstByteTimeout(
+    fetchImpl,
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': endpoint.apiKey,
+      },
+      body: JSON.stringify(body),
+    },
+    attempt,
+  );
+  if (!response.ok) await readGoogleErrorResponse(response, attempt);
+
+  const state = {
+    text: '',
+    reasoning: '',
+    googleThoughtSignature: '',
+    googleReasoningSignature: '',
+    toolCalls: [] as LlmToolCall[],
+  };
+  let finishReason = 'stop';
+  let usage: UsageStep | undefined;
+
+  const contentType = response.headers.get('content-type') || '';
+  if (!response.body || contentType.includes('application/json')) {
+    const json: any = await response.json();
+    if (json?.error) {
+      throw classifySseErrorEvent(
+        typeof json.error?.message === 'string' ? json.error.message : extractGoogleErrorMessage(JSON.stringify(json)),
+        attempt.isPartialEmitted(),
+      );
+    }
+    const candidate = Array.isArray(json?.candidates) ? json.candidates[0] : undefined;
+    consumeGoogleGenerativeParts(candidate?.content?.parts, state, options);
+    finishReason = mapGoogleFinishReason(candidate?.finishReason, state.toolCalls.length > 0);
+    usage = normalizeGoogleGenerativeUsage(json?.usageMetadata);
+  } else {
+    await readSseEvents(
+      response.body,
+      (_eventName, rawData) => {
+        const trimmed = rawData.trim();
+        if (!trimmed || trimmed === '[DONE]') return;
+        let data: any;
+        try {
+          data = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        if (data?.error) {
+          const msg = typeof data.error?.message === 'string' ? data.error.message : '未知错误';
+          throw classifySseErrorEvent(msg, attempt.isPartialEmitted());
+        }
+        const candidate = Array.isArray(data?.candidates) ? data.candidates[0] : undefined;
+        consumeGoogleGenerativeParts(candidate?.content?.parts, state, options);
+        if (candidate?.finishReason) finishReason = mapGoogleFinishReason(candidate.finishReason, state.toolCalls.length > 0);
+        if (data?.usageMetadata) usage = normalizeGoogleGenerativeUsage(data.usageMetadata);
+      },
+      attempt,
+    );
+  }
+
+  return {
+    text: state.text,
+    reasoning: state.reasoning,
+    ...(state.googleThoughtSignature ? { googleThoughtSignature: state.googleThoughtSignature } : {}),
+    ...(state.googleReasoningSignature ? { googleReasoningSignature: state.googleReasoningSignature } : {}),
+    toolCalls: state.toolCalls,
+    finishReason: mapGoogleFinishReason(finishReason, state.toolCalls.length > 0),
+    ...(usage ? { usage } : {}),
+  };
+}
+
+function consumeGoogleInteractionSteps(
+  steps: unknown,
+  state: {
+    text: string;
+    reasoning: string;
+    googleReasoningSignature: string;
+    toolCalls: LlmToolCall[];
+  },
+  options: LlmStreamOptions,
+): void {
+  if (!Array.isArray(steps)) return;
+  for (const rawStep of steps) {
+    if (!rawStep || typeof rawStep !== 'object') continue;
+    const step = rawStep as Record<string, any>;
+    if (step.type === 'thought') {
+      const summary = Array.isArray(step.summary) ? step.summary : [];
+      const text = summary
+        .filter((item: any) => item?.type === 'text' && typeof item.text === 'string')
+        .map((item: any) => String(item.text))
+        .join('\n');
+      if (text) {
+        state.reasoning += text;
+        options.onReasoningDelta?.(text);
+      }
+      if (typeof step.signature === 'string' && step.signature) state.googleReasoningSignature = step.signature;
+      continue;
+    }
+    if (step.type === 'model_output') {
+      const blocks = Array.isArray(step.content) ? step.content : [];
+      for (const block of blocks) {
+        if (block?.type === 'text' && typeof block.text === 'string' && block.text) {
+          state.text += block.text;
+          options.onTextDelta?.(block.text);
+        }
+      }
+      continue;
+    }
+    if (step.type === 'function_call') {
+      if (typeof step.name !== 'string' || !step.name) continue;
+      state.toolCalls.push({
+        id: typeof step.id === 'string' && step.id ? step.id : `call_${state.toolCalls.length + 1}`,
+        name: step.name,
+        arguments: JSON.stringify(step.arguments ?? {}),
+        ...(typeof step.signature === 'string' && step.signature ? { thoughtSignature: step.signature } : {}),
+      });
+    }
+  }
+}
+
+async function runGoogleInteractions(options: LlmStreamOptions, attempt: AttemptContext): Promise<LlmStepResult> {
+  const { endpoint, messages, tools } = options;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const url = googleInteractionsUrl(endpoint.baseUrl);
+  const maxTokens = options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+  const { system, input } = toGoogleInteractionsInput(messages);
+  let body: Record<string, unknown> = {
+    model: endpoint.model,
+    store: false,
+    stream: true,
+    input,
+    ...(system ? { system_instruction: system } : {}),
+    ...(googleToolsForInteractions(tools) ? { tools: googleToolsForInteractions(tools) } : {}),
+    generation_config: { max_output_tokens: maxTokens },
+  };
+  const effort = reasoningWireValue(endpoint);
+  if (effort && !endpoint.reasoningLevelMap) {
+    (body.generation_config as Record<string, unknown>).thinking_level = effort;
+    (body.generation_config as Record<string, unknown>).thinking_summaries = 'auto';
+  }
+  body = applyEndpointOptionMaps(endpoint, body, {
+    reasoningLevel: endpoint.reasoningEffort,
+    maxOutputTokens: maxTokens,
+  });
+
+  const response = await fetchWithFirstByteTimeout(
+    fetchImpl,
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': endpoint.apiKey,
+        'Api-Revision': '2026-05-20',
+      },
+      body: JSON.stringify(body),
+    },
+    attempt,
+  );
+  if (!response.ok) await readGoogleErrorResponse(response, attempt);
+
+  const state = {
+    text: '',
+    reasoning: '',
+    googleReasoningSignature: '',
+    toolCalls: [] as LlmToolCall[],
+  };
+  let usage: UsageStep | undefined;
+  let status = 'completed';
+
+  const contentType = response.headers.get('content-type') || '';
+  if (!response.body || contentType.includes('application/json')) {
+    const json: any = await response.json();
+    if (json?.error || json?.type === 'error') {
+      const msg = json?.error?.message || json?.message || '未知错误';
+      throw classifySseErrorEvent(String(msg), attempt.isPartialEmitted());
+    }
+    consumeGoogleInteractionSteps(json?.steps, state, options);
+    if (typeof json?.status === 'string') status = json.status;
+    usage = normalizeGoogleInteractionsUsage(json?.usage);
+  } else {
+    type OpenStep =
+      | { kind: 'text' }
+      | { kind: 'thought'; signature?: string }
+      | { kind: 'function_call'; id?: string; name?: string; arguments: string; signature?: string }
+      | { kind: 'other' };
+    const openSteps = new Map<number, OpenStep>();
+    await readSseEvents(
+      response.body,
+      (_eventName, rawData) => {
+        const trimmed = rawData.trim();
+        if (!trimmed || trimmed === '[DONE]') return;
+        let data: any;
+        try {
+          data = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        if (data?.error || data?.type === 'error') {
+          const msg = data?.error?.message || data?.message || '未知错误';
+          throw classifySseErrorEvent(String(msg), attempt.isPartialEmitted());
+        }
+        const eventType = typeof data?.event_type === 'string' ? data.event_type : '';
+        if (eventType === 'step.start') {
+          const index = typeof data.index === 'number' ? data.index : 0;
+          const step = data.step || {};
+          if (step.type === 'thought') {
+            openSteps.set(index, { kind: 'thought', ...(typeof step.signature === 'string' && step.signature ? { signature: step.signature } : {}) });
+          } else if (step.type === 'function_call') {
+            openSteps.set(index, {
+              kind: 'function_call',
+              ...(typeof step.id === 'string' && step.id ? { id: step.id } : {}),
+              ...(typeof step.name === 'string' && step.name ? { name: step.name } : {}),
+              arguments: '',
+              ...(typeof step.signature === 'string' && step.signature ? { signature: step.signature } : {}),
+            });
+          } else if (step.type === 'model_output') {
+            openSteps.set(index, { kind: 'text' });
+          } else {
+            openSteps.set(index, { kind: 'other' });
+          }
+          return;
+        }
+        if (eventType === 'step.delta') {
+          const index = typeof data.index === 'number' ? data.index : 0;
+          const open = openSteps.get(index);
+          if (!open) return;
+          const delta = data.delta || {};
+          if (open.kind === 'text' && delta.type === 'text' && typeof delta.text === 'string' && delta.text) {
+            state.text += delta.text;
+            options.onTextDelta?.(delta.text);
+          } else if (open.kind === 'thought' && delta.type === 'thought_summary') {
+            const text = delta.content?.type === 'text' && typeof delta.content.text === 'string' ? delta.content.text : '';
+            if (text) {
+              state.reasoning += text;
+              options.onReasoningDelta?.(text);
+            }
+          } else if (open.kind === 'thought' && delta.type === 'thought_signature') {
+            if (typeof delta.signature === 'string' && delta.signature) open.signature = delta.signature;
+          } else if (open.kind === 'function_call' && delta.type === 'arguments_delta') {
+            if (typeof delta.arguments === 'string') open.arguments += delta.arguments;
+            if (typeof delta.id === 'string' && delta.id) open.id = delta.id;
+            if (typeof delta.signature === 'string' && delta.signature) open.signature = delta.signature;
+          }
+          return;
+        }
+        if (eventType === 'step.stop') {
+          const index = typeof data.index === 'number' ? data.index : 0;
+          const open = openSteps.get(index);
+          if (!open) return;
+          if (open.kind === 'thought' && open.signature) state.googleReasoningSignature = open.signature;
+          if (open.kind === 'function_call' && open.name) {
+            state.toolCalls.push({
+              id: open.id || `call_${state.toolCalls.length + 1}`,
+              name: open.name,
+              arguments: open.arguments || '{}',
+              ...(open.signature ? { thoughtSignature: open.signature } : {}),
+            });
+          }
+          openSteps.delete(index);
+          return;
+        }
+        if (eventType === 'interaction.completed' || eventType === 'interaction.requires_action' || eventType === 'interaction.failed' || eventType === 'interaction.incomplete') {
+          if (eventType === 'interaction.failed') {
+            const msg = data?.interaction?.error?.message || data?.error?.message || data?.message || 'interaction failed';
+            throw classifySseErrorEvent(String(msg), attempt.isPartialEmitted());
+          }
+          if (eventType === 'interaction.requires_action') status = 'requires_action';
+          else if (eventType === 'interaction.incomplete') status = 'incomplete';
+          else status = 'completed';
+          usage = normalizeGoogleInteractionsUsage(data?.interaction?.usage ?? data?.usage) ?? usage;
+        }
+      },
+      attempt,
+    );
+  }
+
+  const finishReason = status === 'completed'
+    ? (state.toolCalls.length > 0 ? 'tool_calls' : 'stop')
+    : status === 'requires_action'
+      ? 'tool_calls'
+      : status === 'incomplete'
+        ? 'length'
+        : status;
+  return {
+    text: state.text,
+    reasoning: state.reasoning,
+    ...(state.googleReasoningSignature ? { googleReasoningSignature: state.googleReasoningSignature } : {}),
+    toolCalls: state.toolCalls,
+    finishReason,
+    ...(usage ? { usage } : {}),
+  };
+}
+
 /** 统一入口：按 endpoint.api 分派对应流式协议，内置瞬时错误指数退避重试与双阶段超时保护 */
 export async function streamLlmStep(options: LlmStreamOptions): Promise<LlmStepResult> {
   const maxRetries = Math.max(0, Math.round(options.maxRetries ?? DEFAULT_MAX_RETRIES));
@@ -1329,6 +1997,12 @@ export async function streamLlmStep(options: LlmStreamOptions): Promise<LlmStepR
       }
       if (options.endpoint.api === 'openai-responses') {
         return await runOpenAiResponses(wrappedOptions, attempt);
+      }
+      if (options.endpoint.api === 'google-generative-ai') {
+        return await runGoogleGenerativeAi(wrappedOptions, attempt);
+      }
+      if (options.endpoint.api === 'google-interactions') {
+        return await runGoogleInteractions(wrappedOptions, attempt);
       }
       return await runOpenAiCompletions(wrappedOptions, attempt);
     } catch (error) {

@@ -65,6 +65,9 @@ export interface OfficialModelEntry {
   reasoningEfforts?: ModelReasoningEfforts;
   /** 官方模型目录支持读取的输入类型（缺省表示未声明，界面上按文本+图片回填） */
   inputModalities?: ModelInputModality[];
+  /** ZCode 规则解析出的请求参数映射（受限 CEL → JSON Merge Patch）；界面隐藏保存 */
+  reasoningLevelMap?: string;
+  maxOutputTokensMap?: string;
 }
 
 export interface OfficialProviderPayload {
@@ -98,6 +101,9 @@ export interface CustomProviderModelEntry {
   reasoningEfforts?: ModelReasoningEfforts;
   /** pi-ai 提供者模型支持读取的输入类型（字段名就是 input；缺省表示未声明） */
   input?: ModelInputModality[];
+  /** ZCode 规则解析出的请求参数映射（受限 CEL → JSON Merge Patch）；界面隐藏保存 */
+  reasoningLevelMap?: string;
+  maxOutputTokensMap?: string;
 }
 
 export interface CustomProviderPayload {
@@ -166,6 +172,7 @@ export interface DiscoverModelsBody {
   provider?: string;
   baseURL?: string;
   apiKey?: string;
+  api?: string;
 }
 
 /* ===== 1.3 插件 ===== */
@@ -292,13 +299,58 @@ export async function deleteProvider(id: string): Promise<ModelsPayload> {
   return data;
 }
 
+export interface ModelResolveSuggestion {
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: ModelInputModality[];
+  reasoningEfforts?: ModelReasoningEfforts;
+  reasoningLevelMap?: string;
+  maxOutputTokensMap?: string;
+}
+
+export interface ModelResolveResult {
+  matched: boolean;
+  suggestion: ModelResolveSuggestion;
+  source?: {
+    revision: number;
+    templateId?: string;
+    apiType: string;
+    baseUrl?: string;
+    appliedRules: number;
+  };
+  issue?: string;
+}
+
+export interface ResolveModelBody {
+  provider?: string;
+  api?: string;
+  baseURL?: string;
+  modelId: string;
+}
+
+export interface DiscoveredModelEntry {
+  id: string;
+  name: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: ModelInputModality[];
+  reasoningEfforts?: ModelReasoningEfforts;
+  reasoningLevelMap?: string;
+  maxOutputTokensMap?: string;
+}
+
 export async function discoverModels(body: DiscoverModelsBody): Promise<{
-  models: Array<{ id: string; name: string; contextWindow?: number; maxTokens?: number }>;
+  models: DiscoveredModelEntry[];
 }> {
-  const { data } = await api.post<{ models: Array<{ id: string; name: string; contextWindow?: number; maxTokens?: number }> }>(
+  const { data } = await api.post<{ models: DiscoveredModelEntry[] }>(
     '/api/agent-console/models/discover',
     body,
   );
+  return data;
+}
+
+export async function resolveModel(body: ResolveModelBody): Promise<ModelResolveResult> {
+  const { data } = await api.post<ModelResolveResult>('/api/agent-console/models/resolve', body);
   return data;
 }
 
