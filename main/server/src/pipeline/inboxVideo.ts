@@ -78,6 +78,25 @@ import {
 /** 内联上限默认 90MB：视频要 base64 进请求体，太大既慢又容易被网关拒绝 */
 const VIDEO_INLINE_DEFAULT_MB = 90;
 
+/**
+ * 单次模型请求的请求体预算默认 50MB（与 DashScope 单个 data-uri 上限同口径）。
+ * 这是 base64 编码后的 JSON 请求体大小，不是原始视频大小：50MB 的 720P 视频
+ * base64 后约 67MB，会被网关直接按 413 / data-uri 超限拒绝。
+ */
+const VIDEO_REQUEST_DEFAULT_MB = 50;
+
+/** 请求体里除媒体外的 JSON 结构、提示词与元信息预留（字节） */
+const VIDEO_REQUEST_RESERVE_BYTES = 512 * 1024;
+
+/** 分段时给关键帧对齐留的余量：按内联预算的 80% 估算每段 */
+const VIDEO_SEGMENT_BUDGET_RATIO = 0.8;
+
+/** 长视频分段观看：每段 8 分钟（480 秒），超过 10 分钟或超内联预算且装有 ffmpeg 时自动分段 */
+const LONG_VIDEO_SPLIT_THRESHOLD_SEC = 600;
+const LONG_VIDEO_SEGMENT_SEC = 480;
+/** 分段最短时长（秒）：再小就会把一次观看拆成过多请求 */
+const LONG_VIDEO_SEGMENT_MIN_SEC = 30;
+
 /** 文本模型成文的输出上限：与收集箱文档转换同口径（模型拒绝更大预算时 completeText 会自动退到 8192 重试） */
 const ARTICLE_MAX_TOKENS = 32_768;
 
@@ -190,14 +209,73 @@ export function videoInlineLimitBytes(env: Record<string, string | undefined> = 
   return Math.floor(mb * 1024 * 1024);
 }
 
-/** 媒体超过内联上限时抛可操作的中文错误（jobs 直接把它展示给用户） */
-export function assertVideoInlineable(bytes: number, limitBytes: number = videoInlineLimitBytes()): void {
+/** 单次模型请求的请求体预算（字节，base64 后的 JSON）：默认 50MB，VIDEO_REQUEST_MB 可覆盖 */
+export function videoRequestLimitBytes(env: Record<string, string | undefined> = process.env): number {
+  const raw = Number(env.VIDEO_REQUEST_MB);
+  const mb = Number.isFinite(raw) && raw > 0 ? raw : VIDEO_REQUEST_DEFAULT_MB;
+  return Math.floor(mb * 1024 * 1024);
+}
+
+/** data URL（base64）在 JSON 请求体里的字节数：原始媒体 ×4/3 + data URL 前缀 */
+export function base64DataUrlBytes(rawBytes: number, mime = 'video/mp4'): number {
+  const bytes = Math.max(0, Math.ceil(Number(rawBytes) || 0));
+  return Math.ceil(bytes / 3) * 4 + 'data:'.length + String(mime || 'video/mp4').length + ';base64,'.length;
+}
+
+/**
+ * 内联媒体的原始字节预算：请求体预算扣掉 JSON/提示词预留后，按 base64 的 4/3 膨胀反推，
+ * 再受 VIDEO_INLINE_MB 的原始大小硬上限约束。
+ *
+ * 以前只看原始大小（90MB），50MB 的 720P 视频 base64 后约 67MB，网关会直接 413；
+ * 现在默认请求体 50MB → 原始预算约 35.5MB，B 站 720P（50MB）会自动降到 480P（约 19MB）。
+ */
+export function videoInlineBudgetBytes(env: Record<string, string | undefined> = process.env): number {
+  const requestLimit = videoRequestLimitBytes(env);
+  const hardLimit = videoInlineLimitBytes(env);
+  // 再扣 1KB 给 data URL 前缀与 base64 按 4 字节向上取整的误差
+  const byRequest = Math.floor(Math.max(0, requestLimit - VIDEO_REQUEST_RESERVE_BYTES - 1024) * 3 / 4);
+  return Math.max(1, Math.min(hardLimit, byRequest));
+}
+
+/** 媒体超过内联预算时抛可操作的中文错误（jobs 直接把它展示给用户） */
+export function assertVideoInlineable(bytes: number, limitBytes: number = videoInlineBudgetBytes()): void {
   const size = Number(bytes) || 0;
   if (size <= limitBytes) return;
+  const requestBytes = base64DataUrlBytes(size);
   throw new Error(
     '音视频文件 ' + formatBytes(size) + ' 超过内联上限 ' + formatBytes(limitBytes) +
-      '：视频模型要求把媒体随请求内联发送。请缩短视频时长、把 B站清晰度调到 360P，或先截取片段再拖进来'
+      '（base64 编码后单次模型请求约 ' + formatBytes(requestBytes) + '，网关会按请求体大小拒绝）。' +
+      '请缩短视频时长、把 B站清晰度调到 360P，或先截取片段再拖进来'
   );
+}
+
+/**
+ * 模型网关是否因为「请求体太大」拒绝了这次内联请求：
+ * 覆盖本项目的 413 错误、nginx 的 Request Entity Too Large、以及 DashScope 的
+ * 「Exceeded limit on max bytes per data-uri item」。
+ */
+export function isMediaPayloadTooLargeError(error: unknown): boolean {
+  const message = String((error as any)?.message || error || '');
+  return /模型请求失败（413）|Request Entity Too Large|Payload Too Large|payload too large|max bytes per data-uri|data-uri item/i.test(message);
+}
+
+/**
+ * 按内联预算估算每段时长（秒）：文件不超过预算时沿用默认 8 分钟；
+ * 超过预算时按「总时长 × 目标段大小 / 总字节」反推，并留 20% 余量给关键帧对齐。
+ */
+export function videoSegmentSeconds(
+  bytes: number,
+  durationSec: number,
+  budgetBytes: number,
+  defaultSec: number = LONG_VIDEO_SEGMENT_SEC,
+): number {
+  const total = Math.max(0, Number(bytes) || 0);
+  const duration = Math.max(0, Number(durationSec) || 0);
+  const budget = Math.max(1, Number(budgetBytes) || 1);
+  if (!duration || total <= budget) return defaultSec;
+  const target = Math.max(1, Math.floor(budget * VIDEO_SEGMENT_BUDGET_RATIO));
+  const seconds = Math.floor((duration * target) / total);
+  return Math.max(LONG_VIDEO_SEGMENT_MIN_SEC, Math.min(defaultSec, seconds));
 }
 
 /**
@@ -740,9 +818,6 @@ async function replaceVideoFramePlaceholders(
   }
 }
 
-/** 长视频分段观看：每段 8 分钟（480 秒），超过 10 分钟或超内联上限且装有 ffmpeg 时自动分段 */
-const LONG_VIDEO_SPLIT_THRESHOLD_SEC = 600;
-const LONG_VIDEO_SEGMENT_SEC = 480;
 /** 专用 ASR 切片时长（秒）：2.5 分钟一段，满足常见转写接口的单次大小与超时限制 */
 const ASR_SEGMENT_SEC = 150;
 const ASR_DIRECT_WAV_LIMIT = 15 * 1024 * 1024;
@@ -831,6 +906,231 @@ async function splitVideoIntoSegments(
     if (size > 0) out.push({ path: full, bytes: size, offsetSec: i * segmentSec });
   }
   return out;
+}
+
+/** 用 ffmpeg 读取媒体时长（本地视频没有时长元数据时用于估算分段长度）；读不到返回 0 */
+function probeMediaDurationSec(ffmpegPath: string, filePath: string, signal?: AbortSignal): Promise<number> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (value: number) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const onAbort = () => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* ignore */
+      }
+      finish(0);
+    };
+    const child = spawn(ffmpegPath, ['-hide_banner', '-i', filePath], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+    });
+    let stderr = '';
+    timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* ignore */
+      }
+      finish(0);
+    }, 30_000);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 32_000) stderr += String(chunk);
+    });
+    child.on('error', () => finish(0));
+    child.on('close', () => {
+      const matched = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
+      finish(
+        matched
+          ? Number(matched[1]) * 3600 + Number(matched[2]) * 60 + Number(matched[3])
+          : 0
+      );
+    });
+  });
+}
+
+/**
+ * 按内联预算把视频切成多段：先按时长估算每段长度，切完逐段校验体积；
+ * 关键帧对齐导致某段仍超预算时，缩短段长重切（最多 3 次）。
+ */
+async function splitVideoForBudget(
+  ffmpegPath: string,
+  videoPath: string,
+  destDir: string,
+  options: { bytes: number; durationSec: number; budgetBytes: number; signal?: AbortSignal }
+): Promise<{ segments: Array<{ path: string; bytes: number; offsetSec: number }>; durationSec: number }> {
+  const duration = options.durationSec > 0
+    ? options.durationSec
+    : await probeMediaDurationSec(ffmpegPath, videoPath, options.signal);
+  let segmentSec = videoSegmentSeconds(options.bytes, duration, options.budgetBytes);
+  let segments: Array<{ path: string; bytes: number; offsetSec: number }> = [];
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    options.signal?.throwIfAborted();
+    if (attempt > 0) {
+      for (const name of fs.readdirSync(destDir).filter((entry) => /^seg-\d+\.mp4$/.test(entry))) {
+        fs.rmSync(path.join(destDir, name), { force: true });
+      }
+    }
+    segments = await splitVideoIntoSegments(ffmpegPath, videoPath, destDir, segmentSec, options.signal);
+    if (segments.length >= 2 && segments.every((segment) => segment.bytes <= options.budgetBytes)) {
+      break;
+    }
+    if (segmentSec <= LONG_VIDEO_SEGMENT_MIN_SEC) break;
+    segmentSec = Math.max(LONG_VIDEO_SEGMENT_MIN_SEC, Math.floor(segmentSec * 0.6));
+  }
+  return { segments, durationSec: duration };
+}
+
+interface CollectVideoNotesOptions {
+  ffmpegPath: string | null;
+  filePath: string;
+  mime: string;
+  bytes: number;
+  durationSec: number;
+  meta: VideoPromptMeta;
+  modelLabel: string;
+  budgetBytes: number;
+  tempDirs: string[];
+  signal?: AbortSignal;
+  isPureAudio: boolean;
+  onProgress?: (stage: string, detail?: string) => void;
+  watch: (messages: ChatMessage[], detail: string) => Promise<{ text: string; model: string }>;
+}
+
+interface CollectedVideoNotes {
+  text: string;
+  model: string;
+  mediaBytes: number;
+}
+
+/**
+ * 把一份本地/已下载媒体交给视频模型看，返回观看笔记。
+ *
+ * 预算按 base64 后的请求体算（见 videoInlineBudgetBytes）：
+ *  - 能一次装下：直接内联发送；
+ *  - 装不下或超过 10 分钟：用 ffmpeg 按时长自适应分段，逐段发送并平移时间戳；
+ *  - 网关仍按 413 / data-uri 超限拒绝：自动把预算降到 60% 重切重试（最多 3 轮）。
+ */
+async function collectVideoNotes(options: CollectVideoNotesOptions): Promise<CollectedVideoNotes> {
+  const {
+    ffmpegPath,
+    filePath,
+    mime,
+    bytes,
+    meta,
+    modelLabel,
+    tempDirs,
+    signal,
+    isPureAudio,
+    onProgress,
+    watch,
+  } = options;
+  let budget = Math.max(1, Number(options.budgetBytes) || 1);
+  let duration = Math.max(0, Number(options.durationSec) || 0);
+  let payloadError: unknown = null;
+  const canSegment = !isPureAudio && Boolean(ffmpegPath);
+  const shouldSegment = canSegment && (bytes > budget || duration > LONG_VIDEO_SPLIT_THRESHOLD_SEC);
+
+  const sendSingle = async (): Promise<CollectedVideoNotes> => {
+    assertVideoInlineable(bytes, budget);
+    onProgress?.(
+      '准备请求',
+      '编码媒体（' + formatBytes(bytes) + ' · base64 后约 ' + formatBytes(base64DataUrlBytes(bytes, mime)) + '）'
+    );
+    const buffer = fs.readFileSync(filePath);
+    assertVideoInlineable(buffer.length, budget);
+    const notes = await watch(
+      buildVideoMessages(meta, { mime, base64: buffer.toString('base64') }),
+      '提交给 ' + modelLabel + '（' + formatBytes(buffer.length) + ' 视频内联）'
+    );
+    return { text: notes.text, model: notes.model, mediaBytes: buffer.length };
+  };
+
+  if (!shouldSegment) {
+    try {
+      return await sendSingle();
+    } catch (error) {
+      if (!canSegment || !isMediaPayloadTooLargeError(error)) throw error;
+      payloadError = error;
+      onProgress?.('准备请求', '模型网关拒绝了过大的请求体，自动改用更小的分段重试');
+      // 这次单段请求已被拒绝：下一轮按「本次实际媒体体积」而不是原预算再降 40%，确保真的变小
+      budget = Math.max(1, Math.floor(Math.min(budget, bytes) * 0.6));
+    }
+  }
+
+  if (canSegment && ffmpegPath) {
+    if (!duration) duration = await probeMediaDurationSec(ffmpegPath, filePath, signal);
+    let segmentBudget = Math.max(1, budget);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      signal?.throwIfAborted();
+      const segDir = path.join(DATA_DIR, 'tmp', 'vseg-' + crypto.randomUUID());
+      tempDirs.push(segDir);
+      let segments: Array<{ path: string; bytes: number; offsetSec: number }> = [];
+      try {
+        onProgress?.(
+          '准备请求',
+          '视频超过单次请求体预算，自动分段理解（每段目标 ≤ ' + formatBytes(segmentBudget) + ' 原始字节）'
+        );
+        ({ segments } = await splitVideoForBudget(ffmpegPath, filePath, segDir, {
+          bytes,
+          durationSec: duration,
+          budgetBytes: segmentBudget,
+          signal,
+        }));
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        segments = [];
+      }
+      if (segments.length >= 2 && segments.every((segment) => segment.bytes <= segmentBudget)) {
+        try {
+          const allNotes: string[] = [];
+          let totalSegBytes = 0;
+          let usedModel = '';
+          for (let i = 0; i < segments.length; i += 1) {
+            signal?.throwIfAborted();
+            const segment = segments[i];
+            const segmentBuffer = fs.readFileSync(segment.path);
+            totalSegBytes += segmentBuffer.length;
+            const segmentMeta: VideoPromptMeta = {
+              ...meta,
+              title:
+                meta.title +
+                '（第 ' + (i + 1) + '/' + segments.length + ' 段，起始 ' + formatFrameTimestamp(segment.offsetSec) + '）',
+              bytes: segmentBuffer.length,
+            };
+            const rawNote = await watch(
+              buildVideoMessages(segmentMeta, { mime: 'video/mp4', base64: segmentBuffer.toString('base64') }),
+              '提交给 ' + modelLabel + '（第 ' + (i + 1) + '/' + segments.length + ' 段 · ' + formatBytes(segmentBuffer.length) + '）'
+            );
+            usedModel = rawNote.model || usedModel;
+            allNotes.push(shiftNoteTimestamps(rawNote.text, segment.offsetSec));
+          }
+          return { text: allNotes.join('\n\n'), model: usedModel, mediaBytes: totalSegBytes };
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          if (!isMediaPayloadTooLargeError(error)) throw error;
+          payloadError = error;
+        }
+      }
+      if (attempt === 2) break;
+      onProgress?.('准备请求', '当前分段仍超过网关限制，继续缩短分段后重试');
+      segmentBudget = Math.max(1, Math.floor(segmentBudget * 0.6));
+    }
+  }
+
+  // 分段不可用或失败：预算内按单次发送（超预算由 assert 给出可操作报错）
+  if (payloadError) throw payloadError;
+  if (bytes <= budget) return sendSingle();
+  assertVideoInlineable(bytes, budget);
+  throw new Error('视频无法分段内联：请缩短视频时长、把 B站清晰度调到 360P，或先截取片段再拖进来');
 }
 
 /** 纯音频文件优先走专用 ASR 分段转写：返回带 `[mm:ss]` 时间标注的完整逐字稿，失败/不适用返回 null */
@@ -946,7 +1246,7 @@ export async function convertVideoInboxItem(
   options.signal?.throwIfAborted();
 
   const name = path.posix.basename(relPath);
-  const inlineLimit = videoInlineLimitBytes();
+  const inlineLimit = videoInlineBudgetBytes();
   const tempFiles: string[] = [];
   const tempDirs: string[] = [];
   /** 产物图片资产的父项 id：先写进 frontmatter，入库时 syncPageFile 会沿用，图片引用不失效 */
@@ -1008,6 +1308,8 @@ export async function convertVideoInboxItem(
             destPath: tempPath,
             signal: options.signal,
             fetchImpl: options.fetchImpl,
+            maxBytes: inlineLimit,
+            fallbackToLowest: true,
             onPlan: (plan) =>
               options.onProgress?.(
                 '预检',
@@ -1084,7 +1386,7 @@ export async function convertVideoInboxItem(
     let completion: { text: string; model: string };
 
     /** 第一段：视频模型看素材，只记观看笔记（发生截断时显式标记，绝不静默隐瞒） */
-    const watch = async (messages: ChatMessage[], detail: string) => {
+    const watch = async (messages: ChatMessage[], detail: string): Promise<{ text: string; model: string }> => {
       options.onProgress?.('视频理解', detail);
       const stream = options.onStreamEvent;
       stream?.({ kind: 'segment-start', label: `视频理解 · ${detail}` });
@@ -1132,7 +1434,7 @@ export async function convertVideoInboxItem(
       if (!text) throw new Error('模型没有返回观看笔记：请重试，或换更短的视频');
       options.onProgress?.('视频理解', '观看笔记 ' + text.length + ' 字');
       notesModel = notes.model;
-      return text;
+      return { text, model: notes.model };
     };
 
     /** 第二段：文本模型把观看笔记（或字幕/转写）写成文章 */
@@ -1196,7 +1498,7 @@ export async function convertVideoInboxItem(
       );
       completion = await writeArticle(meta, {
         kind: 'images',
-        text: notes,
+        text: notes.text,
         images: imageCount,
         truncated: notesTruncated,
       });
@@ -1207,7 +1509,7 @@ export async function convertVideoInboxItem(
       const asrConfig = options.asrConfig !== undefined ? options.asrConfig : getSpeechAsrConfig();
       const availableFfmpeg = options.ffmpegPath || installedFfmpegPath();
 
-      // 1) 纯音频优先尝试专用 ASR 转写（绕过 90MB 视频内联上限，长录音/播客更准）
+      // 1) 纯音频优先尝试专用 ASR 转写（绕过视频内联预算，长录音/播客更准）
       let asrResult: { text: string; model: string } | null = null;
       if (isPureAudio && asrConfig) {
         const asrDir = path.join(DATA_DIR, 'tmp', 'asr-' + crypto.randomUUID());
@@ -1254,76 +1556,29 @@ export async function convertVideoInboxItem(
         });
         finalMeta = meta;
 
-        // 2) 长视频（>10 分钟或超内联上限）且装有 ffmpeg 时自动按 8 分钟切片分段观看并合并笔记
-        const shouldSegment =
-          !isPureAudio &&
-          Boolean(availableFfmpeg) &&
-          (prepared.bytes > inlineLimit || (prepared.durationSec || 0) > LONG_VIDEO_SPLIT_THRESHOLD_SEC);
-        let segmentNotes: string | null = null;
-
-        if (shouldSegment && availableFfmpeg) {
-          const segDir = path.join(DATA_DIR, 'tmp', 'vseg-' + crypto.randomUUID());
-          tempDirs.push(segDir);
-          try {
-            options.onProgress?.('准备请求', '视频较长，自动分段理解以保留后半段细节');
-            const segments = await splitVideoIntoSegments(
-              availableFfmpeg,
-              prepared.path,
-              segDir,
-              LONG_VIDEO_SEGMENT_SEC,
-              options.signal,
-            );
-            if (segments.length >= 2 && segments.every((s) => s.bytes <= inlineLimit)) {
-              const allNotes: string[] = [];
-              let totalSegBytes = 0;
-              for (let i = 0; i < segments.length; i += 1) {
-                options.signal?.throwIfAborted();
-                const seg = segments[i];
-                totalSegBytes += seg.bytes;
-                const segBuf = fs.readFileSync(seg.path);
-                const segMeta: VideoPromptMeta = {
-                  ...meta,
-                  title: `${meta.title}（第 ${i + 1}/${segments.length} 段，起始 ${formatFrameTimestamp(seg.offsetSec)}）`,
-                  bytes: segBuf.length,
-                };
-                const rawNote = await watch(
-                  buildVideoMessages(segMeta, { mime: 'video/mp4', base64: segBuf.toString('base64') }),
-                  `提交给 ${model.model}（第 ${i + 1}/${segments.length} 段 · ${formatBytes(segBuf.length)}）`
-                );
-                allNotes.push(shiftNoteTimestamps(rawNote, seg.offsetSec));
-              }
-              mediaBytes = totalSegBytes;
-              segmentNotes = allNotes.join('\n\n');
-            }
-          } catch (error) {
-            options.signal?.throwIfAborted();
-            // 切片失败（如非 mp4 封装或测试空文件）继续走单段校验，不掩盖超限报错
-            segmentNotes = null;
-          }
-        }
-
-        if (segmentNotes !== null) {
-          completion = await writeArticle(meta, {
-            kind: 'video',
-            text: segmentNotes,
-            truncated: notesTruncated,
-          });
-        } else {
-          assertVideoInlineable(prepared.bytes, inlineLimit);
-          options.onProgress?.('准备请求', '编码媒体（' + formatBytes(prepared.bytes) + '）');
-          const buffer = fs.readFileSync(prepared.path);
-          assertVideoInlineable(buffer.length, inlineLimit);
-          mediaBytes = buffer.length;
-          const notes = await watch(
-            buildVideoMessages(meta, { mime: prepared.mime, base64: buffer.toString('base64') }),
-            '提交给 ' + model.model + '（' + formatBytes(buffer.length) + ' 视频内联）'
-          );
-          completion = await writeArticle(meta, {
-            kind: 'video',
-            text: notes,
-            truncated: notesTruncated,
-          });
-        }
+        // 2) 按 base64 后的请求体预算内联：装不下或超过 10 分钟就自动分段，网关 413 时再缩小分段重试
+        const watched = await collectVideoNotes({
+          ffmpegPath: availableFfmpeg,
+          filePath: prepared.path,
+          mime: prepared.mime,
+          bytes: prepared.bytes,
+          durationSec: prepared.durationSec || 0,
+          meta,
+          modelLabel: model.model,
+          budgetBytes: inlineLimit,
+          tempDirs,
+          signal: options.signal,
+          isPureAudio,
+          onProgress: options.onProgress,
+          watch,
+        });
+        mediaBytes = watched.mediaBytes;
+        notesModel = watched.model || notesModel;
+        completion = await writeArticle(meta, {
+          kind: 'video',
+          text: watched.text,
+          truncated: notesTruncated,
+        });
       }
     }
 
@@ -1557,7 +1812,7 @@ export async function extractVideoInboxEvidence(
   };
 
   const name = path.posix.basename(relPath);
-  const inlineLimit = videoInlineLimitBytes();
+  const inlineLimit = videoInlineBudgetBytes();
   const tempFiles: string[] = [];
   const tempDirs: string[] = [];
   const assetParentId = options.assetParentId || crypto.randomUUID();
@@ -1599,6 +1854,8 @@ export async function extractVideoInboxEvidence(
             destPath: tempPath,
             signal: options.signal,
             fetchImpl: options.fetchImpl,
+            maxBytes: inlineLimit,
+            fallbackToLowest: true,
           });
         }
       } else {
@@ -1661,7 +1918,7 @@ export async function extractVideoInboxEvidence(
     let finalMeta: VideoPromptMeta = summaryTarget(name);
     let usedWatchModel: ResolvedVideoModel | null = null;
 
-    const watch = async (messages: ChatMessage[]) => {
+    const watch = async (messages: ChatMessage[], _detail?: string): Promise<{ text: string; model: string }> => {
       const model = requireWatchModel();
       usedWatchModel = model;
       let notes: { text: string; model: string };
@@ -1680,7 +1937,7 @@ export async function extractVideoInboxEvidence(
       const text = String(notes.text || '').trim();
       if (!text) throw new Error('视频模型没有返回观看笔记：请重试，或换更短的视频');
       notesModel = notes.model;
-      return text;
+      return { text, model: notes.model };
     };
 
     if (subtitle) {
@@ -1701,7 +1958,7 @@ export async function extractVideoInboxEvidence(
         encoded.push({ mime: image.mime, base64: buffer.toString('base64') });
       }
       finalMeta = summaryTarget(imagePost.title || name, { author: imagePost.author });
-      evidenceText = await watch(buildImageMessages(finalMeta, encoded, imagePost.description));
+      evidenceText = (await watch(buildImageMessages(finalMeta, encoded, imagePost.description))).text;
     } else {
       if (!prepared) throw new Error('没有拿到可用的视频文件：请重试，或改用上传本地视频');
       options.signal?.throwIfAborted();
@@ -1750,56 +2007,22 @@ export async function extractVideoInboxEvidence(
           author: prepared.author,
           durationSec: prepared.durationSec,
         });
-        const shouldSegment =
-          !isPureAudio &&
-          Boolean(availableFfmpeg) &&
-          (prepared.bytes > inlineLimit || (prepared.durationSec || 0) > LONG_VIDEO_SPLIT_THRESHOLD_SEC);
-        let segmentNotes: string | null = null;
-        if (shouldSegment && availableFfmpeg) {
-          const segDir = path.join(DATA_DIR, 'tmp', 'vseg-' + crypto.randomUUID());
-          tempDirs.push(segDir);
-          try {
-            const segments = await splitVideoIntoSegments(
-              availableFfmpeg,
-              prepared.path,
-              segDir,
-              LONG_VIDEO_SEGMENT_SEC,
-              options.signal,
-            );
-            if (segments.length >= 2 && segments.every((s) => s.bytes <= inlineLimit)) {
-              const allNotes: string[] = [];
-              for (let i = 0; i < segments.length; i += 1) {
-                options.signal?.throwIfAborted();
-                const seg = segments[i];
-                const segBuf = fs.readFileSync(seg.path);
-                const segMeta: VideoPromptMeta = {
-                  ...finalMeta,
-                  title: `${finalMeta.title}（第 ${i + 1}/${segments.length} 段，起始 ${formatFrameTimestamp(seg.offsetSec)}）`,
-                  bytes: segBuf.length,
-                };
-                const rawNote = await watch(
-                  buildVideoMessages(segMeta, { mime: 'video/mp4', base64: segBuf.toString('base64') }),
-                );
-                allNotes.push(shiftNoteTimestamps(rawNote, seg.offsetSec));
-              }
-              segmentNotes = allNotes.join('\n\n');
-            }
-          } catch {
-            options.signal?.throwIfAborted();
-            segmentNotes = null;
-          }
-        }
-
-        if (segmentNotes !== null) {
-          evidenceText = segmentNotes;
-        } else {
-          assertVideoInlineable(prepared.bytes, inlineLimit);
-          const buffer = fs.readFileSync(prepared.path);
-          assertVideoInlineable(buffer.length, inlineLimit);
-          evidenceText = await watch(
-            buildVideoMessages(finalMeta, { mime: prepared.mime, base64: buffer.toString('base64') }),
-          );
-        }
+        const watched = await collectVideoNotes({
+          ffmpegPath: availableFfmpeg,
+          filePath: prepared.path,
+          mime: prepared.mime,
+          bytes: prepared.bytes,
+          durationSec: prepared.durationSec || 0,
+          meta: finalMeta,
+          modelLabel: requireWatchModel().model,
+          budgetBytes: inlineLimit,
+          tempDirs,
+          signal: options.signal,
+          isPureAudio,
+          watch,
+        });
+        evidenceText = watched.text;
+        notesModel = watched.model || notesModel;
       }
     }
 

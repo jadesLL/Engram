@@ -340,6 +340,49 @@ test('prepareBilibiliMedia：所有清晰度都超限时给中文建议（换 36
   }
 });
 
+test('prepareBilibiliMedia：fallbackToLowest 时最低清晰度也超预算仍下载，交给上层分段', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-video-link-'));
+  const destPath = path.join(temp, 'fallback-lowest.mp4');
+  const media = Buffer.from('fake-360p-bytes');
+  const playurlCalls: number[] = [];
+  const fetchImpl = (async (input: any) => {
+    const url = String(input);
+    if (url.includes('/x/player/playurl')) {
+      const qn = Number(new URL(url).searchParams.get('qn'));
+      playurlCalls.push(qn);
+      const size = qn === 64 ? 52_720_281 : 19_040_000;
+      return jsonResponse({ code: 0, data: { durl: [{ url: 'https://cdn.example/' + qn + '.mp4', size }] } });
+    }
+    if (url === 'https://cdn.example/16.mp4') return binaryResponse(media);
+    throw new Error('不该请求：' + url);
+  }) as unknown as typeof fetch;
+
+  const info: VideoLinkInfo = {
+    platform: 'bilibili',
+    link: 'https://www.bilibili.com/video/BV1GJ411x7h7',
+    title: '最低清晰度兜底',
+    durationSec: 560,
+    author: 'UP',
+    bvid: 'BV1GJ411x7h7',
+    cid: 137649199,
+  };
+  try {
+    const prepared = await prepareBilibiliMedia(info, {
+      quality: 64,
+      destPath,
+      fetchImpl,
+      maxBytes: 1024,
+      fallbackToLowest: true,
+    });
+    assert.deepEqual(playurlCalls, [64, 32, 16], '三档都超预算后取最低清晰度');
+    assert.equal(prepared.qualityLabel, '360P');
+    assert.match(prepared.note || '', /自动降档/);
+    assert.deepEqual(fs.readFileSync(destPath), media);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('prepareBilibiliMedia：缺少 cid 时给出可操作中文原因', async () => {
   await assert.rejects(
     () =>
