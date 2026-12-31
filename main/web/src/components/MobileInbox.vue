@@ -699,6 +699,14 @@
           </div>
           <div class="mi-detail-body">
             <div class="mi-menu-list">
+              <button class="mi-menu-row" type="button" @click="openDefaultModelSheet">
+                <span class="mi-menu-ic"><Icon name="ai" :size="17" /></span>
+                <span class="mi-menu-text">
+                  <b>默认提炼模型</b>
+                  <small>{{ distillModelSummary }}</small>
+                </span>
+                <span class="mi-menu-go"><Icon name="chevron-right" :size="15" /></span>
+              </button>
               <button class="mi-menu-row" type="button" :disabled="inbox.loading" @click="refreshFromMore">
                 <span class="mi-menu-ic"><Icon name="refresh" :size="17" /></span>
                 <span class="mi-menu-text">
@@ -707,6 +715,59 @@
                 </span>
               </button>
             </div>
+          </div>
+        </section>
+      </template>
+
+      <!-- 3.5 提炼模型选择 / 视频条目引导选视频模型 -->
+      <template v-if="modelSheetOpen">
+        <div class="mi-dim" @click="closeModelSheet" />
+        <section class="mi-sheet mi-model-sheet" role="dialog" aria-modal="true" aria-labelledby="mi-model-title">
+          <div class="mi-sheet-grab" />
+          <div class="mi-detail-head">
+            <div class="mi-detail-head-main">
+              <h2 id="mi-model-title">{{ modelSheetMode === 'video' ? '选择视频提炼模型' : '默认提炼模型' }}</h2>
+              <p v-if="modelSheetMode === 'video'">
+                当前模型「{{ modelSheetCurrentLabel }}」不支持看视频，请选一个支持视频的模型来提炼
+              </p>
+              <p v-else>来自内置 Agent 控制台已配置的模型，支持视频的带「可看视频」标记</p>
+            </div>
+            <button class="mi-iconbtn" type="button" aria-label="关闭模型选择" @click="closeModelSheet">
+              <Icon name="x" :size="18" />
+            </button>
+          </div>
+          <div class="mi-detail-body">
+            <div v-if="modelSheetOptions.length" class="mi-model-list" role="radiogroup" aria-label="提炼模型">
+              <button
+                v-for="option in modelSheetOptions"
+                :key="option.value"
+                class="mi-model-option"
+                :class="{ on: modelSheetSelected === option.value }"
+                type="button"
+                role="radio"
+                :aria-checked="modelSheetSelected === option.value"
+                @click="modelSheetSelected = option.value"
+              >
+                <span class="mi-model-option-label">{{ option.label }}</span>
+                <Icon v-if="modelSheetSelected === option.value" name="check" :size="16" />
+              </button>
+            </div>
+            <p v-else class="mi-model-empty">读不到模型列表：请先到内置 Agent 控制台配置模型</p>
+            <label v-if="modelSheetMode === 'video'" class="mi-model-remember">
+              <input v-model="modelSheetRemember" type="checkbox" />
+              <span>以后收集箱提炼都用这个模型（设为默认提炼模型）</span>
+            </label>
+          </div>
+          <div class="mi-detail-actions">
+            <button
+              class="mi-primary-lg"
+              type="button"
+              :disabled="!modelSheetSelected || inbox.savingDistillModel"
+              @click="confirmModelSheet"
+            >
+              <AppSpinner v-if="inbox.savingDistillModel" :size="15" />
+              <span>{{ modelSheetMode === 'video' ? '开始提炼' : '保存默认模型' }}</span>
+            </button>
           </div>
         </section>
       </template>
@@ -782,6 +843,14 @@ import { confirmDialog } from '../lib/confirm';
 import { haptic } from '../lib/haptics';
 import { canReconvertItem, inboxRetryLabel, isServerConvertible } from '../lib/inboxAgent';
 import { extractInboxLinks, inboxLinkKindLabel, splicePastedLinkText } from '../lib/inboxLink';
+import { modelChoiceValue, parseModelChoiceValue } from '../lib/chatModel';
+import {
+  inboxModelRouteLabel,
+  inboxModelSelectOptions,
+  inboxVideoModelLabel,
+  videoModelPromptOptions,
+  type InboxModelRoute,
+} from '../lib/inboxDistillModel';
 import { renderMarkdown } from '../lib/markdown';
 import { notify, pushToast } from '../lib/notify';
 import Icon from './Icon.vue';
@@ -1523,6 +1592,96 @@ const actionHint = ref<ActionHint | null>(null);
 const busyPath = ref('');
 const groupBusy = ref('');
 
+/* ===== 提炼模型：默认模型选择 + 视频条目引导选视频模型 ===== */
+type ModelSheetOption = { value: string; label: string };
+const modelSheetOpen = ref(false);
+const modelSheetMode = ref<'default' | 'video'>('default');
+const modelSheetOptions = ref<ModelSheetOption[]>([]);
+const modelSheetSelected = ref('');
+const modelSheetRemember = ref(false);
+const modelSheetCurrentLabel = ref('');
+let pendingVideoConvert: ((route: InboxModelRoute) => Promise<void>) | null = null;
+
+const distillModelSummary = computed(() => {
+  const label = inboxModelRouteLabel(inbox.chatModels, inbox.distillModel);
+  return label ? `当前：${label}` : '读不到模型列表';
+});
+
+async function openDefaultModelSheet(): Promise<void> {
+  moreOpen.value = false;
+  await inbox.loadDistillConfig(true);
+  modelSheetMode.value = 'default';
+  modelSheetOptions.value = inboxModelSelectOptions(inbox.chatModels, inbox.distillModel).map((option) => ({
+    value: option.value,
+    label: option.label,
+  }));
+  const current = inbox.distillModel;
+  modelSheetSelected.value = current ? modelChoiceValue(current) : (modelSheetOptions.value[0]?.value || '');
+  modelSheetRemember.value = false;
+  pendingVideoConvert = null;
+  modelSheetOpen.value = true;
+}
+
+/**
+ * 视频条目提炼前的能力检查：当前生效模型不支持视频、但控制台里有支持视频的模型时，
+ * 用底部 Sheet 让用户选一个支持视频的模型（可勾选设为收集箱默认模型）。
+ */
+async function withVideoModelIfNeeded(
+  hasVideoTarget: boolean,
+  action: (route?: InboxModelRoute) => Promise<void>,
+): Promise<void> {
+  if (!inbox.distillConfigLoaded) await inbox.loadDistillConfig();
+  const options = videoModelPromptOptions(inbox.chatModels, inbox.distillModel, hasVideoTarget);
+  if (!options) {
+    await action();
+    return;
+  }
+  modelSheetMode.value = 'video';
+  modelSheetOptions.value = options.map((option) => ({
+    value: modelChoiceValue(option),
+    label: inboxVideoModelLabel(option),
+  }));
+  modelSheetSelected.value = modelSheetOptions.value[0]?.value || '';
+  modelSheetRemember.value = false;
+  modelSheetCurrentLabel.value = inboxModelRouteLabel(inbox.chatModels, inbox.distillModel);
+  pendingVideoConvert = action;
+  modelSheetOpen.value = true;
+}
+
+function closeModelSheet(): void {
+  modelSheetOpen.value = false;
+  pendingVideoConvert = null;
+}
+
+async function confirmModelSheet(): Promise<void> {
+  const route = parseModelChoiceValue(modelSheetSelected.value);
+  if (!route?.provider || !route.model) return;
+  if (modelSheetMode.value === 'default') {
+    try {
+      await inbox.saveDistillModel({ provider: route.provider, model: route.model });
+      haptic('success');
+      notify.success('默认提炼模型已设为 ' + inboxModelRouteLabel(inbox.chatModels, route));
+      modelSheetOpen.value = false;
+    } catch (error: any) {
+      notify.error(errText(error));
+    }
+    return;
+  }
+  const remember = modelSheetRemember.value;
+  const action = pendingVideoConvert;
+  modelSheetOpen.value = false;
+  pendingVideoConvert = null;
+  if (remember) {
+    try {
+      await inbox.saveDistillModel({ provider: route.provider, model: route.model });
+      notify.success('已设为默认提炼模型：' + inboxModelRouteLabel(inbox.chatModels, route));
+    } catch (error: any) {
+      notify.error(errText(error));
+    }
+  }
+  if (action) await action({ provider: route.provider, model: route.model });
+}
+
 function setHint(tone: ActionHint['tone'], text: string) {
   actionHint.value = { tone, text };
 }
@@ -1595,34 +1754,36 @@ async function openSession(sessionId: string): Promise<void> {
 async function convertItem(item: InboxItem | null): Promise<void> {
   if (!item || item.status === 'converting' || !isServerConvertible(item.capability)) return;
   if (busyPath.value === item.path) return;
-  busyPath.value = item.path;
-  actionHint.value = null;
-  try {
-    const result = await inbox.convert([item.path]);
-    if (result.queued.length) {
-      const again = Boolean(item.derivedPath);
-      notify.success(
-        again
-          ? `已交给中枢${inboxRetryLabel(item.capability)}`
-          : item.capability === 'video'
-            ? '已交给中枢提炼视频'
-            : '已交给中枢转换',
-      );
-      expectConversion();
-      // 提炼已交给内置 Agent：直接打开对应会话，让用户看到「收集箱提炼」任务卡与后续结果卡
-      await openSession(result.queued[0].sessionId);
-    } else if (result.skipped.length) {
-      const reason = result.skipped[0].reason;
-      setHint('error', '无法转换：' + reason);
-      notify.error('无法转换：' + reason);
+  await withVideoModelIfNeeded(item.capability === 'video', async (modelRoute) => {
+    busyPath.value = item.path;
+    actionHint.value = null;
+    try {
+      const result = await inbox.convert([item.path], modelRoute ? { modelRoute } : {});
+      if (result.queued.length) {
+        const again = Boolean(item.derivedPath);
+        notify.success(
+          again
+            ? `已交给中枢${inboxRetryLabel(item.capability)}`
+            : item.capability === 'video'
+              ? '已交给中枢提炼视频'
+              : '已交给中枢转换',
+        );
+        expectConversion();
+        // 提炼已交给内置 Agent：直接打开对应会话，让用户看到「收集箱提炼」任务卡与后续结果卡
+        await openSession(result.queued[0].sessionId);
+      } else if (result.skipped.length) {
+        const reason = result.skipped[0].reason;
+        setHint('error', '无法转换：' + reason);
+        notify.error('无法转换：' + reason);
+      }
+    } catch (error: any) {
+      const message = errText(error);
+      setHint('error', '转换失败：' + message);
+      notify.error(message);
+    } finally {
+      busyPath.value = '';
     }
-  } catch (error: any) {
-    const message = errText(error);
-    setHint('error', '转换失败：' + message);
-    notify.error(message);
-  } finally {
-    busyPath.value = '';
-  }
+  });
 }
 
 async function adoptItem(item: InboxItem | null): Promise<void> {
@@ -1812,25 +1973,28 @@ async function batchConvert(): Promise<void> {
   if (batchBusy.value) return;
   const targets = selectedConvertible.value.slice();
   if (!targets.length) return;
-  batchBusy.value = 'convert';
-  actionHint.value = null;
-  try {
-    const result = await inbox.convert(targets.map((item) => item.path));
-    if (result.queued.length) {
-      notify.success('已交给中枢转换 ' + result.queued.length + ' 条');
-      expectConversion();
+  const hasVideoTarget = targets.some((item) => item.capability === 'video');
+  await withVideoModelIfNeeded(hasVideoTarget, async (modelRoute) => {
+    batchBusy.value = 'convert';
+    actionHint.value = null;
+    try {
+      const result = await inbox.convert(targets.map((item) => item.path), modelRoute ? { modelRoute } : {});
+      if (result.queued.length) {
+        notify.success('已交给中枢转换 ' + result.queued.length + ' 条');
+        expectConversion();
+      }
+      if (result.skipped.length) {
+        setHint('error', '转换跳过 ' + result.skipped.length + ' 条：' + result.skipped[0].reason);
+      }
+    } catch (error: any) {
+      const message = errText(error);
+      setHint('error', '批量转换失败：' + message);
+      notify.error(message);
+    } finally {
+      batchBusy.value = '';
+      exitSelectMode();
     }
-    if (result.skipped.length) {
-      setHint('error', '转换跳过 ' + result.skipped.length + ' 条：' + result.skipped[0].reason);
-    }
-  } catch (error: any) {
-    const message = errText(error);
-    setHint('error', '批量转换失败：' + message);
-    notify.error(message);
-  } finally {
-    batchBusy.value = '';
-    exitSelectMode();
-  }
+  });
 }
 
 async function batchAdopt(): Promise<void> {
@@ -1914,27 +2078,30 @@ async function batchTrash(): Promise<void> {
 
 async function convertBatchPaths(busyKey: string, items: InboxItem[]): Promise<void> {
   if (groupBusy.value || !items.length) return;
-  groupBusy.value = busyKey;
-  actionHint.value = null;
-  try {
-    const result = await inbox.convert(items.map((item) => item.path));
-    if (result.queued.length) {
-      notify.success('已交给中枢处理 ' + result.queued.length + ' 条');
-      expectConversion();
-    }
-    if (result.skipped.length) {
-      const first = result.skipped[0];
-      const message = '跳过 ' + result.skipped.length + ' 条：' + first.path + '（' + first.reason + '）';
-      setHint('error', message);
+  const hasVideoTarget = items.some((item) => item.capability === 'video');
+  await withVideoModelIfNeeded(hasVideoTarget, async (modelRoute) => {
+    groupBusy.value = busyKey;
+    actionHint.value = null;
+    try {
+      const result = await inbox.convert(items.map((item) => item.path), modelRoute ? { modelRoute } : {});
+      if (result.queued.length) {
+        notify.success('已交给中枢处理 ' + result.queued.length + ' 条');
+        expectConversion();
+      }
+      if (result.skipped.length) {
+        const first = result.skipped[0];
+        const message = '跳过 ' + result.skipped.length + ' 条：' + first.path + '（' + first.reason + '）';
+        setHint('error', message);
+        notify.error(message);
+      }
+    } catch (error: any) {
+      const message = errText(error);
+      setHint('error', '批量转换失败：' + message);
       notify.error(message);
+    } finally {
+      groupBusy.value = '';
     }
-  } catch (error: any) {
-    const message = errText(error);
-    setHint('error', '批量转换失败：' + message);
-    notify.error(message);
-  } finally {
-    groupBusy.value = '';
-  }
+  });
 }
 
 async function adoptBatchItems(busyKey: string, label: string, targets: InboxItem[]): Promise<void> {
@@ -2331,6 +2498,10 @@ onMounted(async () => {
   window.addEventListener('resize', syncShellInset);
   window.visualViewport?.addEventListener('resize', syncShellInset);
   stopBackHandler = registerBackHandler(() => {
+    if (modelSheetOpen.value) {
+      closeModelSheet();
+      return true;
+    }
     if (intakeOpen.value) {
       closeIntake();
       return true;
@@ -2359,6 +2530,7 @@ onMounted(async () => {
     return false;
   });
   await inbox.load();
+  void inbox.loadDistillConfig();
   syncPolling();
   syncShellInset();
   if (captureQueryOn()) await openCaptureReceipt(false);
@@ -3878,6 +4050,72 @@ onBeforeUnmount(() => {
 .mi-menu-go {
   color: var(--text-faint);
   flex: none;
+}
+
+/* ===== 提炼模型选择 Sheet ===== */
+.mi-model-list {
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  overflow: hidden;
+  background: var(--card-bg);
+}
+
+.mi-model-option {
+  width: 100%;
+  min-height: 48px;
+  padding: 11px 14px;
+  border: 0;
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: var(--fs-body);
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.mi-model-option + .mi-model-option {
+  border-top: 1px solid var(--border);
+}
+
+.mi-model-option:active {
+  background: var(--bg-hover);
+}
+
+.mi-model-option.on {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.mi-model-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mi-model-remember {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 12px;
+  min-height: 44px;
+  font-size: var(--fs-small);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.mi-model-empty {
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  font-size: var(--fs-small);
+  color: var(--text-faint);
+  text-align: center;
 }
 
 /* ===== 分享落袋回执 ===== */

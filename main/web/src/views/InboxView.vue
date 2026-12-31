@@ -5,6 +5,22 @@
       <span class="sub">临时收纳，确认入库后才进知识库</span>
       <div class="spacer" />
       <div class="head-actions">
+        <!-- 收集箱默认提炼模型：选项来自内置 Agent 控制台已配置的模型（支持视频的带标记） -->
+        <span v-if="distillModelOptions.length" class="distill-model">
+          <span class="distill-model-label">提炼模型</span>
+          <AppSelect
+            :model-value="distillModelValue"
+            :options="distillModelOptions"
+            variant="mini"
+            aria-label="收集箱提炼模型"
+            :title="distillModelTitle"
+            :disabled="inbox.savingDistillModel"
+            placeholder="默认模型"
+            empty-text="读不到模型列表"
+            @open="inbox.loadDistillConfig(true)"
+            @change="onDistillModelChange"
+          />
+        </span>
         <button class="btn ghost" type="button" :disabled="inbox.loading" @click="inbox.load()">
           <Icon name="refresh" :size="14" />刷新
         </button>
@@ -343,6 +359,44 @@
         </button>
       </template>
     </AppModal>
+
+    <!-- 视频提炼模型引导：当前默认提炼模型不支持视频时，从控制台已声明视频能力的模型里选一个 -->
+    <AppModal
+      :open="videoPromptOpen"
+      title="选择视频提炼模型"
+      width="min(520px, 94vw)"
+      @close="closeVideoPrompt"
+    >
+      <p class="video-prompt-note">
+        当前收集箱提炼模型「{{ videoPromptCurrentLabel }}」不支持看视频。请选择一个支持视频的模型来提炼这条视频内容：
+      </p>
+      <div class="video-prompt-list" role="radiogroup" aria-label="支持视频的模型">
+        <button
+          v-for="option in videoPromptOptions"
+          :key="modelChoiceValue(option)"
+          class="video-prompt-option"
+          :class="{ on: videoPromptSelected === modelChoiceValue(option) }"
+          type="button"
+          role="radio"
+          :aria-checked="videoPromptSelected === modelChoiceValue(option)"
+          @click="videoPromptSelected = modelChoiceValue(option)"
+        >
+          <span class="video-prompt-option-name">{{ inboxVideoModelLabel(option) }}</span>
+          <span class="video-prompt-tag">可看视频</span>
+          <Icon v-if="videoPromptSelected === modelChoiceValue(option)" name="check" :size="14" />
+        </button>
+      </div>
+      <label class="video-prompt-remember">
+        <input v-model="videoPromptRemember" type="checkbox" />
+        <span>以后收集箱提炼都用这个模型（设为默认提炼模型）</span>
+      </label>
+      <template #footer>
+        <button class="btn" type="button" @click="closeVideoPrompt">取消</button>
+        <button class="btn primary" type="button" :disabled="!videoPromptSelected" @click="confirmVideoPrompt">
+          开始提炼
+        </button>
+      </template>
+    </AppModal>
   </div>
 </template>
 
@@ -377,11 +431,24 @@ import {
   inboxLinkKindLabel,
   splicePastedLinkText,
 } from '../lib/inboxLink';
+import {
+  modelChoiceValue,
+  parseModelChoiceValue,
+  type ChatModelApiOption,
+} from '../lib/chatModel';
+import {
+  inboxModelRouteLabel,
+  inboxModelSelectOptions,
+  inboxVideoModelLabel,
+  videoModelPromptOptions,
+  type InboxModelRoute,
+} from '../lib/inboxDistillModel';
 import Icon from '../components/Icon.vue';
 import AppSpinner from '../components/ui/AppSpinner.vue';
 import AppSkeleton from '../components/ui/AppSkeleton.vue';
 import AppEmptyState from '../components/ui/AppEmptyState.vue';
 import AppModal from '../components/ui/AppModal.vue';
+import AppSelect from '../components/ui/AppSelect.vue';
 
 /** 桌面端（有 Electron 桥）：原文件用系统默认应用打开；Docker/浏览器端=下载 */
 const isDesktop = Boolean((window as any).wikiDesktop);
@@ -622,6 +689,81 @@ function rowError(item: InboxItem): string {
 }
 
 const convertibleItems = computed(() => inbox.items.filter((item) => isServerConvertible(item.capability)));
+
+/* ===== 收集箱提炼模型：默认模型下拉 + 视频条目引导选视频模型 ===== */
+
+const distillModelOptions = computed(() => inboxModelSelectOptions(inbox.chatModels, inbox.distillModel));
+const distillModelValue = computed(() => modelChoiceValue(inbox.distillModel));
+const distillModelTitle = computed(() => {
+  const label = inboxModelRouteLabel(inbox.chatModels, inbox.distillModel);
+  return `收集箱提炼使用的模型：${label || '默认模型'}。选项来自内置 Agent 控制台已配置的模型，支持视频的标注「可看视频」；未单独选择时跟随对话模型`;
+});
+
+async function onDistillModelChange(value: string): Promise<void> {
+  if (inbox.savingDistillModel) return;
+  const next = parseModelChoiceValue(value);
+  if (!next?.provider || !next.model) return;
+  const current = inbox.distillModel;
+  if (current?.provider === next.provider && current?.model === next.model) return;
+  try {
+    await inbox.saveDistillModel({ provider: next.provider, model: next.model });
+    notify.success(`收集箱提炼模型已设为 ${inboxModelRouteLabel(inbox.chatModels, next)}`);
+  } catch (error: any) {
+    notify.error(error?.response?.data?.error || error?.message || '保存提炼模型失败');
+  }
+}
+
+const videoPromptOpen = ref(false);
+const videoPromptOptions = ref<ChatModelApiOption[]>([]);
+const videoPromptSelected = ref('');
+const videoPromptRemember = ref(false);
+const videoPromptCurrentLabel = ref('');
+let pendingVideoConvert: ((route: InboxModelRoute) => Promise<void>) | null = null;
+
+/**
+ * 视频条目提炼前的能力检查：当前生效模型不支持视频、但控制台里有支持视频的模型时，
+ * 弹窗让用户从支持视频的模型里选一个（可勾选设为收集箱默认模型）。
+ */
+async function withVideoModelIfNeeded(
+  hasVideoTarget: boolean,
+  action: (route?: InboxModelRoute) => Promise<void>,
+): Promise<void> {
+  if (!inbox.distillConfigLoaded) await inbox.loadDistillConfig();
+  const options = videoModelPromptOptions(inbox.chatModels, inbox.distillModel, hasVideoTarget);
+  if (!options) {
+    await action();
+    return;
+  }
+  videoPromptOptions.value = options;
+  videoPromptSelected.value = modelChoiceValue(options[0]);
+  videoPromptRemember.value = false;
+  videoPromptCurrentLabel.value = inboxModelRouteLabel(inbox.chatModels, inbox.distillModel);
+  pendingVideoConvert = action;
+  videoPromptOpen.value = true;
+}
+
+function closeVideoPrompt(): void {
+  videoPromptOpen.value = false;
+  pendingVideoConvert = null;
+}
+
+async function confirmVideoPrompt(): Promise<void> {
+  const route = parseModelChoiceValue(videoPromptSelected.value);
+  const action = pendingVideoConvert;
+  if (!route?.provider || !route.model || !action) return;
+  const remember = videoPromptRemember.value;
+  videoPromptOpen.value = false;
+  pendingVideoConvert = null;
+  if (remember) {
+    try {
+      await inbox.saveDistillModel({ provider: route.provider, model: route.model });
+      notify.success(`已设为收集箱默认提炼模型：${inboxModelRouteLabel(inbox.chatModels, route)}`);
+    } catch (error: any) {
+      notify.error(error?.response?.data?.error || error?.message || '保存默认提炼模型失败');
+    }
+  }
+  await action({ provider: route.provider, model: route.model });
+}
 /** 批量转换在途门闩：一次只放一批进去（双击/回车连发不再提交两遍），busy 绑按钮 disabled。
  *  与「列表里有没有转换中的项」无关：那件事不参与禁用，避免 2 秒轮询让按钮一闪一闪（见下条注释）。 */
 const convertAllGuard = createInflightGuard();
@@ -635,40 +777,44 @@ const convertAllTip = computed(() =>
 
 async function convertItem(item: InboxItem) {
   if (!canConvert(item)) return;
-  try {
-    const result = await inbox.convert([item.path]);
-    if (result.queued.length) {
-      notify.success(item.derivedPath
-        ? `已开始${inboxRetryLabel(item.capability)}`
-        : item.capability === 'video' ? '已开始提炼视频' : '已开始转换');
-      expectConversion();
-      await openConversionChat(result.queued[0].sessionId);
-    } else if (result.skipped.length) {
-      notify.error(`无法转换：${result.skipped[0].reason}`);
+  await withVideoModelIfNeeded(item.capability === 'video', async (modelRoute) => {
+    try {
+      const result = await inbox.convert([item.path], modelRoute ? { modelRoute } : {});
+      if (result.queued.length) {
+        notify.success(item.derivedPath
+          ? `已开始${inboxRetryLabel(item.capability)}`
+          : item.capability === 'video' ? '已开始提炼视频' : '已开始转换');
+        expectConversion();
+        await openConversionChat(result.queued[0].sessionId);
+      } else if (result.skipped.length) {
+        notify.error(`无法转换：${result.skipped[0].reason}`);
+      }
+    } catch (error: any) {
+      notify.error(error?.response?.data?.error || '无法开始转换');
     }
-  } catch (error: any) {
-    notify.error(error?.response?.data?.error || '无法开始转换');
-  }
+  });
 }
 
 async function convertAll() {
   if (convertAllDisabled.value) return;
   await convertAllGuard.run('convert-all', async () => {
-    try {
-      const result = await inbox.convert('all');
-      if (result.queued.length) {
-        notify.success(`已开始转换 ${result.queued.length} 个文件`);
-        expectConversion();
-        await openConversionChat(result.queued[0].sessionId);
+    await withVideoModelIfNeeded(hasVideoItems.value, async (modelRoute) => {
+      try {
+        const result = await inbox.convert('all', modelRoute ? { modelRoute } : {});
+        if (result.queued.length) {
+          notify.success(`已开始转换 ${result.queued.length} 个文件`);
+          expectConversion();
+          await openConversionChat(result.queued[0].sessionId);
+        }
+        // 服务端会跳过不能转的格式：第一条原因足够说明问题，逐条细节看行内提示
+        if (result.skipped.length) {
+          const first = result.skipped[0];
+          notify.error(`跳过 ${result.skipped.length} 个：${first.path}（${first.reason}）`);
+        }
+      } catch (error: any) {
+        notify.error(error?.response?.data?.error || '无法开始转换');
       }
-      // 服务端会跳过不能转的格式：第一条原因足够说明问题，逐条细节看行内提示
-      if (result.skipped.length) {
-        const first = result.skipped[0];
-        notify.error(`跳过 ${result.skipped.length} 个：${first.path}（${first.reason}）`);
-      }
-    } catch (error: any) {
-      notify.error(error?.response?.data?.error || '无法开始转换');
-    }
+    });
   });
 }
 
@@ -1029,6 +1175,8 @@ onMounted(async () => {
   document.addEventListener('keydown', onDocKeydown);
   window.addEventListener('scroll', onDocScroll, true);
   await inbox.load();
+  // 收集箱提炼模型目录 + 默认模型（与顶部提示一样独立请求、失败静默）
+  void inbox.loadDistillConfig();
   // 视频模型状态只用于顶部提示，独立请求、失败静默（不阻塞收集箱本身）
   void loadVideoStatus();
   // store 可能已经被别处（侧栏角标）加载过，watch 不会为初始值补一次，这里对一次表
@@ -1081,6 +1229,95 @@ onBeforeUnmount(() => {
 .spacer { flex: 1; }
 
 .head-actions { display: flex; align-items: center; gap: 8px; }
+
+/* 收集箱默认提炼模型：与页头动作同排，窄容器下由容器查询折行 */
+.distill-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.distill-model-label {
+  flex: none;
+  font-size: var(--font-sm);
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.distill-model :deep(.app-select) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.distill-model :deep(.app-select.v-mini .app-select-trigger) {
+  max-width: 100%;
+}
+
+/* 视频提炼模型引导弹窗（AppModal 内） */
+.video-prompt-note {
+  margin: 0 0 12px;
+  font-size: var(--font-md);
+  line-height: 1.6;
+  color: var(--text);
+}
+
+.video-prompt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.video-prompt-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: var(--font-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.video-prompt-option:hover { background: var(--bg-hover); }
+
+.video-prompt-option.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.video-prompt-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.video-prompt-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--fs-caption);
+}
+
+.video-prompt-remember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  font-size: var(--font-sm);
+  color: var(--text-faint);
+  cursor: pointer;
+}
 
 .btn {
   display: inline-flex;

@@ -20,9 +20,11 @@ import { agentRuntimeStatus } from '../assistant/nativeRuntime.js';
 import {
   chatModelsPayload,
   getChatModelPreference,
+  normalizeContextModelRoute,
   saveChatModelPreference,
   type ChatModelPreference,
 } from '../assistant/chatModels.js';
+import { getInboxDistillConfig } from '../lib/inboxConfig.js';
 import { AgentQuestionError, answerAgentQuestion } from '../assistant/questions.js';
 import {
   agentModelConfigured,
@@ -587,6 +589,8 @@ export async function assistantRoutes(app: FastifyInstance) {
         return reply.code(400).send({ error: '原件已不存在，无法重新转换' });
       }
       const { inboxAgentTaskMessage } = await import('../pipeline/inboxAgentTask.js');
+      // 重试沿用原来那轮的模型覆盖；旧运行没有记录时按当前收集箱默认模型走
+      const modelRoute = normalizeContextModelRoute(existingContext?.modelRoute) ?? getInboxDistillConfig().modelRoute;
       try {
         const { run: next, queued } = submitMessage({
           sessionId: run.sessionId,
@@ -594,6 +598,7 @@ export async function assistantRoutes(app: FastifyInstance) {
           context: {
             inboxDistillPath: conversionSource,
             inboxFiles: [{ path: conversionSource, name: path.posix.basename(conversionSource), source: 'inbox' }],
+            ...(modelRoute ? { modelRoute } : {}),
           },
         });
         return reply.code(202).send({ run: next, queued });

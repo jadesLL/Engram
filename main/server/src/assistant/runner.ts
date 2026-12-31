@@ -10,7 +10,7 @@ import {
 } from './prompts.js';
 import { closeQuestionsForRun } from './questions.js';
 import { generateSessionTitle, heuristicTitle } from './title.js';
-import { chatModelPreferenceRoute, getChatModelPreference } from './chatModels.js';
+import { chatModelPreferenceRoute, getChatModelPreference, normalizeContextModelRoute } from './chatModels.js';
 import {
   accumulateRunUsage,
   appendMessageChunk,
@@ -352,10 +352,14 @@ function beginRun(input: {
   const flusher = new StreamChunkFlusher();
 
   const unattended = Boolean(input.context?.unattended || input.context?.playbook === DREAM_PLAYBOOK);
-  // 用户对话使用输入区全局记住的模型/思考强度（换会话、新对话都保持）；系统会话（梦境思考 / 任务看板 / 客户调研）
+  // 用户对话默认使用输入区全局记住的模型/思考强度（换会话、新对话都保持）；系统会话（梦境思考 / 任务看板 / 客户调研）
   // 仍走控制台默认模型与默认强度，不受用户在聊天输入区切换的影响。
+  // 本轮上下文显式带了模型覆盖（收集箱提炼默认模型 / 视频引导选择）时优先用它。
   const sessionRow = getSession(input.sessionId);
-  const modelRoute = sessionRow?.systemKey ? null : chatModelPreferenceRoute(getChatModelPreference());
+  const contextModelRoute = normalizeContextModelRoute(input.context?.modelRoute);
+  const modelRoute = sessionRow?.systemKey
+    ? null
+    : (contextModelRoute ?? chatModelPreferenceRoute(getChatModelPreference()));
 
   const turn = startAgentTurn({
     key: input.sessionId,

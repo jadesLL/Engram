@@ -130,6 +130,11 @@ export interface InterfaceContext {
   inboxFiles?: ChatInboxFile[];
   /** 收集箱一键提炼的原件路径：自动向本轮注入内置 inbox-semantic-to-md Skill 规范，并用于收集箱实时追踪运行态 */
   inboxDistillPath?: string;
+  /**
+   * 本轮指定的模型覆盖（收集箱提炼默认模型 / 视频引导选择），provider 与 model 需成对给出。
+   * 随运行落库，排队转正与重试都还原同一份；缺省时走对话输入区全局记住的模型。
+   */
+  modelRoute?: { provider?: string; model?: string };
   /** 随消息引用的知识库文件（整份交给 Agent 读，必要时按知识库规则修改） */
   libraryFiles?: ChatLibraryFile[];
   /**

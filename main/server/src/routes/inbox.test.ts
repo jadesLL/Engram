@@ -686,3 +686,94 @@ test('查看原文：拒绝收集箱之外的路径，缺失文件返回 404', a
   });
   assert.equal(derived.statusCode, 400);
 });
+
+test('收集箱提炼模型：/api/inbox/config 保存默认模型、模型目录带 supportsVideo，/api/inbox/convert 透传单次模型覆盖', async () => {
+  const { setSetting } = await import('../lib/db.js');
+  const { cancelRun } = await import('../assistant/runner.js');
+  const originalFetch = globalThis.fetch;
+  const runs: string[] = [];
+  setSetting('native_agent_models', JSON.stringify({
+    version: 1,
+    official: {
+      apiKeyEnv: 'DEEPSEEK_API_KEY',
+      models: [{ id: 'deepseek-chat', inputModalities: ['text'] }],
+    },
+    providers: {
+      dashscope: {
+        displayName: 'DashScope',
+        api: 'openai-completions',
+        baseURL: 'https://dashscope.example/v1',
+        apiKeyEnv: 'DASHSCOPE_API_KEY',
+        models: [{ id: 'qwen3.8-omni-flash', name: 'Qwen Omni', input: ['text', 'image', 'video'] }],
+      },
+    },
+    default: { provider: 'deepseek-official', model: 'deepseek-chat' },
+    keys: { DEEPSEEK_API_KEY: 'sk-test-inbox-model', DASHSCOPE_API_KEY: 'sk-test-inbox-video' },
+  }));
+  db.prepare(`DELETE FROM settings WHERE key = 'inbox_distill_config'`).run();
+  globalThis.fetch = (async () =>
+    new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })) as typeof fetch;
+
+  try {
+    const initial = await app.inject({ method: 'GET', url: '/api/inbox/config', headers: auth() });
+    assert.equal(initial.statusCode, 200, initial.body);
+    assert.deepEqual(initial.json().config.modelRoute, null, '默认未单独设置提炼模型');
+    const options = initial.json().models.options as Array<{ provider: string; model: string; supportsVideo: boolean }>;
+    assert.equal(options.find((item) => item.model === 'qwen3.8-omni-flash')?.supportsVideo, true, '支持视频的模型要带能力标记');
+    assert.equal(options.find((item) => item.model === 'deepseek-chat')?.supportsVideo, false);
+
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/inbox/config',
+      headers: auth(),
+      payload: { config: { modelRoute: { provider: 'dashscope', model: 'qwen3.8-omni-flash' } } },
+    });
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json().config.modelRoute, { provider: 'dashscope', model: 'qwen3.8-omni-flash' });
+    assert.equal(saved.json().config.bilibiliStrategy, 'subtitle-first', '保存模型不能弄丢 B站提炼策略');
+    const reread = await app.inject({ method: 'GET', url: '/api/inbox/config', headers: auth() });
+    assert.deepEqual(reread.json().config.modelRoute, { provider: 'dashscope', model: 'qwen3.8-omni-flash' });
+
+    const rel = `${INBOX_DIR_REL}/模型覆盖样本.txt`;
+    fs.mkdirSync(path.join(BRAIN_DIR, INBOX_DIR_REL), { recursive: true });
+    fs.writeFileSync(path.join(BRAIN_DIR, INBOX_DIR_REL, '模型覆盖样本.txt'), '正文');
+    const runContextOf = (runId: string) => JSON.parse(
+      (db.prepare('SELECT context FROM assistant_runs WHERE id = ?').get(runId) as { context: string }).context,
+    ) as Record<string, unknown>;
+
+    // 单次显式模型覆盖优先于收集箱默认模型（视频引导弹窗选完模型后传）
+    const explicit = await app.inject({
+      method: 'POST', url: '/api/inbox/convert', headers: auth(),
+      payload: { paths: [rel], modelRoute: { provider: 'deepseek-official', model: 'deepseek-chat' } },
+    });
+    assert.equal(explicit.statusCode, 200, explicit.body);
+    const explicitRun = explicit.json().queued[0] as { runId: string };
+    runs.push(explicitRun.runId);
+    assert.deepEqual(runContextOf(explicitRun.runId).modelRoute, { provider: 'deepseek-official', model: 'deepseek-chat' });
+    await cancelRun(explicitRun.runId);
+
+    // 未显式传模型时按收集箱默认模型写进运行上下文
+    const fromDefault = await app.inject({
+      method: 'POST', url: '/api/inbox/convert', headers: auth(), payload: { paths: [rel] },
+    });
+    assert.equal(fromDefault.statusCode, 200, fromDefault.body);
+    const defaultRun = fromDefault.json().queued[0] as { runId: string };
+    runs.push(defaultRun.runId);
+    assert.deepEqual(runContextOf(defaultRun.runId).modelRoute, { provider: 'dashscope', model: 'qwen3.8-omni-flash' });
+    await cancelRun(defaultRun.runId);
+
+    // 非法模型参数直接 400，不静默建会话
+    const bad = await app.inject({
+      method: 'POST', url: '/api/inbox/convert', headers: auth(),
+      payload: { paths: [rel], modelRoute: { provider: 'only-provider' } },
+    });
+    assert.equal(bad.statusCode, 400);
+  } finally {
+    for (const id of runs) await cancelRun(id).catch(() => {});
+    globalThis.fetch = originalFetch;
+    db.prepare(`DELETE FROM settings WHERE key IN ('native_agent_models', 'inbox_distill_config')`).run();
+  }
+});

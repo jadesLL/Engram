@@ -10,6 +10,7 @@ import {
 import {
   effectiveDefaultRoute,
   getNativeModelsConfig,
+  modelSupportsVideo,
   OFFICIAL_PROVIDER_ID,
   type AgentModelRoute,
   type SessionModelRoute,
@@ -29,6 +30,8 @@ export interface ChatModelOption {
   label: string;
   /** 该模型声明的思考强度档位（从低到高；空数组 = 明确不发送思考强度） */
   reasoningEfforts: ReasoningEffortLevel[];
+  /** 该模型是否声明了视频输入能力（收集箱提炼视频据此引导选模型） */
+  supportsVideo: boolean;
 }
 
 export interface ChatModelsPayload {
@@ -94,6 +97,19 @@ export function chatModelPreferenceRoute(pref: ChatModelPreference): SessionMode
   return Object.keys(route).length ? route : null;
 }
 
+/**
+ * 校验本轮上下文里携带的模型覆盖（收集箱提炼等）：provider 与 model 必须成对非空。
+ * 非法值返回 null（视为未指定，走默认模型路由）。
+ */
+export function normalizeContextModelRoute(value: unknown): { provider: string; model: string } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  const provider = typeof source.provider === 'string' ? source.provider.trim() : '';
+  const model = typeof source.model === 'string' ? source.model.trim() : '';
+  if (!provider || !model || provider.length > 120 || model.length > 200) return null;
+  return { provider, model };
+}
+
 const OFFICIAL_LABEL = 'DeepSeek';
 
 /** 按 provider/model 找模型目录里声明的思考强度支持集；未声明模型兼容全部三档 */
@@ -131,6 +147,7 @@ export function chatModelOptions(
       model,
       label: label || model,
       reasoningEfforts: effortsForModel(config, provider, model),
+      supportsVideo: modelSupportsVideo(config, provider, model),
     });
   };
 

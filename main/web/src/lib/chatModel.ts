@@ -34,6 +34,8 @@ export interface ChatModelApiOption {
   label: string;
   /** 模型声明的思考强度档位（从低到高；空数组 = 该模型不发送思考强度） */
   reasoningEfforts: ReasoningEffort[];
+  /** 该模型是否声明了视频输入能力（旧服务端缺字段按 false） */
+  supportsVideo: boolean;
 }
 
 export interface ChatModelsPayload {
@@ -226,6 +228,7 @@ export function normalizeChatModelsPayload(raw: unknown): ChatModelsPayload | nu
         model: modelId,
         label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : modelId,
         reasoningEfforts: supportedModelReasoningEfforts(item.reasoningEfforts),
+        supportsVideo: item.supportsVideo === true,
       });
     }
   }

@@ -28,6 +28,7 @@ const payload: ChatModelsPayload = {
       model: 'deepseek-flash',
       label: 'DeepSeek Flash',
       reasoningEfforts: ['low', 'medium', 'high'],
+      supportsVideo: false,
     },
     {
       provider: 'dashscope',
@@ -35,6 +36,7 @@ const payload: ChatModelsPayload = {
       model: 'qwen3.8-omni-flash',
       label: 'Qwen Omni',
       reasoningEfforts: ['low', 'high'],
+      supportsVideo: true,
     },
     {
       provider: 'openai',
@@ -42,6 +44,7 @@ const payload: ChatModelsPayload = {
       model: 'gpt-4o',
       label: 'GPT-4o',
       reasoningEfforts: [],
+      supportsVideo: false,
     },
   ],
 };
@@ -122,6 +125,7 @@ test('思考强度：标签统一「中文（原始档位）」格式，自定�
       model: 'm',
       label: 'M',
       reasoningEfforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      supportsVideo: false,
     }],
   };
   assert.deepEqual(chatEffortSelectOptions(xhighPayload).map((o) => o.label), [
@@ -143,6 +147,7 @@ test('思考强度：标签统一「中文（原始档位）」格式，自定�
       model: 'v4',
       label: 'Custom V4',
       reasoningEfforts: ['快速', '平衡', '超强思考', '关闭'],
+      supportsVideo: false,
     }],
   };
   assert.equal(chatModelEffortForRoute(customPayload), '超强思考');
@@ -177,13 +182,15 @@ test('响应归一化：preference 清洗、坏值跳过、重复去掉，兼容
       { provider: 'deepseek-official', model: 'deepseek-flash', providerLabel: 'DeepSeek', label: 'DeepSeek Flash' },
       { provider: 'deepseek-official', model: 'deepseek-flash', label: '重复项' },
       { provider: '', model: 'x' },
-      { provider: 'dashscope', model: 'qwen', providerLabel: '  ', label: '' },
+      { provider: 'dashscope', model: 'qwen', providerLabel: '  ', label: '', supportsVideo: true },
     ],
   });
   assert.deepEqual(normalized?.default, { provider: 'deepseek-official', model: 'deepseek-flash' });
   assert.deepEqual(normalized?.preference, { provider: 'dashscope', model: 'qwen', reasoningEffort: 'high' });
   assert.equal(normalized?.options.length, 2);
   assert.deepEqual(normalized?.options[0].reasoningEfforts, ['low', 'medium', 'high'], '旧服务端缺字段时兼容全部三档');
+  assert.equal(normalized?.options[0].supportsVideo, false, '旧服务端缺 supportsVideo 字段时按不支持视频');
+  assert.equal(normalized?.options[1].supportsVideo, true);
 
   const legacy = normalizeChatModelsPayload({
     default: { provider: 'deepseek-official', model: 'deepseek-flash' },

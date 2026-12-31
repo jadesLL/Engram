@@ -12,12 +12,19 @@ import {
 import { modelKeyRef, parseCredentialRefs } from './videoModel.js';
 import { editorCandidates, type EditorCandidate } from './editorModel.js';
 import { preferenceValue } from '../sync/preferences.js';
+import {
+  OFFICIAL_BASE_URL,
+  OFFICIAL_PROVIDER_ID,
+  resolveNativeModelEndpoint,
+} from '../assistant/nativeConfig.js';
 
 /**
- * 收集箱提炼偏好（B站视频提炼策略）。
+ * 收集箱提炼偏好（默认提炼模型 + B站视频提炼策略）。
  *
- * 收集箱提炼已统一收口到内置 Agent 通道，全部模型与凭据均直接跟随内置 Agent 设置，
- * 不再维护独立的文本成文模型覆盖（`modelRoute` 字段保留为 null 以兼容旧客户端与同步载荷）。
+ * 收集箱提炼统一走内置 Agent 通道，模型目录与凭据直接复用内置 Agent 控制台（不重复配 Key）：
+ *  - `modelRoute` 是用户在收集箱页面选的「默认提炼模型」；null 表示未单独设置，沿用对话输入区
+ *    全局记住的模型（再退回控制台默认模型）；
+ *  - 视频 / 图文条目若默认模型不支持视频能力，界面会引导从控制台里已声明视频能力的模型里选。
  */
 
 export const INBOX_DISTILL_CONFIG_KEY = 'inbox_distill_config';
@@ -30,13 +37,13 @@ export interface InboxModelRoute {
 }
 
 export interface InboxDistillConfig {
-  /** null 表示跟随内置 Agent 控制台默认模型 */
+  /** null 表示未单独设置：跟随对话输入区全局记住的模型 / 内置 Agent 控制台默认模型 */
   modelRoute: InboxModelRoute | null;
   /** B站有 CC 字幕时：subtitle-first=优先字幕（省流更快）；video-first=优先看画面并自动配关键帧 */
   bilibiliStrategy: BilibiliVideoStrategy;
 }
 
-const OFFICIAL_PROVIDERS = new Set(['deepseek-official', 'deepseek']);
+const OFFICIAL_PROVIDERS = new Set([OFFICIAL_PROVIDER_ID, 'deepseek']);
 
 const DEFAULTS: InboxDistillConfig = {
   modelRoute: null,
@@ -51,10 +58,20 @@ function normalizeStrategy(raw: unknown): BilibiliVideoStrategy {
   return raw === 'video-first' ? 'video-first' : 'subtitle-first';
 }
 
+/** 校验并归一化模型路由（provider + model 都要非空，长度上限与对话模型偏好一致） */
+export function normalizeInboxModelRoute(raw: unknown): InboxModelRoute | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const source = raw as Record<string, unknown>;
+  const provider = nonEmpty(source.provider);
+  const model = nonEmpty(source.model);
+  if (!provider || !model || provider.length > 120 || model.length > 200) return null;
+  return { provider, model };
+}
+
 function normalizeConfig(raw: unknown): InboxDistillConfig {
   const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   return {
-    modelRoute: null,
+    modelRoute: normalizeInboxModelRoute(source.modelRoute),
     bilibiliStrategy: normalizeStrategy(source.bilibiliStrategy),
   };
 }
@@ -92,13 +109,20 @@ export function parseInboxDistillConfigInput(input: unknown): Partial<InboxDisti
   if (incoming.bilibiliStrategy === 'subtitle-first' || incoming.bilibiliStrategy === 'video-first') {
     patch.bilibiliStrategy = incoming.bilibiliStrategy;
   }
+  // modelRoute：null 显式清回「跟随对话模型」；对象必须是合法的 provider+model；脏值忽略（不改原值）
+  if (incoming.modelRoute === null) {
+    patch.modelRoute = null;
+  } else if (incoming.modelRoute !== undefined) {
+    const route = normalizeInboxModelRoute(incoming.modelRoute);
+    if (route) patch.modelRoute = route;
+  }
   return patch;
 }
 
 export function setInboxDistillConfig(patch: Partial<InboxDistillConfig>): InboxDistillConfig {
   const current = getInboxDistillConfig();
   const next = normalizeConfig({
-    modelRoute: null,
+    modelRoute: patch.modelRoute === undefined ? current.modelRoute : patch.modelRoute,
     bilibiliStrategy: patch.bilibiliStrategy ?? current.bilibiliStrategy,
   });
   setSetting(INBOX_DISTILL_CONFIG_KEY, JSON.stringify(next));
@@ -184,11 +208,28 @@ export function resolveModelRouteConfig(
 }
 
 /**
+ * 把收集箱默认模型路由（或单次覆盖路由）解析成服务端直调可用的 AgentConfig。
+ * 走原生 SQLite 模型配置（与内置 Agent 控制台同一份真源，不启动 dsh）。
+ */
+export function inboxRouteAgentConfig(route: InboxModelRoute | null | undefined): AgentConfig | null {
+  if (!route || !route.provider || !route.model) return null;
+  const endpoint = resolveNativeModelEndpoint(route);
+  if (!endpoint) return null;
+  const isDefaultOfficial = endpoint.provider === OFFICIAL_PROVIDER_ID && endpoint.baseUrl === OFFICIAL_BASE_URL;
+  return {
+    model: endpoint.model,
+    apiKey: endpoint.apiKey,
+    api: endpoint.api,
+    ...(isDefaultOfficial ? {} : { baseUrl: endpoint.baseUrl }),
+  };
+}
+
+/**
  * 收集箱文档转换 & 视频成文的候选模型链（按优先级去重）：
- * 统一跟随内置 Agent 设置，不再应用收集箱独立文本模型覆盖。
  *  1. 调用方显式传入（测试 / 单次覆盖）
- *  2. 内置 Agent 控制台默认模型
- *  3. 旧版 agent_config 兜底
+ *  2. 收集箱默认提炼模型（用户在本机收集箱页选的；未设置时跳过）
+ *  3. 内置 Agent 控制台默认模型
+ *  4. 旧版 agent_config 兜底
  */
 export function inboxEditorCandidates(options: {
   explicit?: AgentConfig;
@@ -197,8 +238,10 @@ export function inboxEditorCandidates(options: {
   fallback?: AgentConfig;
   env?: NodeJS.ProcessEnv;
 } = {}): EditorCandidate[] {
+  const route = options.route === undefined ? getInboxDistillConfig().modelRoute : options.route;
+  const explicit = options.explicit ?? inboxRouteAgentConfig(route) ?? undefined;
   return editorCandidates({
-    explicit: options.explicit,
+    explicit,
     home: options.home,
     fallback: options.fallback,
     env: options.env,
