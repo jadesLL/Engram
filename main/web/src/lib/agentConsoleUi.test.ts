@@ -31,11 +31,13 @@ test('normalizeModels：空响应/脏响应给安全默认值，且默认只读'
   assert.deepEqual(empty.default, {
     provider: '',
     model: '',
-    reasoningEffort: null,
+    reasoningEffort: 'medium',
     revision: 0,
     providerOptions: [],
     modelOptions: [],
   });
+  assert.equal(normalizeModels({ default: { reasoningEffort: 'XHIGH' } }).default.reasoningEffort, 'high');
+  assert.equal(normalizeModels({ default: { reasoningEffort: 'bogus' } }).default.reasoningEffort, 'medium');
   assert.equal(empty.official, null);
   assert.deepEqual(empty.customProviders, []);
   assert.deepEqual(empty.declaredProviders, []);
@@ -552,6 +554,21 @@ test('normalizeModels：提供商级同步开关缺省/true 视为同步，只�
   assert.equal('sync' in (models.customProviders[0] ?? {}), false, '缺省即同步，不落多余字段');
   assert.equal('sync' in (models.customProviders[0]?.models[0] ?? {}), false);
   assert.equal(models.customProviders[1]?.sync, false);
+});
+
+test('ModelsPanel：默认模型卡片提供低/中/高思考强度并与保存、脏检测和回显打通', () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const panel = fs.readFileSync(path.resolve(here, '..', 'components', 'agentConsole', 'ModelsPanel.vue'), 'utf8');
+  assert.match(panel, /label="思考强度"/, '默认模型卡片缺少思考强度字段');
+  assert.match(panel, /hint="控制模型用于推理的深度：低更快，中均衡（默认），高更深入；不支持的模型或网关会自动降级"/, '缺少思考强度说明');
+  assert.match(panel, /v-model="defaultEffort"/, '思考强度没有绑定下拉值');
+  assert.match(panel, /aria-label="思考强度"/, '思考强度下拉缺少无障碍名称');
+  assert.match(panel, /:options="REASONING_EFFORT_OPTIONS"/, '思考强度没有使用低/中/高固定选项');
+  assert.match(panel, /REASONING_EFFORT_OPTIONS[\s\S]{0,160}from '\.\.\/\.\.\/lib\/reasoningEffort'/, '没有从共享 helper 引入思考强度选项');
+  assert.match(panel, /defaultEffort\.value !== normalizeReasoningEffort\(data\.value\.default\.reasoningEffort\)/, '改思考强度未计入可保存状态');
+  assert.match(panel, /reasoningEffort: defaultEffort\.value/, '保存默认模型时没有提交当前思考强度');
+  assert.match(panel, /defaultEffort\.value = normalizeReasoningEffort\(payload\.default\.reasoningEffort\)/, 'payload 变化时没有回填思考强度');
+  assert.match(panel, /只有改动了提供商、模型或思考强度才可保存/, '保存提示没有覆盖思考强度');
 });
 
 test('ModelsPanel：每个模型提供商（官方与自定义）提供默认勾选的「同步」开关，取消后整个提供商只留本机', () => {

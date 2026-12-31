@@ -22,6 +22,7 @@ import {
   parseTokenLimit,
 } from '../lib/tokenLimits.js';
 import { inferVideoSupport, normalizeInputModalities } from './modelCapabilities.js';
+import { effectiveReasoningEffort, normalizeReasoningEffort } from '../lib/reasoningEffort.js';
 
 /**
  * Engram 原生内置 Agent 的统一配置真源（存于 SQLite settings 表）。
@@ -294,10 +295,11 @@ function normalizeNativeModels(input: SyncedAgentModelConfig | null | undefined)
     if (k.trim() && typeof v === 'string' && v.trim()) keys[k.trim()] = v.trim();
   }
 
+  const reasoningEffort = normalizeReasoningEffort(input.default?.reasoningEffort);
   const def: SyncedDefaultModel = {
     provider: (input.default?.provider || '').trim(),
     model: (input.default?.model || '').trim(),
-    ...(input.default?.reasoningEffort ? { reasoningEffort: input.default.reasoningEffort.trim() } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
   };
 
   return {
@@ -602,7 +604,7 @@ export function resolveNativeModelEndpoint(
   env: NodeJS.ProcessEnv = process.env,
 ): ResolvedAgentEndpoint | null {
   const models = getNativeModelsConfig();
-  const effort = models.default?.reasoningEffort;
+  const effort = effectiveReasoningEffort(models.default?.reasoningEffort);
 
   // 1. 会话显式指定模型
   if (route?.provider && route?.model) {

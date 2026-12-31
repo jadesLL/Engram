@@ -104,6 +104,7 @@ test('原生控制台状态常驻就绪且可直接读写模型与联网搜索�
   assert.equal(def.statusCode, 200);
   assert.equal(def.json().default.provider, 'my-gateway');
   assert.equal(def.json().default.model, 'gpt-4.1');
+  assert.equal(def.json().default.reasoningEffort, 'medium', '未指定思考强度时默认中');
 
   // 运行时端点解析：自定义模型声明的上下文窗口与最大输出 token 真正进入聊天请求预算
   const { resolveNativeModelEndpoint } = await import('../assistant/nativeConfig.js');
@@ -111,6 +112,7 @@ test('原生控制台状态常驻就绪且可直接读写模型与联网搜索�
   assert.equal(resolved?.model, 'gpt-4.1');
   assert.equal(resolved?.contextWindow, 256000, '运行时应使用自定义模型声明的上下文窗口');
   assert.equal(resolved?.maxTokens, 16384, '运行时应使用自定义模型声明的最大输出 token');
+  assert.equal(resolved?.reasoningEffort, 'medium', '未单独配置时模型端点也应带默认思考强度中');
 
   // 清空（提交时不带字段）后恢复默认：不残留旧覆盖值
   const cleared = await app.inject({
@@ -172,6 +174,52 @@ test('原生控制台状态常驻就绪且可直接读写模型与联网搜索�
   assert.equal(deleted.statusCode, 200);
   assert.equal(deleted.json().customProviders.some((p: any) => p.id === 'my-gateway'), false);
   assert.equal(deleted.json().default.provider, 'deepseek-official');
+});
+
+test('默认模型思考强度：未配置默认中，低/中/高可保存并透传到模型端点', async () => {
+  const { resolveNativeModelEndpoint } = await import('../assistant/nativeConfig.js');
+  const initial = await app.inject({ method: 'GET', url: '/api/agent-console/models', headers: authHeaders() });
+  assert.equal(initial.statusCode, 200);
+  assert.equal(initial.json().default.reasoningEffort, 'medium', '未配置时读视图默认中');
+  assert.equal(resolveNativeModelEndpoint()?.reasoningEffort, 'medium', '未配置时模型端点默认中');
+
+  for (const [sent, expected] of [
+    ['high', 'high'],
+    ['low', 'low'],
+    ['XHIGH', 'high'],
+    ['minimal', 'low'],
+    ['none', 'medium'],
+    ['bogus', 'medium'],
+    ['', 'medium'],
+  ] as const) {
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/agent-console/models/default',
+      headers: authHeaders(),
+      payload: { provider: 'deepseek-official', model: 'deepseek-chat', reasoningEffort: sent },
+    });
+    assert.equal(saved.statusCode, 200);
+    assert.equal(saved.json().default.reasoningEffort, expected, `思考强度 ${JSON.stringify(sent)} 应归一化为 ${expected}`);
+    assert.equal(resolveNativeModelEndpoint()?.reasoningEffort, expected, '解析出的模型端点应携带生效的思考强度');
+  }
+
+  // 旧客户端完全不传 reasoningEffort 时按默认「中」处理
+  const omitted = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/default',
+    headers: authHeaders(),
+    payload: { provider: 'deepseek-official', model: 'deepseek-chat' },
+  });
+  assert.equal(omitted.statusCode, 200);
+  assert.equal(omitted.json().default.reasoningEffort, 'medium');
+
+  const restored = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/default',
+    headers: authHeaders(),
+    payload: { provider: 'deepseek-official', model: 'deepseek-chat', reasoningEffort: 'medium' },
+  });
+  assert.equal(restored.json().default.reasoningEffort, 'medium');
 });
 
 test('agent-loop 配置：默认上下文 1M、默认最大输出 128K，支持带 K / M 单位的输入', async () => {

@@ -27,6 +27,7 @@ import { DEFAULT_OFFICIAL_INPUT_MODALITIES, normalizeInputModalities } from '../
 import { OFFICIAL_PROVIDER_SCOPE, officialKeyRef } from '../lib/agentModelConfig.js';
 import { modelKeyRef } from '../lib/videoModel.js';
 import { MAX_TOKEN_LIMIT, parseTokenLimit } from '../lib/tokenLimits.js';
+import { effectiveReasoningEffort } from '../lib/reasoningEffort.js';
 import { markAgentProviderDeleted, mirrorAgentModelConfig, recordProviderSyncChange } from '../sync/agentModelSync.js';
 
 /**
@@ -130,7 +131,7 @@ function modelsPayload() {
     default: {
       provider: def.provider,
       model: def.model,
-      reasoningEffort: cfg.default.reasoningEffort ?? null,
+      reasoningEffort: effectiveReasoningEffort(cfg.default.reasoningEffort),
       revision: configRevision,
       providerOptions,
       modelOptions,
@@ -449,11 +450,11 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'provider 与 model 不能为空' });
     }
     const cfg = getNativeModelsConfig();
-    const effort = typeof body.reasoningEffort === 'string' ? body.reasoningEffort.trim() : '';
+    const effort = effectiveReasoningEffort(body.reasoningEffort);
     cfg.default = {
       provider,
       model,
-      ...(effort ? { reasoningEffort: effort } : {}),
+      reasoningEffort: effort,
     };
     saveNativeModelsConfig(cfg);
     bumpRevision();
