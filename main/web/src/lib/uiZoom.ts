@@ -1,32 +1,22 @@
 import { reactive } from 'vue';
 
 /**
- * 整页缩放（Ctrl + 滚轮）。
+ * 软件全局界面缩放（仅在设置页「界面与检索 → 外观」调整，无快捷键）。
  *
  * 为什么缩放走桌面壳而不是 CSS zoom：整页缩放必须同时改变 CSS 视口宽度，
  * 页面的 640/768/1024 断点、window.innerWidth、媒体查询才会跟着一致地切换；
  * 只对某个容器写 CSS `zoom` 时媒体查询仍按物理窗口宽度判断，宽屏会被挤成
  * 「桌面三栏塞进窄容器」——所以真正的缩放由主进程 `webContents.setZoomFactor`
- * 执行（见 desktop/main.js），本模块只负责手势、档位、提示与记忆读回。
+ * 执行（见 desktop/main.js），本模块只负责档位、设置页应用与启动时记忆读回。
  *
- * 无桌面桥（Docker 浏览器 / Android WebView）时完全不接管 Ctrl+滚轮：
- * 浏览器原生缩放本来就是正确的整页缩放，再 preventDefault 只会把原生行为弄坏。
+ * 本模块不注册任何 wheel / keydown 快捷键；Ctrl + 滚轮缩放由 contentZoom.ts
+ * 专门用于编辑页面与阅读页面。
  */
 
-/** 缩放档位：每格滚轮走一档；下限 50%，上限 200% */
+/** 缩放档位：下限 50%，上限 200% */
 export const UI_ZOOM_STEPS = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2] as const;
 export const UI_ZOOM_MIN = UI_ZOOM_STEPS[0];
 export const UI_ZOOM_MAX = UI_ZOOM_STEPS[UI_ZOOM_STEPS.length - 1];
-
-/** 缩放结束后右上角提示保留多久（用户口径：1.5 秒后自动消失） */
-export const UI_ZOOM_HINT_MS = 1500;
-
-/**
- * 累计多少 deltaY 走一档。
- * 鼠标滚轮一格通常是 100（deltaMode=0 像素）/ 3 行（deltaMode=1）；
- * 触控板双指捏合会连续发小 delta，必须累计到阈值才走档，否则会连跳十几档。
- */
-export const UI_ZOOM_WHEEL_STEP = 100;
 
 export interface UiZoomBridge {
   getUiZoom?: () => Promise<number>;
@@ -34,10 +24,8 @@ export interface UiZoomBridge {
 }
 
 export const uiZoomState = reactive({
-  /** 有桌面桥才接管 Ctrl + 滚轮；无桥时交给浏览器原生缩放 */
+  /** 仅桌面壳具备整页缩放桥（webContents.setZoomFactor）；Docker 浏览器 / 移动端不显示设置项 */
   supported: false,
-  /** 右上角提示是否可见（缩放停止 1.5 秒后自动消失） */
-  visible: false,
   /** 当前缩放系数（1 = 100%） */
   factor: 1,
 });
@@ -73,9 +61,6 @@ export function stepUiZoom(current: number, direction: 1 | -1): number {
   return UI_ZOOM_MIN;
 }
 
-let hideTimer: ReturnType<typeof setTimeout> | null = null;
-let wheelAccumulator = 0;
-let wheelIdleTimer: ReturnType<typeof setTimeout> | null = null;
 let applySeq = 0;
 
 /**
@@ -94,23 +79,13 @@ function syncZoomCssVars(factor: number) {
   root.style.setProperty('--ui-zoom-inverse', String(Math.round((1 / factor) * 10000) / 10000));
 }
 
-function showHint(factor: number) {
-  uiZoomState.factor = clampUiZoom(factor);
-  syncZoomCssVars(uiZoomState.factor);
-  uiZoomState.visible = true;
-  if (hideTimer) clearTimeout(hideTimer);
-  hideTimer = setTimeout(() => {
-    hideTimer = null;
-    uiZoomState.visible = false;
-  }, UI_ZOOM_HINT_MS);
-}
-
-/** 应用缩放：主进程负责持久化 + webContents 缩放，返回值是最终生效的系数 */
-function applyUiZoom(factor: number) {
+/** 应用全局软件缩放（由设置页调用）：主进程负责持久化 + webContents 缩放 */
+export function setUiZoom(factor: number) {
   const bridge = zoomBridge();
   const next = clampUiZoom(factor);
-  // 先乐观更新，滚轮连发时下一档从新值继续走，不依赖 IPC 往返时序
-  showHint(next);
+  // 先乐观更新，连点按钮时下一档从新值继续走，不依赖 IPC 往返时序
+  uiZoomState.factor = next;
+  syncZoomCssVars(next);
   if (!bridge) return;
   const seq = ++applySeq;
   bridge
@@ -123,25 +98,24 @@ function applyUiZoom(factor: number) {
       }
     })
     .catch(() => {
-      /* 主进程异常时保留乐观值：提示已经显示，用户可再滚一格或点重置重试 */
+      /* 主进程异常时保留乐观值，用户可在设置页重试 */
     });
 }
 
-/** 重置到 100%（右上角提示里的「重置」按钮 / Ctrl+0） */
+/** 重置全局软件缩放到 100%（仅设置页按钮调用，无快捷键） */
 export function resetUiZoom() {
-  applyUiZoom(1);
+  setUiZoom(1);
 }
 
 /**
- * 安装全局手势。返回卸载函数（App 卸载时清监听与定时器）。
- * 只监听 window 捕获阶段：图片查看器 / 图谱自己处理的是不带 Ctrl 的滚轮，
- * 带 Ctrl 的整页缩放优先，stopPropagation 防止两边同时缩放。
+ * 初始化全局缩放状态：检测桌面桥并读回记忆系数，同步桌面标题栏反缩放变量。
+ * 不注册任何全局键盘或滚轮快捷键。
  */
 export function installUiZoom(): () => void {
   const bridge = zoomBridge();
   if (!bridge) return () => {};
   uiZoomState.supported = true;
-  // 记忆值由主进程在窗口创建时应用；这里读回来只是为了第一次滚轮从正确档位继续
+  // 记忆值由主进程在窗口创建时应用；这里读回来同步给设置页展示与标题栏反缩放变量
   bridge
     .getUiZoom()
     .then((saved) => {
@@ -152,54 +126,5 @@ export function installUiZoom(): () => void {
     })
     .catch(() => {});
 
-  const onWheel = (event: WheelEvent) => {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-    if (!event.deltaY) return;
-    event.preventDefault();
-    event.stopPropagation();
-    // deltaMode：0=像素、1=行、2=页；统一换算成像素再累计
-    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 800 : 1;
-    const delta = event.deltaY * unit;
-    if (Math.sign(delta) !== Math.sign(wheelAccumulator)) wheelAccumulator = 0;
-    wheelAccumulator += delta;
-
-    // 一次事件最多走 3 档，异常大的 delta（部分驱动/远程桌面）不会从 100% 直接跳到 200%
-    let guard = 0;
-    while (Math.abs(wheelAccumulator) >= UI_ZOOM_WHEEL_STEP && guard < 3) {
-      // 滚轮向上（deltaY < 0）= 放大，和浏览器 Ctrl+滚轮 / 看图组件的方向一致
-      const sign = wheelAccumulator < 0 ? -1 : 1;
-      wheelAccumulator -= sign * UI_ZOOM_WHEEL_STEP;
-      applyUiZoom(stepUiZoom(uiZoomState.factor, sign < 0 ? 1 : -1));
-      guard += 1;
-    }
-
-    // 停手 250ms 清掉余量：下一次手势从干净状态开始，不会因为「上次差 10」突然跳档
-    if (wheelIdleTimer) clearTimeout(wheelIdleTimer);
-    wheelIdleTimer = setTimeout(() => {
-      wheelIdleTimer = null;
-      wheelAccumulator = 0;
-    }, 250);
-  };
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-    if (event.key !== '0') return;
-    event.preventDefault();
-    event.stopPropagation();
-    resetUiZoom();
-  };
-
-  window.addEventListener('wheel', onWheel, { passive: false, capture: true });
-  window.addEventListener('keydown', onKeyDown, true);
-
-  return () => {
-    window.removeEventListener('wheel', onWheel, true);
-    window.removeEventListener('keydown', onKeyDown, true);
-    if (hideTimer) clearTimeout(hideTimer);
-    if (wheelIdleTimer) clearTimeout(wheelIdleTimer);
-    hideTimer = null;
-    wheelIdleTimer = null;
-    wheelAccumulator = 0;
-    uiZoomState.visible = false;
-  };
+  return () => {};
 }

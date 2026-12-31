@@ -20,6 +20,42 @@
       </div>
     </div>
 
+    <div v-if="uiZoomState.supported" class="setting-row">
+      <div class="setting-copy">
+        <strong>界面缩放</strong>
+        <span>调整整个软件的显示比例，不绑定快捷键；编辑页与阅读页可用 Ctrl + 滚轮缩放正文。</span>
+      </div>
+      <div class="setting-actions ui-zoom-controls">
+        <button
+          class="btn ui-zoom-step"
+          type="button"
+          aria-label="缩小界面"
+          :disabled="uiZoomState.factor <= UI_ZOOM_MIN"
+          @click="stepGlobalZoom(-1)"
+        >−</button>
+        <AppSelect
+          class="ui-zoom-select"
+          :model-value="uiZoomValue"
+          :options="uiZoomOptions"
+          aria-label="界面缩放比例"
+          @update:model-value="onSelectGlobalZoom"
+        />
+        <button
+          class="btn ui-zoom-step"
+          type="button"
+          aria-label="放大界面"
+          :disabled="uiZoomState.factor >= UI_ZOOM_MAX"
+          @click="stepGlobalZoom(1)"
+        >+</button>
+        <button
+          class="btn"
+          type="button"
+          :disabled="isDefaultUiZoom"
+          @click="resetUiZoom"
+        >重置</button>
+      </div>
+    </div>
+
     <div class="setting-row">
       <div class="setting-copy">
         <strong>悬停提示</strong>
@@ -55,11 +91,22 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import SettingsGroup from './SettingsGroup.vue';
+import AppSelect from '../ui/AppSelect.vue';
 import { useAppStore } from '../../stores/app';
 import { notify } from '../../lib/notify';
 import { getTooltipStrict, setTooltipStrict } from '../../lib/tooltip';
+import {
+  UI_ZOOM_MAX,
+  UI_ZOOM_MIN,
+  UI_ZOOM_STEPS,
+  resetUiZoom,
+  setUiZoom,
+  stepUiZoom,
+  uiZoomState,
+  zoomPercent,
+} from '../../lib/uiZoom';
 
 /**
  * 「界面与检索 → 外观」分组。
@@ -97,4 +144,43 @@ const themeOptions = [
   { value: 'dark', label: '深色' },
   { value: 'system', label: '跟随系统' },
 ];
+
+const uiZoomValue = computed(() => String(uiZoomState.factor));
+const isDefaultUiZoom = computed(() => Math.abs(uiZoomState.factor - 1) < 0.001);
+const uiZoomOptions = computed(() => {
+  const steps: number[] = [...UI_ZOOM_STEPS];
+  if (!steps.some((step) => Math.abs(step - uiZoomState.factor) < 0.001)) {
+    steps.push(uiZoomState.factor);
+    steps.sort((a, b) => a - b);
+  }
+  return steps.map((step) => ({
+    value: String(step),
+    label: `${zoomPercent(step)}%`,
+  }));
+});
+
+function stepGlobalZoom(direction: 1 | -1): void {
+  setUiZoom(stepUiZoom(uiZoomState.factor, direction));
+}
+
+function onSelectGlobalZoom(raw: string): void {
+  const next = Number(raw);
+  if (Number.isFinite(next)) setUiZoom(next);
+}
 </script>
+
+<style scoped>
+.ui-zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ui-zoom-step {
+  min-width: 32px;
+  padding: 0 8px;
+}
+.ui-zoom-select {
+  width: 92px;
+}
+</style>

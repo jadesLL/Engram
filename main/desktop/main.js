@@ -149,10 +149,10 @@ function validPort(n) {
   return Number.isInteger(n) && n >= 1 && n <= 65535;
 }
 
-// ---------- 界面缩放（Ctrl + 滚轮） ----------
+// ---------- 界面缩放（设置页调整，无快捷键） ----------
 // 缩放系数存 config.json，窗口创建时经 webPreferences.zoomFactor 预置：
-// 重开应用立即是上次的比例，不会先按 100% 画一帧再跳。渲染层只负责手势、
-// 档位与右上角提示（web/src/lib/uiZoom.ts），真正的整页缩放必须由主进程做，
+// 重开应用立即是上次的比例，不会先按 100% 画一帧再跳。仅在设置页「外观 → 界面缩放」
+// 调整（见 web/src/lib/uiZoom.ts），不绑定任何快捷键；真正的整页缩放必须由主进程做，
 // 这样 CSS 视口宽度、媒体查询和 window.innerWidth 才会一起变。
 const UI_ZOOM_MIN = 0.5;
 const UI_ZOOM_MAX = 2;
@@ -488,6 +488,8 @@ function createWindow({ silent = false } = {}) {
       zoomFactor: getUiZoom(),
     },
   });
+  // 禁止 Chromium 捏合整页缩放：全局软件缩放只在设置页调整，不响应手势或快捷键
+  win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
   // 启动计时：窗口首次可绘制 + 页面加载完成。did-finish-load 会对启动页（data:）和主界面（http:）
   // 各触发一次：启动页给 splash 标记；主界面（HTML + JS/CSS 资源全部就绪）即 `ui-loaded`，
   // 也是「用户终于看到界面」的终点，此时输出总耗时摘要。错误页同为 data:，不会误报 ui-loaded。
@@ -513,6 +515,7 @@ function createWindow({ silent = false } = {}) {
     // 启动页（data:）→ 本地 http 的导航会重算页面缩放，这里按记忆值再对齐一次：
     // 否则重载/重启后可能停在 100%，和右上角提示的档位对不上（用户以为没记住）
     win.webContents.setZoomFactor(getUiZoom());
+    win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
     openExternally(url);
@@ -947,7 +950,8 @@ function buildAppMenu() {
     },
     {
       label: '视图',
-      submenu: [{ role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }],
+      // 全局软件缩放只在设置页调整，不放 resetZoom / zoomIn / zoomOut（它们会自动注册 Ctrl+0 / Ctrl+= / Ctrl+- 全局快捷键）
+      submenu: [{ role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'togglefullscreen' }],
     },
   ]);
 }

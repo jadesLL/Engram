@@ -745,6 +745,7 @@ import {
   READING_FONT_SIZE_MAX,
   READING_FONT_SIZE_MIN,
 } from '../lib/readingPreview';
+import { contentZoomScale, createContentZoomController } from '../lib/contentZoom';
 import { registerBackHandler } from '../lib/androidBack';
 import { topbarMenuModeFor, topbarWidthFor } from '../lib/topbarFit';
 
@@ -878,6 +879,8 @@ function onTitleEnter(event: KeyboardEvent) {
 watch(title, () => { void nextTick(resizeTitleInput); });
 /* 从阅读态回到编辑、或页面加载完成后，标题 textarea 才真正有高度可量 */
 watch(() => app.readingMode, (reading) => { if (!reading) void nextTick(resizeTitleInput); });
+/* 正文缩放后标题字号随之变化，重新测算 textarea 高度防止裁切 */
+watch(() => app.readingPreferences.fontSize, () => { if (!app.readingMode) void nextTick(resizeTitleInput); });
 const pageType = ref('note');
 /* 页面类型下拉：AppSelect 的 chip 变体（原原生 select 的 .chip-select 样式已内置到组件） */
 const PAGE_KINDS = [
@@ -1287,11 +1290,14 @@ const contentColumnStyle = computed(() => {
   }
   /* 手机档「格式」面板：正文左右留白三档 + 字号（默认字号仍走 rem，跟随系统字体大小；
      用户手动调过字号才写死 px，与阅读视图共用同一份偏好） */
+  if (app.readingPreferences.fontSize !== DEFAULT_READING_PREFERENCES.fontSize) {
+    style['--editor-font-size'] = `${app.readingPreferences.fontSize}px`;
+    style['--editor-content-scale'] = String(
+      Math.round(contentZoomScale(app.readingPreferences.fontSize) * 10000) / 10000,
+    );
+  }
   if (narrowEditor.value) {
     style['--editor-mobile-pad'] = `${mobileTextPad.value}px`;
-    if (app.readingPreferences.fontSize !== DEFAULT_READING_PREFERENCES.fontSize) {
-      style['--editor-font-size'] = `${app.readingPreferences.fontSize}px`;
-    }
   }
   return style;
 });
@@ -2226,9 +2232,23 @@ function beforeUnload(e: BeforeUnloadEvent) {
   if (dirty) e.preventDefault();
 }
 
+/* ===== 编辑页与阅读页 Ctrl + 滚轮缩放（共用 readingPreferences.fontSize，不触发全局缩放） ===== */
+const isContentZoomActive = () => Boolean(page.value && !filePath.value && !pageError.value);
+const contentZoom = createContentZoomController({
+  isActive: isContentZoomActive,
+  getFontSize: () => app.readingPreferences.fontSize,
+  setFontSize: (next) => app.updateReadingPreferences({ fontSize: next }),
+});
+
 /* Alt+← 回上一页（与浏览器后退一致）；轨迹为空时不拦截，交回浏览器默认行为。
  * Esc 只在全屏编辑时拦截（退出全屏），其余场景照旧交给浏览器/编辑器自己处理 */
 function onGlobalKey(e: KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === '0' && isContentZoomActive()) {
+    e.preventDefault();
+    e.stopPropagation();
+    contentZoom.reset();
+    return;
+  }
   if (e.key === 'Escape' && fullscreen.value && !e.defaultPrevented) {
     e.preventDefault();
     setFullscreen(false);
@@ -2289,7 +2309,10 @@ onMounted(() => {
   document.addEventListener('pointerdown', onOutlinePopPointerDown);
   measureAvailableWidth();
   viewObserver = new ResizeObserver(measureAvailableWidth);
-  if (viewEl.value) viewObserver.observe(viewEl.value);
+  if (viewEl.value) {
+    viewObserver.observe(viewEl.value);
+    viewEl.value.addEventListener('wheel', contentZoom.onWheel, { passive: false, capture: true });
+  }
 });
 onUnmounted(() => {
   window.removeEventListener('beforeunload', beforeUnload);
@@ -2302,6 +2325,8 @@ onUnmounted(() => {
   document.removeEventListener('pointerdown', onMoreMenuPointerDown);
   document.removeEventListener('click', onMoreMenuPointerDown);
   document.removeEventListener('pointerdown', onOutlinePopPointerDown);
+  viewEl.value?.removeEventListener('wheel', contentZoom.onWheel, true);
+  contentZoom.dispose();
   unregisterFormatBack?.();
   unregisterFormatBack = null;
   viewObserver?.disconnect();
@@ -2698,7 +2723,7 @@ button.save-state.dirty:hover { color: var(--accent-text); }
   min-height: 1.2em;
   max-height: 3.6em;
   border: none;
-  font-size: 30px;
+  font-size: calc(30px * var(--editor-content-scale, 1));
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: -0.01em;
@@ -2892,6 +2917,7 @@ button.save-state.dirty:hover { color: var(--accent-text); }
 .editor-area :deep(.vditor-reset) {
   padding-left: var(--col-inset) !important;
   padding-right: var(--col-inset) !important;
+  font-size: var(--editor-font-size, 16px);
 }
 
 /* 排版精修（Typora/Obsidian 风可读宽行，三种编辑模式统一）
@@ -2901,7 +2927,7 @@ button.save-state.dirty:hover { color: var(--accent-text); }
 .editor-area :deep(.vditor-ir),
 .editor-area :deep(.vditor-wysiwyg),
 .editor-area :deep(.vditor-sv) {
-  font-size: 1rem;
+  font-size: var(--editor-font-size, 16px);
   line-height: 1.8;
   color: var(--text);
 }
@@ -3273,7 +3299,7 @@ button.save-state.dirty:hover { color: var(--accent-text); }
     /* 「格式」面板调过字号后才写死 px；默认仍用 rem 跟随系统字体大小 */
     font-size: var(--editor-font-size, 1.14rem);
   }
-  .title-input { font-size: 26px; }
+  .title-input { font-size: calc(26px * var(--editor-content-scale, 1)); }
   .meta-date { display: none; }
   .evidence-drawer { width: 100%; border-left: 0; }
   .statusbar { padding: 0 4px 0 10px; gap: 10px; left: 10px; }

@@ -153,6 +153,7 @@ const RUNTIME_CSS_VARS = new Set([
   '--board-cols',
   '--chat-w',
   '--drawer-w',
+  '--editor-content-scale',
   '--editor-font-size',
   '--editor-mobile-pad',
   '--fold-sidebar-w',
