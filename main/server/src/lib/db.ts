@@ -503,6 +503,16 @@ export function migrate() {
   CREATE INDEX IF NOT EXISTS idx_assistant_tool_calls_run
     ON assistant_tool_calls(run_id, created_at);
 
+  -- 原生内置 Agent 的模型转写（不含 system 的完整消息序列，本地有效、不参与多端同步）：
+  -- 下一轮原样回放上一轮发给模型的消息前缀（含 tool_calls / tool 结果 / 精确 userContent），
+  -- 是跨轮 Prompt Cache 命中的前提；对端同步进来新消息时会被清掉。
+  CREATE TABLE IF NOT EXISTS assistant_transcripts (
+    session_id TEXT PRIMARY KEY,
+    messages TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES assistant_sessions(id) ON DELETE CASCADE
+  );
+
   -- 内置 Agent 派出的子代理（dsh 的 subagent / subagent_fork / workflow / ralph 子会话）：
   -- 对话流里要看得见「用了哪个子代理、在干什么、结果如何」，所以生命周期单独落表，
   -- 而不是塞进 assistant_tool_calls 的 result（后台子代理会比那一轮活得更久）。
