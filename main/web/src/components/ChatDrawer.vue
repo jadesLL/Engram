@@ -157,7 +157,18 @@
       @new-session="newSession"
     />
 
-    <div v-else ref="scrollEl" class="chat-body" @click="onBodyClick" @scroll.passive="onBodyScroll">
+    <div
+      v-else
+      ref="scrollEl"
+      class="chat-body"
+      @click="onBodyClick"
+      @scroll.passive="onBodyScroll"
+      @wheel.passive="onBodyWheel"
+      @touchstart.passive="onBodyTouchStart"
+      @touchmove.passive="onBodyTouchMove"
+      @touchend="onBodyTouchEnd"
+      @touchcancel="onBodyTouchEnd"
+    >
       <div v-if="chat.loading" class="empty-hint"><AppSpinner :size="14" /> 正在加载会话…</div>
 
       <AppEmptyState
@@ -407,8 +418,7 @@
         <span class="run-live-detail">{{ conversionDetail }}</span>
       </div>
       <!--
-        一键回到底部：只在上翻读历史时浮在正文可视区底部（离底超过 96px 才出现，滚回 64px 内收起），
-        和自动跟随的贴底阈值分成两档，避免在边界上下抖动；判据见 lib/chatScroll。
+        一键回到底部：只要离开最底部就浮在正文可视区底部，回到最底部自动收起（判据见 lib/chatScroll）。
         sticky 贴在滚动区底部：正文滚到哪都看得见，又不会跟着内容一起滚走。
       -->
       <button
@@ -786,7 +796,7 @@ import {
   toolCallSummary,
 } from '../lib/chatTimeline';
 import { chatSuggestions } from '../lib/chatSuggestions';
-import { isStuckToBottom, shouldShowJumpToBottom } from '../lib/chatScroll';
+import { BOTTOM_EPSILON_PX, distanceToBottom, shouldShowJumpToBottom } from '../lib/chatScroll';
 import { formatDuration, formatSessionTime } from '../lib/chatTime';
 import { cacheHitText, mergeUsage, usageDetail } from '../lib/chatUsage';
 import { confirmDialog } from '../lib/confirm';
@@ -979,38 +989,163 @@ function renderEntry(key: string, source: string): string {
 /**
  * 用户是不是贴在底部，以及要不要显示「回到底部」按钮。
  *
- * 滚动时记录，流式增量只在「贴底」时自动跟随：用户上翻读历史时不再被每个增量拽回底部；
- * 滚回底部附近（<64px）自动恢复跟随。离底超过 96px 才点亮按钮——两档阈值之间留出滞回带，
- * 不会因为滚动条一两个像素的抖动让按钮反复闪现（判据都在 lib/chatScroll，有单测守住）。
+ * 流式增量只在「贴底」时自动跟随：用户一往上滚（滚轮/触控板、手指滑动、滚动条）就立即脱离跟随，
+ * 之后该输出照常输出、位置留在用户正在读的地方；只要不在最底部就显示「回到底部」箭头，
+ * 滚回或点按钮回到最底部才恢复跟随（判据都在 lib/chatScroll，有单测守住）。
  */
 let stickToBottom = true;
+/** 用户主动上翻后锁住跟随：尾随的程序化回底滚动 / 落在底部的瞬间滚动事件不能把 stick 改回 true */
+let followPausedByUser = false;
+/** 用户正在往下滚（滚轮向下 / 手指上推）：允许滚到底后恢复跟随 */
+let resumeFollowIntent = false;
+let lastPauseAt = 0;
+let lastObservedScrollTop = 0;
 const showJumpToBottom = ref(false);
 /** 平滑回到底部的动画还在走：途中不让滚动事件把按钮又点亮（否则会闪一下） */
 let jumpingToBottom = false;
 let jumpTimer: number | undefined;
+/** 平滑回底上一个观测到的 scrollTop：用来识别用户是否在中途把滚动往回拉 */
+let jumpLastTop = 0;
+/** 触摸滑动的上一帧手指 Y：手指往下拖 = 内容往上滚，立即脱离跟随 */
+let lastTouchY: number | null = null;
 
-/** 从 DOM 摘出三个数交给 lib/chatScroll 判定；滚动、内容变长、切换会话后都要同步一次 */
-function syncScrollState() {
+function readScrollMetrics(el: HTMLElement) {
+  return {
+    scrollTop: el.scrollTop,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  };
+}
+
+function isBodyScrollable(el: HTMLElement): boolean {
+  return el.scrollHeight - el.clientHeight > BOTTOM_EPSILON_PX;
+}
+
+function resetFollowState() {
+  stickToBottom = true;
+  followPausedByUser = false;
+  resumeFollowIntent = false;
+}
+
+function markUserPausedFollow() {
+  if (!followPausedByUser) lastPauseAt = Date.now();
+  followPausedByUser = true;
+}
+
+/**
+ * 只刷新按钮显隐，不改自动跟随状态。
+ * 未跟随时内容继续长高会走这里；绝不能借「同步状态」把 stickToBottom 重新算回 true，
+ * 否则用户刚滚轮/手指上滑、位置还没来得及移动时就会被下一个增量拽回底部。
+ */
+function refreshJumpButton() {
   const el = scrollEl.value;
   if (!el) {
     showJumpToBottom.value = false;
     return;
   }
-  const metrics = {
-    scrollTop: el.scrollTop,
-    scrollHeight: el.scrollHeight,
-    clientHeight: el.clientHeight,
-  };
-  stickToBottom = isStuckToBottom(metrics);
-  // 动画途中位置还在变，落点之前不重亮按钮；结束后再由 endJump 统一同步
-  showJumpToBottom.value = jumpingToBottom ? false : shouldShowJumpToBottom(metrics);
+  showJumpToBottom.value = jumpingToBottom ? false : shouldShowJumpToBottom(readScrollMetrics(el));
+}
+
+/**
+ * 非平滑动画的滚动事件：结合「用户是否主动上翻暂停」判定是否恢复跟随。
+ * 位置还贴着底部时，不会仅凭「距离 < 2px」就把用户刚暂停的跟随重新打开；
+ * 只有未暂停、用户正往下滚（滚轮/手指），或暂停后明确往下拖回底部，才恢复跟随。
+ */
+function applyScrollState(el: HTMLElement) {
+  const m = readScrollMetrics(el);
+  const distance = distanceToBottom(m);
+  const now = Date.now();
+  const movingDown = el.scrollTop > lastObservedScrollTop + 0.5;
+  lastObservedScrollTop = el.scrollTop;
+
+  if (distance <= BOTTOM_EPSILON_PX) {
+    const resumedByDrag = followPausedByUser && now - lastPauseAt > 200 && movingDown;
+    if (!followPausedByUser || resumeFollowIntent || resumedByDrag) {
+      resetFollowState();
+    }
+  } else {
+    // 只要不在最底部就不跟随（拖滚动条上翻也会走到这里）
+    stickToBottom = false;
+    markUserPausedFollow();
+    resumeFollowIntent = false;
+  }
+  showJumpToBottom.value = shouldShowJumpToBottom(m);
+}
+
+/** 用户往上翻的显式入口（滚轮 / 触屏 / 平滑回底途中往回拉） */
+function pauseFollowForUpwardInput() {
+  if (jumpingToBottom) cancelJump();
+  stickToBottom = false;
+  markUserPausedFollow();
+  resumeFollowIntent = false;
+  refreshJumpButton();
+}
+
+/** 用户往下翻的显式意图：到达底部时允许恢复跟随 */
+function noteDownwardScrollIntent() {
+  const el = scrollEl.value;
+  resumeFollowIntent = true;
+  if (el && !jumpingToBottom && distanceToBottom(readScrollMetrics(el)) <= BOTTOM_EPSILON_PX) {
+    resetFollowState();
+    refreshJumpButton();
+  }
 }
 
 function onBodyScroll() {
-  syncScrollState();
+  const el = scrollEl.value;
+  if (!el) return;
+  if (jumpingToBottom) {
+    // 平滑回底动画正常是往下走的；若位置反而往回退，说明用户滚轮/滚动条/键盘打断了动画
+    if (el.scrollTop < jumpLastTop - 1) {
+      cancelJump();
+      stickToBottom = false;
+      markUserPausedFollow();
+      resumeFollowIntent = false;
+      applyScrollState(el);
+      return;
+    }
+    jumpLastTop = el.scrollTop;
+    lastObservedScrollTop = el.scrollTop;
+    return;
+  }
+  applyScrollState(el);
 }
 
-/** 作废还没跑完的平滑滚动（强制跳到底、卸载时用），不负责同步状态 */
+/**
+ * 滚轮往上：在用户意图发生的当下就停止跟随，不等浏览器把滚动位置挪够几十像素。
+ * 否则平滑滚轮动画还没越过阈值就被流式自动跟随重置回底部，表现为「怎么往上滑都滑不动」。
+ */
+function onBodyWheel(event: WheelEvent) {
+  const el = scrollEl.value;
+  if (!el) return;
+  if (event.deltaY < 0 && isBodyScrollable(el)) {
+    pauseFollowForUpwardInput();
+  } else if (event.deltaY > 0) {
+    noteDownwardScrollIntent();
+  }
+}
+
+function onBodyTouchStart(event: TouchEvent) {
+  lastTouchY = event.touches[0]?.clientY ?? null;
+}
+
+/** 触屏手指往下拖 = 正文往上翻：第一帧就脱离跟随，不等跨过像素阈值 */
+function onBodyTouchMove(event: TouchEvent) {
+  const y = event.touches[0]?.clientY;
+  if (lastTouchY === null || y === undefined) return;
+  const el = scrollEl.value;
+  if (el && isBodyScrollable(el)) {
+    if (y > lastTouchY) pauseFollowForUpwardInput();
+    else if (y < lastTouchY) noteDownwardScrollIntent();
+  }
+  lastTouchY = y;
+}
+
+function onBodyTouchEnd() {
+  lastTouchY = null;
+}
+
+/** 作废还没跑完的平滑滚动（用户上翻、强制跳到底、动画重开时用），不负责同步状态 */
 function cancelJump() {
   if (!jumpingToBottom) return;
   jumpingToBottom = false;
@@ -1020,11 +1155,20 @@ function cancelJump() {
   }
 }
 
-/** 平滑滚动结束（scrollend 或兜底超时）：恢复按钮的正常判定 */
+/** 平滑滚动结束（scrollend 或兜底超时）：未被用户打断时补齐到最新底部并继续跟随 */
 function endJump() {
   if (!jumpingToBottom) return;
   cancelJump();
-  syncScrollState();
+  const el = scrollEl.value;
+  if (el && !followPausedByUser) {
+    // 动画途中流式内容可能又长高，落点不一定还是最新底部；补齐这一小段免得点完按钮还差几行
+    resetFollowState();
+    el.scrollTop = el.scrollHeight;
+    lastObservedScrollTop = el.scrollTop;
+    showJumpToBottom.value = false;
+    return;
+  }
+  if (el) applyScrollState(el);
 }
 
 /** 自己发消息、切会话、打开抽屉这些场景无论如何都要看到最新：force 跳过贴底判断 */
@@ -1032,16 +1176,16 @@ async function scrollToBottom(force = false) {
   await nextTick();
   const el = scrollEl.value;
   if (!el) return;
-  if (!force && !stickToBottom) {
-    // 没跟随时内容可能又长高了：顺手刷新按钮（上翻期间有新回复才浮得出来）
-    syncScrollState();
+  if (!force && (!stickToBottom || jumpingToBottom)) {
+    // 没跟随时内容可能又长高了：只刷新按钮显隐；平滑回底途中也不打断动画去瞬移
+    refreshJumpButton();
     return;
   }
+  if (force) cancelJump();
+  resetFollowState();
   el.scrollTop = el.scrollHeight;
-  stickToBottom = true;
+  lastObservedScrollTop = el.scrollTop;
   showJumpToBottom.value = false;
-  // 强制跳到底后，之前没跑完的平滑动画（及其兜底定时器）一并作废
-  cancelJump();
 }
 
 /**
@@ -1052,17 +1196,22 @@ async function scrollToBottom(force = false) {
 function jumpToBottom() {
   const el = scrollEl.value;
   if (!el) return;
-  stickToBottom = true;
+  resetFollowState();
   showJumpToBottom.value = false;
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    cancelJump();
     el.scrollTop = el.scrollHeight;
+    lastObservedScrollTop = el.scrollTop;
     return;
   }
+  cancelJump();
   jumpingToBottom = true;
+  jumpLastTop = el.scrollTop;
+  lastObservedScrollTop = el.scrollTop;
   el.addEventListener('scrollend', endJump, { once: true });
   el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   if (jumpTimer !== undefined) window.clearTimeout(jumpTimer);
-  jumpTimer = window.setTimeout(endJump, 1200);
+  jumpTimer = window.setTimeout(endJump, 1500);
 }
 
 /* ===== Agent 提问弹窗（对话最下侧）：本地只存「还没提交的点选与草稿」 ===== */
@@ -2444,7 +2593,7 @@ onUnmounted(() => {
 
 /*
  * 一键回到底部：sticky 贴在正文可视区底部居中——滚到哪一段都看得见，又不会跟着内容滚走。
- * 只在上翻到离底 96px 以外时渲染（判定见 lib/chatScroll），滚回 64px 内自动收起。
+ * 只在离开最底部时渲染（判定见 lib/chatScroll），滚回最底部自动收起。
  * 底色半透明 + 毛玻璃：盖在最后一条消息上也不闷，长按滚动时能看清底下还有字。
  */
 .jump-bottom {
