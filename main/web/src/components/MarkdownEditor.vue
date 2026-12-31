@@ -1991,7 +1991,11 @@ function imageCanResize(image: HTMLImageElement | null): image is HTMLImageEleme
 /** 图片所在块的可用宽度（段落 / 列表项 / 表格单元格的内容宽） */
 function imageColumnWidth(image: HTMLImageElement): number {
   const block = image.closest<HTMLElement>('p, li, blockquote, td, th') || editorContentRoot();
-  return Math.round(block?.clientWidth || 0);
+  const raw = block?.clientWidth || 0;
+  if (raw <= 0) return 0;
+  const z = contentZoomState.factor || 1;
+  /* 缩小时列宽恒定使 block.clientWidth = 基准列宽 / z，折回基准列宽与 CSS max-width 一致；放大时受当前可见逻辑列宽限制 */
+  return Math.round(Math.min(raw, raw * z));
 }
 
 function imageResizeBounds(image: HTMLImageElement) {

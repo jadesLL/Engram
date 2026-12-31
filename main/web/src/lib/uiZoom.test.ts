@@ -227,15 +227,19 @@ test('编辑页、阅读页、图片调整器与 ToastHost 接线：使用 CSS z
   assert.match(editor, /viewEl\.value\.addEventListener\('wheel', contentZoom\.onWheel, \{ passive: false, capture: true \}\)/, 'EditorView 未在自身容器挂载非 passive wheel 监听');
   assert.match(editor, /viewEl\.value\?\.removeEventListener\('wheel', contentZoom\.onWheel, true\)/, 'EditorView 卸载未移除 wheel 监听');
   assert.match(editor, /style\['--content-zoom'\] = String\(z\)/, 'EditorView 未输出 --content-zoom 变量');
-  assert.match(editor, /\.page-head\s*\{[^}]*zoom:\s*var\(--content-zoom,\s*1\)/, 'EditorView 页头未应用 CSS zoom');
+  assert.match(editor, /const column = contentColumnWidth\(ratio, availableWidth\.value\);/, 'EditorView 正文列宽不应随内容缩放改变（需严格保持文字占比）');
+  assert.match(editor, /\.page-head\s*\{[^}]*padding:\s*28px calc\(var\(--doc-pad\) \/ var\(--content-zoom,\s*1\)\) 0;[^}]*zoom:\s*var\(--content-zoom,\s*1\)/, 'EditorView 页头未在应用 CSS zoom 的同时保持左右边距对齐');
   assert.match(editor, /\.editor-area :deep\(\.vditor-content\)\s*\{[^}]*zoom:\s*var\(--content-zoom,\s*1\)/, 'EditorView 编辑器画布未应用 CSS zoom（图片不会随正文缩放）');
+  assert.match(editor, /padding-left:\s*calc\(var\(--doc-pad\) \/ var\(--content-zoom,\s*1\)\) !important;/, 'EditorView 正文左右留白未随 zoom 反算对齐');
+  assert.match(editor, /max-width:\s*min\(100%,\s*calc\(var\(--doc-col\) - var\(--doc-pad\) \* 2\)\)/, 'EditorView 图片未以基准列宽封顶（全宽大图缩小时不会跟着变小）');
 
   const mdEditor = read('components/MarkdownEditor.vue');
   assert.match(mdEditor, /contentZoomState\.factor/, 'MarkdownEditor 图片拖拽调整器未按内容缩放比例换算逻辑宽度');
 
   const reading = read('components/ReadingPreview.vue');
   assert.match(reading, /'--content-zoom':\s*String\(z\)/, 'ReadingPreview 未输出 --content-zoom 变量');
-  assert.match(reading, /\.reading-article\s*\{[^}]*zoom:\s*var\(--content-zoom,\s*1\)/, 'ReadingPreview 阅读内容区未应用 CSS zoom（图片不会随正文缩放）');
+  assert.match(reading, /\.reading-article\s*\{[^}]*width:\s*min\(100%,\s*calc\(var\(--reading-width\) \/ var\(--content-zoom,\s*1\)\)\);[^}]*zoom:\s*var\(--content-zoom,\s*1\)/, 'ReadingPreview 阅读内容区未在保持文字占比宽度恒定的前提下应用 CSS zoom');
+  assert.match(reading, /\.reading-content :deep\(img\)\s*\{[^}]*max-width:\s*min\(100%,\s*var\(--reading-width\)\)/, 'ReadingPreview 图片未以基准列宽封顶（全宽大图缩小时不会跟着变小）');
 
   const toast = read('components/ui/ToastHost.vue');
   assert.match(toast, /contentZoomState\.visible/, '缩放提示未接到 contentZoomState');

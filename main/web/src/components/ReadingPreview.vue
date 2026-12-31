@@ -2163,7 +2163,8 @@ onBeforeUnmount(() => {
 .outline-hidden .reading-outline { display: none; }
 .reading-main { min-width: 0; }
 .reading-article {
-  width: min(100%, var(--reading-width));
+  /* 正文列视觉宽度严格按用户设置的文字占比（--reading-width）恒定不变，仅等比缩放列内内容 */
+  width: min(100%, calc(var(--reading-width) / var(--content-zoom, 1)));
   margin-inline: auto;
   zoom: var(--content-zoom, 1);
 }
@@ -2601,7 +2602,8 @@ onBeforeUnmount(() => {
 }
 .reading-content :deep(img) {
   display: block;
-  max-width: 100%;
+  /* 保持文字占比列宽不变的同时，以 100% 基准列宽封顶，使全宽大图在缩小时也能同步等比缩小 */
+  max-width: min(100%, var(--reading-width));
   height: auto;
   margin-inline: auto;
   border-radius: var(--radius);
