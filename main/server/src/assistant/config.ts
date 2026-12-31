@@ -50,10 +50,10 @@ export function setAgentConfig(patch: Partial<AgentConfig>): AgentConfig {
 }
 
 /**
- * 内置 Agent 的权限模式。
+ * 内置 Agent 的权限模式（历史 `workspace-write` 自动归一化为 `danger-full-access`）。
  *
- * - `danger-full-access` / `workspace-write`：允许知识库读写、收集箱操作、名称核验与调研提交；
- * - `read-only`：仅暴露只读检索与分析工具，从工具注册层直接禁止所有写操作。
+ * - `danger-full-access`：允许知识库读写、收集箱操作、名称核验、调研与外设工具（默认）；
+ * - `read-only`：仅暴露只读检索与分析工具，从工具注册层直接禁止所有写入、状态变更与外设操作。
  */
 export function agentPermissionMode(): AgentPermissionMode {
   return normalizeAgentPermissionMode(getAgentConfig().permissionMode);

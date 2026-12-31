@@ -20,9 +20,9 @@ import {
   setAgentConfig,
 } from '../assistant/config.js';
 import {
-  AGENT_PERMISSION_MODES,
   agentPermissionOptions,
-  type AgentPermissionMode,
+  isAcceptedAgentPermissionInput,
+  normalizeAgentPermissionMode,
 } from '../assistant/permissionMode.js';
 import { clampDreamIntervalDays, parseClock, writeDreamConfig } from '../assistant/dreamConfig.js';
 import { dreamStatus, settleDreamRun, startDreamRun } from '../assistant/dreamCycle.js';
@@ -133,10 +133,10 @@ export async function assistantRoutes(app: FastifyInstance) {
   app.put('/api/assistant/permission', { preHandler: requireAuth }, async (req, reply) => {
     const body = (req.body || {}) as { mode?: unknown };
     const raw = typeof body.mode === 'string' ? body.mode.trim() : '';
-    if (!(AGENT_PERMISSION_MODES as readonly string[]).includes(raw)) {
+    if (!isAcceptedAgentPermissionInput(raw)) {
       return reply.code(400).send({ error: '不支持的权限模式' });
     }
-    const mode = raw as AgentPermissionMode;
+    const mode = normalizeAgentPermissionMode(raw);
     setAgentConfig({ permissionMode: mode });
     return {
       ok: true,

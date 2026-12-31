@@ -65,7 +65,7 @@ test('权限接口未登录 / 成员令牌一律 401', async () => {
   assert.equal(member.statusCode, 401, '同步成员令牌不该能改中枢的内置 Agent 权限');
 });
 
-test('默认权限是「完全访问」，状态接口同时给出选项', async () => {
+test('默认权限是「允许知识库读写」，状态接口给出两档权威选项', async () => {
   const res = await app.inject({ method: 'GET', url: '/api/assistant/status', headers: authHeaders() });
   assert.equal(res.statusCode, 200);
   const permission = res.json().permission;
@@ -73,28 +73,46 @@ test('默认权限是「完全访问」，状态接口同时给出选项', async
   assert.equal(permission.mode, 'danger-full-access');
   assert.deepEqual(
     permission.options.map((option: any) => option.value),
-    ['danger-full-access', 'workspace-write', 'read-only'],
+    ['danger-full-access', 'read-only'],
   );
 });
 
-test('owner 保存合法模式后状态立即回显，控制台未被拉起', async () => {
-  const saved = await app.inject({
+test('owner 保存只读模式后状态立即回显，且历史 workspace-write 兼容归一化为读写', async () => {
+  const savedReadOnly = await app.inject({
+    method: 'PUT',
+    url: '/api/assistant/permission',
+    headers: authHeaders(),
+    payload: { mode: 'read-only' },
+  });
+  assert.equal(savedReadOnly.statusCode, 200);
+  const body = savedReadOnly.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.permission.mode, 'read-only');
+  assert.equal(body.console.running, true, '原生进程内引擎常驻就绪，改权限即时生效');
+
+  const status = await app.inject({ method: 'GET', url: '/api/assistant/status', headers: authHeaders() });
+  assert.equal(status.json().permission.mode, 'read-only');
+
+  // 旧客户端仍可能传入 workspace-write：无感兼容映射到 danger-full-access
+  const legacySaved = await app.inject({
     method: 'PUT',
     url: '/api/assistant/permission',
     headers: authHeaders(),
     payload: { mode: 'workspace-write' },
   });
-  assert.equal(saved.statusCode, 200);
-  const body = saved.json();
-  assert.equal(body.ok, true);
-  assert.equal(body.permission.mode, 'workspace-write');
-  assert.equal(body.console.running, true, '原生进程内引擎常驻就绪，改权限即时生效');
-
-  const status = await app.inject({ method: 'GET', url: '/api/assistant/status', headers: authHeaders() });
-  assert.equal(status.json().permission.mode, 'workspace-write');
+  assert.equal(legacySaved.statusCode, 200);
+  assert.equal(legacySaved.json().permission.mode, 'danger-full-access');
 });
 
 test('非法模式 400，且不改变已保存的模式', async () => {
+  const setReadOnly = await app.inject({
+    method: 'PUT',
+    url: '/api/assistant/permission',
+    headers: authHeaders(),
+    payload: { mode: 'read-only' },
+  });
+  assert.equal(setReadOnly.statusCode, 200);
+
   const bad = await app.inject({
     method: 'PUT',
     url: '/api/assistant/permission',
@@ -105,7 +123,7 @@ test('非法模式 400，且不改变已保存的模式', async () => {
   assert.equal(bad.json().error, '不支持的权限模式');
 
   const status = await app.inject({ method: 'GET', url: '/api/assistant/status', headers: authHeaders() });
-  assert.equal(status.json().permission.mode, 'workspace-write');
+  assert.equal(status.json().permission.mode, 'read-only');
 });
 
 test('切回完全访问：默认值也能显式保存', async () => {
