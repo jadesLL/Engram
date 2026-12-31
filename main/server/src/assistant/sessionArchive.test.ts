@@ -6,7 +6,8 @@ import path from 'node:path';
 
 /**
  * 内置 Agent 会话归档：
- *  - 自动归档按「多少天没有新消息」收会话，不动 updated_at，跳过系统会话与正在回复/排队的会话；
+ *  - 自动归档按「多少天没有新消息」收会话（含任务看板 / 客户调研 / 梦境思考等系统会话），
+ *    不动 updated_at，跳过置顶会话与正在回复/排队的会话；
  *  - 手动归档 / 恢复更新 updated_at（跨端合并时用户的最后一次操作要胜出）；
  *  - 归档规则是偏好 `agent_session_policy`，归「设置」分类同步；
  *  - 会话 DTO 带 archived，前端据此分「活跃 / 已归档」。
@@ -82,24 +83,26 @@ test('归档规则登记在偏好键里（否则设置分类同步静默失效�
   assert.ok(PREFERENCE_KEYS.includes('agent_session_policy' as any), 'agent_session_policy 没登记进 PREFERENCE_KEYS');
 });
 
-test('自动归档：只收超过阈值、不在跑、非系统的会话，且不改最后消息时间', () => {
+test('自动归档：收超过阈值的会话（含长期不用的系统会话），跳过置顶与在跑，且不改最后消息时间', () => {
   archive.saveSessionPolicy(7);
   const stale = session(8);
   const fresh = session(1);
   const running = session(30);
   addRunningRun(running);
   const system = session(30, { title: '任务看板', systemKey: 'task_board' });
+  const freshSystem = session(1, { title: '客户调研：今天', systemKey: 'customer_research' });
   const already = session(30);
   db.prepare(`UPDATE assistant_sessions SET archived = 1 WHERE id = ?`).run(already);
   const staleUpdated = updatedAtOf(stale);
 
   const archived = archive.autoArchiveIdleSessions(NOW);
 
-  assert.deepEqual(archived, [stale]);
+  assert.deepEqual([...archived].sort(), [stale, system].sort());
   assert.equal(archivedOf(stale), 1);
   assert.equal(archivedOf(fresh), 0, '1 天前还有消息的会话不该归档');
   assert.equal(archivedOf(running), 0, '正在回复的会话不该归档');
-  assert.equal(archivedOf(system), 0, '系统会话（任务看板）不参与归档');
+  assert.equal(archivedOf(system), 1, '长期不用的系统会话（任务看板等）也应自动归档，不能一直堆在历史主列表');
+  assert.equal(archivedOf(freshSystem), 0, '最近还在用的系统会话留在活跃列表');
   assert.equal(archivedOf(already), 1);
   assert.equal(updatedAtOf(stale), staleUpdated, '自动归档不该改最后消息时间');
 });

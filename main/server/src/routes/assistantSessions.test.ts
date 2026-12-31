@@ -84,16 +84,21 @@ test('列表下发 archived 与自动归档规则；成员令牌可读', async (
   assert.equal(member.statusCode, 200, '同步成员令牌应能读会话列表（手机窄代理）');
 });
 
-test('拉列表时自动归档超过 7 天没新消息的会话，且不改最后消息时间', async () => {
+test('拉列表时自动归档超过 7 天没新消息的会话（含系统会话），且不改最后消息时间', async () => {
   const stale = create('七天前');
   age(stale, 8);
   const fresh = create('今天');
+  const staleSystem = repo.createSession('任务看板 旧版', 'task_board').id;
+  age(staleSystem, 8);
+  const freshSystem = repo.createSession('任务看板 新版', 'task_board').id;
   const before = String(db.prepare(`SELECT updated_at FROM assistant_sessions WHERE id = ?`).get(stale).updated_at);
 
   const res = await app.inject({ method: 'GET', url: '/api/assistant/sessions', headers: auth() });
   const rows = res.json().sessions as any[];
   assert.equal(rows.find((row) => row.id === stale).archived, true);
   assert.equal(rows.find((row) => row.id === fresh).archived, false);
+  assert.equal(rows.find((row) => row.id === staleSystem).archived, true, '长期不用的系统会话应自动归档');
+  assert.equal(rows.find((row) => row.id === freshSystem).archived, false, '最近的系统会话保留在活跃列表');
   const after = String(db.prepare(`SELECT updated_at FROM assistant_sessions WHERE id = ?`).get(stale).updated_at);
   assert.equal(after, before, '自动归档改动了 updated_at：会话列表的「最近活动」会失真');
 });

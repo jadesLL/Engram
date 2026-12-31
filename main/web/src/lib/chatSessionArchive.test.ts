@@ -13,7 +13,7 @@ import {
  * 会话归档的前端口径：
  *  - 默认 7 天；只认 0 / 7 / 30 / 90，旧服务端给空值或不认识的数字时回默认；
  *  - 主列表与「已归档」分组拆得开，搜索同时命中两组；
- *  - 系统会话（任务看板）不进归档分组。
+ *  - 系统会话（任务看板 / 客户调研 / 梦境思考）未归档时留在活跃组，闲置被自动归档后进归档组。
  */
 
 test('自动归档规则：默认 7 天、只认四档、坏值回默认', () => {
@@ -33,16 +33,17 @@ test('自动归档文案：关闭与 N 天两种', () => {
   assert.equal(autoArchiveLabel('bad'), '自动归档 7 天');
 });
 
-test('会话拆分：活跃 / 已归档，系统会话不进归档分组', () => {
+test('会话拆分：活跃 / 已归档，系统会话归档后仍能在归档组找到', () => {
   const sessions = [
     { id: 'a', title: '同步设计' },
     { id: 'b', title: '旧对话', archived: true },
     { id: 'c', title: '任务看板', systemKey: 'task_board' },
     { id: 'd', title: '看板旧会话', archived: true, systemKey: 'task_board' },
+    { id: 'e', title: '背景调研旧稿', archived: true, systemKey: 'customer_research' },
   ];
   const { active, archived } = splitSessions(sessions);
-  assert.deepEqual(active.map((s) => s.id), ['a', 'c'], '活跃组保留系统会话（列表本来就能翻看板过程）');
-  assert.deepEqual(archived.map((s) => s.id), ['b'], '归档组排除系统会话');
+  assert.deepEqual(active.map((s) => s.id), ['a', 'c'], '活跃组保留未归档的系统会话（列表本来就能翻看板过程）');
+  assert.deepEqual(archived.map((s) => s.id), ['b', 'd', 'e'], '归档组包含闲置自动归档的系统会话，可搜索与恢复');
 });
 
 test('搜索同时命中活跃与已归档（大小写不敏感、去首尾空格）', () => {

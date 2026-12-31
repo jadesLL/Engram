@@ -1,6 +1,7 @@
 /**
  * 内置 Agent 会话的归档口径（纯函数，对话抽屉与首页共用）：
- *  - 主列表只放未归档会话，已归档的收进「已归档」分组（系统会话永远不进归档分组）；
+ *  - 主列表只放未归档会话，已归档的收进「已归档」分组（含闲置后被自动归档的系统会话，
+ *    否则它们在主列表里清不掉、在归档里又找不到）；
  *  - 搜索同时作用于两组：搜到的归档会话也要能被找到，否则「归档 = 消失」；
  *  - 自动归档规则只认 0（关闭）/ 7 / 30 / 90 天。默认 7 天。
  */
@@ -36,7 +37,8 @@ function matches(session: SessionArchiveLike, query: string): boolean {
 
 /**
  * 拆成「活跃 / 已归档」两组，并按搜索词过滤（大小写不敏感）。
- * 活跃组保留系统会话（任务看板的提炼会话仍可在列表里翻），归档组排除系统会话。
+ * 系统会话未归档时留在活跃组（任务看板 / 客户调研 / 梦境思考仍可在列表里翻），
+ * 闲置自动归档后进归档组，仍可搜索、恢复或删除。
  */
 export function splitSessions<T extends SessionArchiveLike>(
   sessions: readonly T[],
@@ -47,7 +49,7 @@ export function splitSessions<T extends SessionArchiveLike>(
   const archived: T[] = [];
   for (const session of sessions) {
     if (session.archived) {
-      if (!session.systemKey && matches(session, needle)) archived.push(session);
+      if (matches(session, needle)) archived.push(session);
     } else if (matches(session, needle)) {
       active.push(session);
     }

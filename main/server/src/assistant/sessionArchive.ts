@@ -14,6 +14,9 @@ import { currentNodeId } from '../sync/store.js';
  *
  * 自动归档在拉会话列表时顺带执行（桌面 / Docker / 手机窄代理到中枢都会走到），
  * 不依赖常驻定时器，也不要求用户先打开设置页。
+ *
+ * 系统会话（任务看板 / 客户调研 / 梦境思考）也参与自动归档：它们不参与多端同步，
+ * 但同样会长期堆在历史列表主区。手动批量归档仍跳过系统会话（见 setSessionsArchived）。
  */
 
 /** 自动归档规则存在偏好里（JSON），归「设置」分类跨端同步 */
@@ -115,7 +118,6 @@ export function autoArchiveIdleSessions(nowMs = Date.now()): string[] {
     .prepare(
       `SELECT s.id FROM assistant_sessions s
        WHERE COALESCE(s.archived, 0) = 0
-         AND COALESCE(s.system_key, '') = ''
          -- 置顶 = 用户明确要留着：长期没聊也不自动收进已归档
          AND COALESCE(s.pinned, 0) = 0
          AND s.updated_at < ?
