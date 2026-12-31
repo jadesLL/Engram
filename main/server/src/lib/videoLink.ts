@@ -637,6 +637,11 @@ export async function prepareBilibiliMedia(
     /** 下载前把选中的清晰度与体积报给上层（「预检」进度用，避免下到一半才发现超限） */
     onPlan?: (plan: { quality: number; size: number }) => void;
     maxBytes?: number;
+    /**
+     * 所有清晰度都超过 maxBytes 时，仍下载最低清晰度（交给上层用 ffmpeg 分段），
+     * 而不是直接报「超过下载上限」。默认 false，保持旧调用方语义。
+     */
+    fallbackToLowest?: boolean;
   }
 ): Promise<PreparedVideo> {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -650,6 +655,7 @@ export async function prepareBilibiliMedia(
   const order = qualityOrder(Number(options.quality));
   const referer = 'https://www.bilibili.com/video/' + bvid;
   let chosen: { url: string; size: number; quality: number } | null = null;
+  let lowest: { url: string; size: number; quality: number } | null = null;
   let lastError = '';
 
   for (const quality of order) {
@@ -671,20 +677,28 @@ export async function prepareBilibiliMedia(
       continue;
     }
     const size = Number(durl.size) || 0;
+    const candidate = { url: String(durl.url), size, quality };
+    if (size <= 0 || size <= DEFAULT_MAX_MEDIA_BYTES) lowest = candidate;
     if (size > 0 && size > maxBytes) {
       lastError = '视频 ' + formatBytes(size) + ' 超过下载上限 ' + formatBytes(maxBytes);
       continue;
     }
-    chosen = { url: String(durl.url), size, quality };
+    chosen = candidate;
     options.onPlan?.({ quality, size });
     break;
+  }
+
+  if (!chosen && options.fallbackToLowest && lowest) {
+    // 最低清晰度也超过内联预算：先按硬下载上限取回来，由上层按时长分段后逐段发送
+    chosen = lowest;
+    options.onPlan?.({ quality: chosen.quality, size: chosen.size });
   }
 
   if (!chosen) {
     const kind: BilibiliFailureKind = /超过下载上限/.test(lastError) ? 'too-large' : 'no-stream';
     throw new BilibiliError(
       (lastError || '取 B站播放地址失败') +
-        '。建议换一个更短的视频（清晰度固定 720P），或检查 设置 → Agent 与自动化 → 视频理解模型 里的模型配置',
+        '。建议换一个更短的视频（已自动尝试 720P / 480P / 360P），或检查 设置 → Agent 与自动化 → 视频理解模型 里的模型配置',
       kind
     );
   }
@@ -692,10 +706,12 @@ export async function prepareBilibiliMedia(
   fs.mkdirSync(path.dirname(options.destPath), { recursive: true });
   let bytes = 0;
   try {
+    // fallbackToLowest 选中的文件可能大于 maxBytes（预算），下载时放宽到文件实际大小或硬上限
+    const downloadLimit = Math.max(maxBytes, chosen.size > 0 ? chosen.size : DEFAULT_MAX_MEDIA_BYTES);
     const result = await downloadMedia(fetchImpl, chosen.url, options.destPath, {
       headers: { referer },
       signal: options.signal,
-      maxBytes,
+      maxBytes: downloadLimit,
       onProgress: options.onProgress,
     });
     bytes = result.bytes;

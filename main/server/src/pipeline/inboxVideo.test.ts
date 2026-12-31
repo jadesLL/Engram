@@ -23,6 +23,12 @@ let buildImageMessages: typeof import('./inboxVideo.js').buildImageMessages;
 let videoMime: typeof import('./inboxVideo.js').videoMime;
 let assertVideoInlineable: typeof import('./inboxVideo.js').assertVideoInlineable;
 let videoInlineLimitBytes: typeof import('./inboxVideo.js').videoInlineLimitBytes;
+let videoRequestLimitBytes: typeof import('./inboxVideo.js').videoRequestLimitBytes;
+let videoInlineBudgetBytes: typeof import('./inboxVideo.js').videoInlineBudgetBytes;
+let base64DataUrlBytes: typeof import('./inboxVideo.js').base64DataUrlBytes;
+let isMediaPayloadTooLargeError: typeof import('./inboxVideo.js').isMediaPayloadTooLargeError;
+let videoSegmentSeconds: typeof import('./inboxVideo.js').videoSegmentSeconds;
+let extractVideoInboxEvidence: typeof import('./inboxVideo.js').extractVideoInboxEvidence;
 
 /** 可用的视频理解开关（模型来自 dsh 配置，测试里直接注入解析结果，不真正发请求） */
 const readyConfig = { enabled: true } as any;
@@ -66,6 +72,12 @@ before(async () => {
     videoMime,
     assertVideoInlineable,
     videoInlineLimitBytes,
+    videoRequestLimitBytes,
+    videoInlineBudgetBytes,
+    base64DataUrlBytes,
+    isMediaPayloadTooLargeError,
+    videoSegmentSeconds,
+    extractVideoInboxEvidence,
   } = await import('./inboxVideo.js'));
 });
 
@@ -167,6 +179,73 @@ test('内联上限：默认 90MB、VIDEO_INLINE_MB 可覆盖；超限给可操�
       return true;
     }
   );
+});
+
+test('请求体预算：默认按 base64 膨胀反推原始预算，VIDEO_REQUEST_MB / VIDEO_INLINE_MB 可收紧', () => {
+  assert.equal(videoRequestLimitBytes({}), 50 * 1024 * 1024);
+  assert.equal(videoRequestLimitBytes({ VIDEO_REQUEST_MB: '20' }), 20 * 1024 * 1024);
+  assert.equal(videoRequestLimitBytes({ VIDEO_REQUEST_MB: '0' }), 50 * 1024 * 1024, '非法值回退默认');
+  assert.equal(videoRequestLimitBytes({ VIDEO_REQUEST_MB: 'abc' }), 50 * 1024 * 1024);
+
+  assert.equal(
+    base64DataUrlBytes(3, 'video/mp4'),
+    4 + 'data:video/mp4;base64,'.length,
+    '3 字节原始媒体 → 4 个 base64 字符 + data URL 前缀'
+  );
+  assert.ok(
+    base64DataUrlBytes(52_720_281) > 70_000_000,
+    '50.28MB 的 720P 视频 base64 后超过 70MB'
+  );
+
+  const budget = videoInlineBudgetBytes({});
+  assert.ok(budget > 30 * 1024 * 1024, '默认预算仍容得下 480P（约 19MB）视频');
+  assert.ok(budget < 50 * 1024 * 1024, '默认预算必须小于原始 50MB 视频，才能触发 720P→480P 降档');
+  assert.ok(
+    base64DataUrlBytes(budget) + 512 * 1024 <= 50 * 1024 * 1024,
+    '预算内的媒体 base64 后加上 JSON 预留不超过 50MB 请求体'
+  );
+  assert.equal(videoInlineBudgetBytes({ VIDEO_INLINE_MB: '1' }), 1024 * 1024, '原始大小硬上限仍生效');
+  assert.ok(videoInlineBudgetBytes({ VIDEO_REQUEST_MB: '20' }) < 20 * 1024 * 1024);
+});
+
+test('内联错误提示：说明 base64 后的请求体大小与网关原因', () => {
+  assert.throws(
+    () => assertVideoInlineable(52_720_281, 38_000_000),
+    (error: any) => {
+      assert.match(error.message, /超过内联上限/);
+      assert.match(error.message, /base64/);
+      assert.match(error.message, /67\.0 MB/);
+      assert.match(error.message, /网关/);
+      assert.match(error.message, /360P|截取片段/);
+      return true;
+    }
+  );
+});
+
+test('网关请求体过大识别：覆盖 413 HTML 与 DashScope data-uri 上限，不误伤普通 400', () => {
+  assert.equal(
+    isMediaPayloadTooLargeError(new Error('模型请求失败（413）：<html><title>413 Request Entity Too Large</title></html>')),
+    true
+  );
+  assert.equal(
+    isMediaPayloadTooLargeError(new Error('模型请求失败（400）：{"error":{"message":"Exceeded limit on max bytes per data-uri item : 52428800"}}')),
+    true
+  );
+  assert.equal(isMediaPayloadTooLargeError(new Error('模型请求失败（400）：bad request')), false);
+  assert.equal(isMediaPayloadTooLargeError(new Error('视频理解模型尚未配置')), false);
+});
+
+test('分段时长：按预算自适应缩短，预算足够时保持默认 8 分钟', () => {
+  const budget = 38_000_000;
+  const seconds = videoSegmentSeconds(52_720_281, 560, budget);
+  assert.ok(seconds >= 30 && seconds < 480, '超预算视频的每段时长要短于默认 8 分钟');
+  assert.ok(Math.ceil(560 / seconds) >= 2, '必须切成至少 2 段');
+  assert.ok(
+    Math.ceil(52_720_281 * (seconds / 560)) <= budget,
+    '按比例估算的单段大小不超过预算'
+  );
+  assert.equal(videoSegmentSeconds(1_000_000, 560, budget), 480, '预算足够时保持默认 480 秒');
+  assert.equal(videoSegmentSeconds(52_720_281, 0, budget), 480, '时长未知时退回默认 480 秒');
 });
 
 test('未启用视频理解：直接抛设置提示，不读媒体也不联网', async () => {
@@ -692,4 +771,157 @@ test('纯 WAV 音频配置了专用 ASR 时优先走语音转写再成文', asyn
   assert.ok(urls.some((u) => u.includes('/audio/transcriptions')));
   const derived = fs.readFileSync(path.join(BRAIN_DIR, ...result.derivedPath.split('/')), 'utf8');
   assert.match(derived, /提炼依据: 专用语音转写/);
+});
+
+test('Agent 视频提取：B站 720P 超请求体预算时自动降 480P，再内联给模型', async () => {
+  const planted = plant(
+    '收集箱/B站降档测试.md',
+    buildVideoLinkMarkdown({
+      platform: 'bilibili',
+      link: 'https://www.bilibili.com/video/BV1GJ411x7h7',
+      title: 'B站降档测试',
+    })
+  );
+  const playurlCalls: number[] = [];
+  const watchBodies: any[] = [];
+  const media = Buffer.from('fake-480p-video-bytes');
+  const fetchImpl = (async (input: any, init: any) => {
+    const url = String(input);
+    if (url.includes('api.bilibili.com/x/web-interface/view')) {
+      return jsonResponse({
+        code: 0,
+        data: {
+          bvid: 'BV1GJ411x7h7',
+          cid: 137649199,
+          duration: 560,
+          title: 'B站降档测试',
+          owner: { name: '测试UP' },
+        },
+      });
+    }
+    if (url.includes('/x/player/wbi/v2') || url.includes('/x/player/v2')) {
+      return jsonResponse({ code: 0, data: { subtitle: { subtitles: [] } } });
+    }
+    if (url.includes('/x/player/playurl')) {
+      const qn = Number(new URL(url).searchParams.get('qn'));
+      playurlCalls.push(qn);
+      if (qn === 64) {
+        return jsonResponse({ code: 0, data: { durl: [{ url: 'https://cdn.example/64.mp4', size: 52_720_281 }] } });
+      }
+      return jsonResponse({ code: 0, data: { durl: [{ url: 'https://cdn.example/32.mp4', size: 19_040_000 }] } });
+    }
+    if (url === 'https://cdn.example/32.mp4') {
+      return new Response(media as any, {
+        status: 200,
+        headers: { 'content-type': 'video/mp4', 'content-length': String(media.length) },
+      });
+    }
+    if (url === 'https://video.example.com/v1/chat/completions') {
+      watchBodies.push(JSON.parse(String(init.body)));
+      return jsonResponse({
+        choices: [{
+          message: { content: '[00:00]-[00:10] 讲了测试要点\n\n## 时间点\n- [00:00] 要点' },
+          finish_reason: 'stop',
+        }],
+        usage: {},
+      });
+    }
+    throw new Error('不该请求：' + url);
+  }) as unknown as typeof fetch;
+
+  const extracted = await extractVideoInboxEvidence(planted, { model: readyModel, fetchImpl });
+  assert.deepEqual(playurlCalls, [64, 32], '720P 超过预算后应自动改取 480P');
+  assert.equal(watchBodies.length, 1, '降档后一次内联请求即可');
+  const parts = watchBodies[0].messages[0].content as any[];
+  const videoPart = parts.find((part: any) => part.type === 'video_url');
+  assert.ok(videoPart, '应内联 video_url');
+  assert.equal(
+    videoPart.video_url.url,
+    'data:video/mp4;base64,' + media.toString('base64'),
+    '发送的是 480P 下载结果，而不是 720P 的 50MB 文件'
+  );
+  assert.match(extracted.evidenceMarkdown, /讲了测试要点/);
+});
+
+test('网关 413：自动缩小分段重试并完成观看', { skip: process.platform === 'win32' }, async () => {
+  const rel = plant('收集箱/网关413重试.mp4', Buffer.alloc(2048, 7));
+  const scriptPath = path.join(temp, 'fake-ffmpeg.js');
+  fs.writeFileSync(
+    scriptPath,
+    [
+      '#!/usr/bin/env node',
+      "const fs = require('node:fs');",
+      'const args = process.argv.slice(2);',
+      "const i = args.indexOf('-i');",
+      "const input = i >= 0 ? args[i + 1] : '';",
+      "const f = args.indexOf('-f');",
+      "if (f < 0 || args[f + 1] !== 'segment') {",
+      "  process.stderr.write('Duration: 00:00:10.00, start: 0.000000, bitrate: 100 kb/s\\n');",
+      '  process.exit(1);',
+      '}',
+      'const pattern = args[args.length - 1];',
+      'const buf = fs.readFileSync(input);',
+      'const half = Math.max(1, Math.floor(buf.length / 2));',
+      'for (let n = 0; n < 2; n += 1) {',
+      "  fs.writeFileSync(pattern.replace('%03d', String(n).padStart(3, '0')), n === 0 ? buf.subarray(0, half) : buf.subarray(half));",
+      '}',
+    ].join('\n')
+  );
+  fs.chmodSync(scriptPath, 0o755);
+
+  const watchSizes: number[] = [];
+  let watchCalls = 0;
+  const fetchImpl = (async (_input: any, init: any) => {
+    const body = JSON.parse(String(init.body));
+    const system = systemText(body);
+    if (system.includes('视频观察员')) {
+      watchCalls += 1;
+      const parts = body.messages[0].content as any[];
+      const videoPart = parts.find((part: any) => part.type === 'video_url');
+      watchSizes.push(String(videoPart?.video_url?.url || '').length);
+      if (watchCalls === 1) {
+        return {
+          ok: false,
+          status: 413,
+          headers: new Headers({ 'content-type': 'text/html' }),
+          text: async () => '<html><title>413 Request Entity Too Large</title></html>',
+        } as unknown as Response;
+      }
+      return jsonResponse({
+        choices: [{ message: { content: '[00:00]-[00:10] 分段观看笔记' }, finish_reason: 'stop' }],
+        usage: {},
+      });
+    }
+    if (system.includes('中文内容编辑')) {
+      return jsonResponse({
+        choices: [{ message: { content: '# 413 重试成功\n\n导语：自动分段后完成。' }, finish_reason: 'stop' }],
+        usage: {},
+      });
+    }
+    return jsonResponse({ choices: [{ message: { content: '413 重试成功' }, finish_reason: 'stop' }], usage: {} });
+  }) as unknown as typeof fetch;
+
+  const previousInline = process.env.VIDEO_INLINE_MB;
+  const previousRequest = process.env.VIDEO_REQUEST_MB;
+  process.env.VIDEO_INLINE_MB = '0.01'; // 10KB 原始预算：2048 字节先单次发送，收到 413 后分段
+  delete process.env.VIDEO_REQUEST_MB;
+  try {
+    const result = await convertVideoInboxItem(rel, {
+      config: readyConfig,
+      model: readyModel,
+      editor: readyEditor,
+      fetchImpl,
+      ffmpegPath: scriptPath,
+    });
+    assert.equal(result.source, 'upload');
+    assert.equal(watchCalls, 3, '1 次单段 413 + 2 段重试成功');
+    assert.ok(watchSizes[0] > watchSizes[1], '重试的分段请求体应明显小于首次单段请求');
+    const derived = fs.readFileSync(path.join(BRAIN_DIR, ...result.derivedPath.split('/')), 'utf8');
+    assert.match(derived, /413 重试成功/);
+  } finally {
+    if (previousInline === undefined) delete process.env.VIDEO_INLINE_MB;
+    else process.env.VIDEO_INLINE_MB = previousInline;
+    if (previousRequest === undefined) delete process.env.VIDEO_REQUEST_MB;
+    else process.env.VIDEO_REQUEST_MB = previousRequest;
+  }
 });

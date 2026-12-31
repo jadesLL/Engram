@@ -310,6 +310,15 @@ export function modelRequest(
   };
 }
 
+/** 非 2xx 响应的可读错误：413 额外说明是请求体过大，便于用户直接定位到视频/图片内联 */
+function modelFailureMessage(status: number, raw: string): string {
+  const base = `模型请求失败（${status}）：${raw.slice(0, 300)}`;
+  if (status === 413) {
+    return `${base}\n（请求体过大被模型网关拒绝：视频/图片内联后超出了网关的请求体上限；请缩短视频、降低清晰度，或让网关管理员调大 client_max_body_size）`;
+  }
+  return base;
+}
+
 export interface CompleteOptions {
   maxTokens?: number;
   temperature?: number;
@@ -358,7 +367,7 @@ export async function completeText(messages: ChatMessage[], options: CompleteOpt
   }
   const { request, response, raw } = sent;
   if (!response.ok) {
-    throw new Error(`模型请求失败（${response.status}）：${raw.slice(0, 300)}`);
+    throw new Error(modelFailureMessage(response.status, raw));
   }
   let json: any;
   try {
@@ -541,7 +550,7 @@ export async function streamText(
     // 网关明确拒绝流式参数：退回一次性补全，别让用户看到「参数不合法」
     if (!response.ok) {
       if ([400, 404, 405, 415, 422, 501].includes(response.status)) return fallback();
-      throw new Error(`模型请求失败（${response.status}）：${raw.slice(0, 300)}`);
+      throw new Error(modelFailureMessage(response.status, raw));
     }
   }
 
