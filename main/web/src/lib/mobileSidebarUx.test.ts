@@ -73,6 +73,9 @@ test('原始资料二级筛选与小号快捷按钮排在同一行：按钮图�
   const subpills = sidebar.match(/\.dir-subpills\s*\{([^}]*)\}/)?.[1] || '';
   assert.match(subpills, /flex-wrap:\s*wrap/, '二级筛选容器允许放不下时整组换行（不能截字）');
   assert.match(subpills, /gap:\s*4px/, '二级胶囊行间距收紧以同排容纳快捷按钮');
+  assert.doesNotMatch(subpills, /border-bottom/, '二级分类菜单下方不加细分割线，改用留白衔接列表');
+  const header = sidebar.match(/\.sidebar-header\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(header, /border-bottom:\s*0/, '二级分类菜单上方（一级凹槽条下方）也不留细分割线，需覆盖 claude-code.css 的 .sidebar-header 底线');
   const subpill = sidebar.match(/\.dir-subpill\s*\{([^}]*)\}/)?.[1] || '';
   assert.match(subpill, /padding:\s*2px 6px/, '二级胶囊内边距收紧，保证 320px 侧栏下一行放得下');
   const quickWrap = sidebar.match(/\.dir-raw-quick\s*\{([^}]*)\}/)?.[1] || '';
