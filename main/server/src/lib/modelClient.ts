@@ -9,6 +9,7 @@ import {
   pickChatCompletionsText,
   pickResponsesText,
   supportsOpenAiTemperature,
+  temperatureRejectedMessage,
 } from './llmWire.js';
 
 /**
@@ -165,7 +166,7 @@ function withDiagnostics(base: string, details: string): string {
 export function modelRequest(
   config: AgentConfig,
   messages: ChatMessage[],
-  options: { maxTokens?: number; temperature?: number } = {}
+  options: { maxTokens?: number; temperature?: number; omitTemperature?: boolean } = {}
 ): ModelRequest {
   const apiKey = (config.apiKey || '').trim();
   if (!apiKey) {
@@ -208,7 +209,7 @@ export function modelRequest(
           { role: 'user', content: user },
         ],
         max_tokens: maxTokens,
-        ...(supportsOpenAiTemperature(model) ? { temperature } : {}),
+        ...(options.omitTemperature || !supportsOpenAiTemperature(model) ? {} : { temperature }),
         stream: false,
       },
       pick: pickChatCompletionsText,
@@ -231,7 +232,7 @@ export function modelRequest(
         model: route.model,
         max_tokens: maxTokens,
         ...(system ? { system } : {}),
-        temperature,
+        ...(options.omitTemperature ? {} : { temperature }),
         messages: [{ role: 'user', content: user }],
       },
       pick: pickAnthropicText,
@@ -272,7 +273,7 @@ export function modelRequest(
         { role: 'user', content: userContent },
       ],
       max_tokens: maxTokens,
-      ...(supportsOpenAiTemperature(route.model) ? { temperature } : {}),
+      ...(options.omitTemperature || !supportsOpenAiTemperature(route.model) ? {} : { temperature }),
       stream: false,
     },
     pick: pickChatCompletionsText,
@@ -317,10 +318,11 @@ export async function completeText(messages: ChatMessage[], options: CompleteOpt
   // 直接读旧 agent_config 会拿一把早已失效的 Key 去请求，出现「Agent 能用、直接提炼 401」。
   const config = options.config ?? editorCandidates()[0]?.config ?? {};
   const fetchImpl = options.fetchImpl ?? fetch;
-  const send = async (maxTokens: number | undefined) => {
+  const send = async (maxTokens: number | undefined, omitTemperature: boolean) => {
     const request = modelRequest(config, messages, {
       maxTokens,
       temperature: options.temperature,
+      omitTemperature,
     });
     const response = await fetchImpl(request.url, {
       method: 'POST',
@@ -332,11 +334,24 @@ export async function completeText(messages: ChatMessage[], options: CompleteOpt
     return { request, response, raw };
   };
 
-  let sent = await send(options.maxTokens);
+  let omitTemperature = false;
+  let sent = await send(options.maxTokens, omitTemperature);
+  // 部分厂商模型只接受 temperature=1（如 Kimi K2.5/K3）：未按模型名预判到时，
+  // 按网关明确报错去掉 temperature 再试一次，别让一次「参数不合法」直接判转换失败。
+  if (
+    !sent.response.ok
+    && sent.response.status === 400
+    && !omitTemperature
+    && 'temperature' in sent.request.body
+    && temperatureRejectedMessage(sent.raw)
+  ) {
+    omitTemperature = true;
+    sent = await send(options.maxTokens, omitTemperature);
+  }
   // 自定义网关对 max_tokens 上限的口径可能比官方小：被明确拒绝时退到保守预算再试一次，
   // 而不是让一次「参数不合法」直接判转换失败。
   if (!sent.response.ok && (options.maxTokens ?? 0) > 8192 && tokenLimitRejected(sent.raw)) {
-    sent = await send(8192);
+    sent = await send(8192, omitTemperature);
   }
   const { request, response, raw } = sent;
   if (!response.ok) {
@@ -498,10 +513,11 @@ export async function streamText(
     ? AbortSignal.any([options.signal, timeout])
     : options.signal ?? timeout;
 
-  const send = async (maxTokens: number | undefined) => {
+  const send = async (maxTokens: number | undefined, omitTemperature: boolean) => {
     const request = modelRequest(config, messages, {
       maxTokens,
       temperature: options.temperature,
+      omitTemperature,
     });
     const response = await fetchImpl(request.url, {
       method: 'POST',
@@ -512,12 +528,24 @@ export async function streamText(
     return { request, response };
   };
 
-  let { request, response } = await send(options.maxTokens);
+  let omitTemperature = false;
+  let { request, response } = await send(options.maxTokens, omitTemperature);
   if (!response.ok) {
     let raw = await response.text().catch(() => '');
+    // 与 completeText 同口径：某些模型（Kimi K2.5/K3 等）只接受 temperature=1，去掉 temperature 再试
+    if (
+      response.status === 400
+      && !omitTemperature
+      && 'temperature' in request.body
+      && temperatureRejectedMessage(raw)
+    ) {
+      omitTemperature = true;
+      ({ request, response } = await send(options.maxTokens, omitTemperature));
+      if (!response.ok) raw = await response.text().catch(() => '');
+    }
     // 与 completeText 同口径：自定义网关拒绝大 max_tokens 时先退到保守预算 8192 再试一次流式
-    if ((options.maxTokens ?? 0) > 8192 && tokenLimitRejected(raw)) {
-      ({ request, response } = await send(8192));
+    if (!response.ok && (options.maxTokens ?? 0) > 8192 && tokenLimitRejected(raw)) {
+      ({ request, response } = await send(8192, omitTemperature));
       if (!response.ok) raw = await response.text().catch(() => '');
     }
     // 网关明确拒绝流式参数：退回一次性补全，别让用户看到「参数不合法」

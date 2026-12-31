@@ -10,6 +10,7 @@ import {
   LlmStreamError,
   sleepWithAbort,
   supportsOpenAiTemperature,
+  temperatureRejectedMessage,
   type LlmErrorCode,
 } from '../lib/llmWire.js';
 
@@ -435,6 +436,10 @@ async function runOpenAiCompletions(options: LlmStreamOptions, attempt: AttemptC
     }
     if (body.reasoning_effort && /reasoning_effort|unrecognized|extra_forbidden|unknown field|not supported/i.test(errText)) {
       delete body.reasoning_effort;
+      stripped = true;
+    }
+    if (body.temperature !== undefined && temperatureRejectedMessage(errText)) {
+      delete body.temperature;
       stripped = true;
     }
     if (!stripped) {

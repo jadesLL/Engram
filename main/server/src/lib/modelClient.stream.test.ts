@@ -249,3 +249,30 @@ test('流式请求遇到 max_tokens 超限错误时自动降到 8192 重试流�
   assert.equal(result.text, '重试成功');
   assert.deepEqual(deltas, ['重试成功']);
 });
+
+test('固定温度模型：400 invalid temperature 时去掉 temperature 重试流式请求', async () => {
+  const deltas: string[] = [];
+  const bodies: any[] = [];
+  const result = await streamText([{ role: 'user', content: '写一段' }], {
+    config: { ...CONFIG, model: 'custom-m' },
+    temperature: 0.2,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      bodies.push(body);
+      if (bodies.length === 1) {
+        return jsonResponse({ error: { message: 'invalid temperature: only 1 is allowed for this model', type: 'invalid_request_error' } }, 400);
+      }
+      return sseResponse([
+        frame({ choices: [{ delta: { content: '可以写' } }] }),
+        frame({ choices: [{ delta: { content: '。' }, finish_reason: 'stop' }] }),
+        'data: [DONE]\n\n',
+      ]);
+    },
+    onDelta: (text) => deltas.push(text),
+  });
+  assert.equal(result.text, '可以写。');
+  assert.deepEqual(deltas, ['可以写', '。']);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].temperature, 0.2);
+  assert.equal('temperature' in bodies[1], false);
+});
