@@ -2,17 +2,17 @@
   <Teleport to="body">
     <div class="toast-stack" role="status" aria-live="polite">
       <!--
-        整页缩放提示（Ctrl + 滚轮）：和通知共用右上角栈，缩放停止 1.5 秒后自动收走。
-        只有桌面壳（有 wikiDesktop.getUiZoom/setUiZoom）才会显示；Docker 浏览器交给原生缩放。
+        编辑页与阅读页缩放提示（Ctrl + 滚轮）：和通知共用右上角栈，缩放停止 1.5 秒后自动收走。
+        全局界面缩放只在设置页调整，不经此提示触发。
       -->
       <Transition name="toast">
-        <div v-if="uiZoomState.visible" class="app-toast zoom-toast" data-overlay-keep>
+        <div v-if="contentZoomState.visible" class="app-toast zoom-toast" data-overlay-keep>
           <span class="toast-icon">
             <Icon name="zoom-in" :size="15" />
           </span>
           <div class="toast-body zoom-body">
-            <span class="zoom-text">缩放 <strong class="zoom-value">{{ zoomPercent(uiZoomState.factor) }}%</strong></span>
-            <button type="button" class="zoom-reset" v-tooltip="'重置到 100%（Ctrl+0）'" @click.stop="resetUiZoom">重置</button>
+            <span class="zoom-text">正文缩放 <strong class="zoom-value">{{ contentZoomPercent(contentZoomState.fontSize) }}%</strong></span>
+            <button type="button" class="zoom-reset" v-tooltip="'重置正文缩放到 100%（Ctrl+0）'" @click.stop="resetContentZoom">重置</button>
           </div>
         </div>
       </Transition>
@@ -54,7 +54,7 @@
 <script setup lang="ts">
 import Icon from '../Icon.vue';
 import { dismissToast, toastState, type ToastAction, type ToastItem, type ToastKind } from '../../lib/notify';
-import { resetUiZoom, uiZoomState, zoomPercent } from '../../lib/uiZoom';
+import { contentZoomPercent, contentZoomState, resetContentZoom } from '../../lib/contentZoom';
 
 function iconFor(kind: ToastKind): string {
   if (kind === 'success') return 'check';

@@ -61,6 +61,7 @@ export const SETTINGS_ROW_ENTRIES: readonly SettingsSearchEntry[] = [
 
   // 界面与检索
   { title: '主题', group: 'account-appearance', domain: 'interface', keywords: 'theme 深色 浅色 跟随系统 外观' },
+  { title: '界面缩放', group: 'account-appearance', domain: 'interface', keywords: 'zoom 缩放 大小 比例 全局缩放 软件缩放' },
   { title: '悬停提示严格避让', group: 'account-appearance', domain: 'interface', keywords: 'tooltip 提示 悬浮' },
   { title: '显示 AI 工作区', group: 'account-appearance', domain: 'interface', keywords: 'aiworks 侧栏 日志 索引' },
   { title: '触觉反馈', group: 'account-appearance', domain: 'interface', keywords: '振动 轻振 haptics 手机' },

@@ -468,6 +468,7 @@ import { applyImageWidths } from '../lib/imageWidth';
 import { documentTitleParts } from '../lib/documentTitle';
 import { headingFoldRanges } from '../lib/readingFold';
 import { BP_COMPACT, BP_MOBILE, BP_WIDE } from '../lib/layoutBreakpoints';
+import { contentZoomScale } from '../lib/contentZoom';
 import { registerBackHandler } from '../lib/androidBack';
 import {
   ensureVditorKatexStyle,
@@ -680,8 +681,10 @@ const readingStyle = computed(() => ({
   /* 正文列宽 = 可用区 × 百分比（可用区没量到前回落到 100%，不闪成 0）；
      窄屏档恒取 100%，宽档也有 460px 下限——容器不够时不再按比例压成一条缝 */
   '--reading-width': articleColumn.value > 0 ? `${articleColumn.value}px` : '100%',
-  /* 标题字号跟正文列走（不是 vw）：列宽没量到时不写，CSS 兜底 clamp(28px, 4vw, 38px) */
-  '--reading-title-size': articleColumn.value > 0 ? `${readingTitleSize(articleColumn.value)}px` : undefined,
+  /* 标题字号跟正文列与正文缩放比例一起走（16px 默认字号时比例为 1，与原值一致） */
+  '--reading-title-size': articleColumn.value > 0
+    ? `${Math.round(readingTitleSize(articleColumn.value) * contentZoomScale(preferences.value.fontSize))}px`
+    : undefined,
   '--reading-font-size': `${preferences.value.fontSize}px`,
   '--reading-line-height': String(preferences.value.lineHeight),
   '--reading-toolbar-height': `${toolbarHeight.value}px`,
