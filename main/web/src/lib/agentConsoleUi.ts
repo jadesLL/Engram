@@ -16,7 +16,7 @@ import type {
 } from './agentConsoleApi';
 import { consoleStateLabel, formatStartedAt } from './agentConsole.ts';
 import { formatTokenLimit, parseTokenLimit } from './tokenLimit.ts';
-import { normalizeReasoningEffort } from './reasoningEffort.ts';
+import { normalizeModelReasoningEfforts, normalizeReasoningEffort } from './reasoningEffort.ts';
 
 /**
  * 内置 Agent 控制台的「服务端 JSON → 界面可用状态」纯函数（便于单测）。
@@ -137,10 +137,12 @@ function normalizeOfficialModel(value: unknown): OfficialModelEntry | null {
   if (!id) return null;
   const contextWindow = optionalNumber(source.contextWindow);
   const inputModalities = normalizeInputModalities(source.inputModalities);
+  const reasoningEfforts = normalizeModelReasoningEfforts(source.reasoningEfforts);
   return {
     id,
     name: trimmed(source.name) || id,
     ...(contextWindow != null && contextWindow > 0 ? { contextWindow: Math.trunc(contextWindow) } : {}),
+    ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
     ...(inputModalities.length ? { inputModalities } : {}),
   };
 }
@@ -187,11 +189,13 @@ function normalizeCustomProvider(value: unknown) {
         const contextWindow = optionalNumber(model.contextWindow);
         const maxTokens = optionalNumber(model.maxTokens);
         const input = normalizeInputModalities(model.input);
+        const reasoningEfforts = normalizeModelReasoningEfforts(model.reasoningEfforts);
         return {
           id: modelId,
           name: trimmed(model.name) || modelId,
           ...(contextWindow != null && contextWindow > 0 ? { contextWindow: Math.trunc(contextWindow) } : {}),
           ...(maxTokens != null && maxTokens > 0 ? { maxTokens: Math.trunc(maxTokens) } : {}),
+          ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
           ...(input.length ? { input } : {}),
         };
       })

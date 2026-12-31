@@ -476,6 +476,31 @@ test('normalizeModels：自定义模型的 contextWindow 与 maxTokens 在客户
   assert.deepEqual(list[2], { id: 'm3', name: 'M3' });
 });
 
+test('normalizeModels：模型的 reasoningEfforts 支持集经客户端归一化保留（DSH 对象 / ZCode 数组 / 空集合）', () => {
+  const models = normalizeModels({
+    official: {
+      providerId: 'deepseek-official',
+      models: [
+        { id: 'm1', reasoningEfforts: { low: 'low', high: 'max' } },
+        { id: 'm2', reasoningEfforts: false },
+        { id: 'm3' },
+      ],
+    },
+    customProviders: [{
+      id: 'gw',
+      models: [
+        { id: 'c1', reasoningEfforts: ['minimal', 'high'] },
+        { id: 'c2', reasoningEfforts: {} },
+      ],
+    }],
+  });
+  assert.deepEqual(models.official?.models[0].reasoningEfforts, { low: 'low', high: 'high' });
+  assert.deepEqual(models.official?.models[1].reasoningEfforts, {});
+  assert.equal('reasoningEfforts' in (models.official?.models[2] ?? {}), false, '缺省保持未声明以兼容全部三档');
+  assert.deepEqual(models.customProviders[0].models[0].reasoningEfforts, { low: 'low', high: 'high' });
+  assert.deepEqual(models.customProviders[0].models[1].reasoningEfforts, {});
+});
+
 test('ModelsPanel：模型行的上下文窗口与最大输出支持 K / M 单位并在保存/回填时保留', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const src = fs.readFileSync(path.resolve(here, '..', 'components', 'agentConsole', 'ModelsPanel.vue'), 'utf8');
@@ -560,15 +585,26 @@ test('ModelsPanel：默认模型卡片提供低/中/高思考强度并与保存�
   const here = path.dirname(fileURLToPath(import.meta.url));
   const panel = fs.readFileSync(path.resolve(here, '..', 'components', 'agentConsole', 'ModelsPanel.vue'), 'utf8');
   assert.match(panel, /label="思考强度"/, '默认模型卡片缺少思考强度字段');
-  assert.match(panel, /hint="控制模型用于推理的深度：低更快，中均衡（默认），高更深入；不支持的模型或网关会自动降级"/, '缺少思考强度说明');
+  assert.match(panel, /hint="低更快、中均衡（默认）、高更深入；只列出当前模型勾选支持的档位"/, '缺少思考强度说明');
   assert.match(panel, /v-model="defaultEffort"/, '思考强度没有绑定下拉值');
   assert.match(panel, /aria-label="思考强度"/, '思考强度下拉缺少无障碍名称');
-  assert.match(panel, /:options="REASONING_EFFORT_OPTIONS"/, '思考强度没有使用低/中/高固定选项');
-  assert.match(panel, /REASONING_EFFORT_OPTIONS[\s\S]{0,160}from '\.\.\/\.\.\/lib\/reasoningEffort'/, '没有从共享 helper 引入思考强度选项');
+  assert.match(panel, /:options="reasoningEffortOptions"/, '思考强度没有按模型支持集生成选项');
+  assert.match(panel, /REASONING_EFFORT_OPTIONS/, '没有使用低/中/高共享选项');
+  assert.match(panel, /from '\.\.\/\.\.\/lib\/reasoningEffort'/, '没有从共享 helper 引入思考强度选项');
+  assert.match(panel, /const reasoningEffortOptions = computed\(\(\) =>[\s\S]{0,180}selectedDefaultReasoningEfforts\.value\.includes\(option\.value\)/, '思考强度选项没有按当前模型支持档位过滤');
+  assert.match(panel, /const selectedDefaultReasoningEfforts = computed<ReasoningEffort\[\]>/, '缺少当前默认模型支持档位的计算');
+  assert.match(panel, /resolveModelReasoningEffort\(selectedDefaultReasoningEfforts\.value, defaultEffort\.value\)/, '切换模型后没有按支持集回落思考强度');
   assert.match(panel, /defaultEffort\.value !== normalizeReasoningEffort\(data\.value\.default\.reasoningEffort\)/, '改思考强度未计入可保存状态');
   assert.match(panel, /reasoningEffort: defaultEffort\.value/, '保存默认模型时没有提交当前思考强度');
   assert.match(panel, /defaultEffort\.value = normalizeReasoningEffort\(payload\.default\.reasoningEffort\)/, 'payload 变化时没有回填思考强度');
   assert.match(panel, /只有改动了提供商、模型或思考强度才可保存/, '保存提示没有覆盖思考强度');
+  assert.match(panel, /function supportsReasoningEffort\(efforts: ModelReasoningEfforts \| undefined, level: ReasoningEffort\): boolean/, '缺少模型档位勾选状态判定');
+  assert.match(panel, /function toggleReasoningEffort\(/, '缺少模型档位勾选处理');
+  assert.match(panel, /modelReasoningEffortsFromLevels\(\[\.\.\.current\]\)/, '勾选档位后没有写回模型支持集');
+  assert.ok((panel.match(/支持思考强度/g) || []).length >= 2, '官方与自定义模型行都应提供支持思考强度勾选');
+  assert.equal((panel.match(/v-for="option in REASONING_EFFORT_OPTIONS"/g) || []).length, 2, '官方与自定义模型行都应遍历思考强度档位');
+  assert.match(panel, /row\.reasoningEfforts !== undefined \? \{ reasoningEfforts: row\.reasoningEfforts \} : \{\}/, '保存模型时没有携带 reasoningEfforts 支持集');
+  assert.match(panel, /model\.reasoningEfforts !== undefined \? \{ reasoningEfforts: \{ \.\.\.model\.reasoningEfforts \} \} : \{\}/, '重存同步开关/打开编辑时没有保留已有 reasoningEfforts');
 });
 
 test('ModelsPanel：每个模型提供商（官方与自定义）提供默认勾选的「同步」开关，取消后整个提供商只留本机', () => {

@@ -255,6 +255,65 @@ test('自定义模型的 contextWindow / maxTokens 在归一化、合并与 YAML
   }
 });
 
+test('模型的 reasoningEfforts 支持集在归一化、合并与 YAML 写回解析间保留（DSH 对象 / ZCode 数组 / false）', () => {
+  const normalized = normalizeAgentModelConfig({
+    version: 1,
+    official: {
+      models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', reasoningEfforts: { low: 'low', high: 'high' } }],
+    },
+    providers: {
+      gateway: {
+        displayName: '自定义网关',
+        api: 'openai-completions',
+        baseURL: 'https://gw.example/v1',
+        apiKeyEnv: 'GATEWAY_API_KEY',
+        models: [
+          { id: 'only-high', name: '仅高档', reasoningEfforts: { high: 'max' } },
+          { id: 'no-thinking', name: '无档位', reasoningEfforts: false },
+          { id: 'zcode-levels', name: '数组档位', reasoningEfforts: ['low', 'high'] },
+        ],
+      },
+    },
+    default: { provider: '', model: '' },
+    keys: { GATEWAY_API_KEY: 'sk-gw' },
+  }) as SyncedAgentModelConfig;
+  assert.ok(normalized);
+  assert.deepEqual(normalized.official.models?.[0].reasoningEfforts, { low: 'low', high: 'high' });
+  assert.deepEqual(normalized.providers.gateway.models.map((model) => model.reasoningEfforts), [
+    { high: 'high' },
+    {},
+    { low: 'low', high: 'high' },
+  ]);
+
+  const merged = mergeAgentModelConfig(normalized, normalized);
+  assert.deepEqual(merged.official.models?.[0].reasoningEfforts, { low: 'low', high: 'high' });
+  assert.deepEqual(merged.providers.gateway.models.map((model) => model.reasoningEfforts), [
+    { high: 'high' },
+    {},
+    { low: 'low', high: 'high' },
+  ]);
+
+  const nextPatch = applyAgentModelConfigToPatch('', normalized);
+  assert.match(nextPatch, /reasoningEfforts:/);
+  assert.match(nextPatch, /reasoningEfforts: false/);
+  assert.match(nextPatch, /\s+high: high/);
+
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-agent-model-reasoning-efforts-'));
+  try {
+    fs.mkdirSync(path.dirname(patchPath(target)), { recursive: true });
+    fs.writeFileSync(patchPath(target), nextPatch, 'utf8');
+    const parsed = readAgentModelConfig(target);
+    assert.deepEqual(parsed.official.models?.[0].reasoningEfforts, { low: 'low', high: 'high' });
+    assert.deepEqual(parsed.providers.gateway.models.map((model) => model.reasoningEfforts), [
+      { high: 'high' },
+      {},
+      { low: 'low', high: 'high' },
+    ]);
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+});
+
 test('readAgentModelConfig：凭据文件缺 ref 时回退同名环境变量（与 resolveVideoModel 同口径）', () => {
   const envHome = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-agent-model-env-'));
   try {

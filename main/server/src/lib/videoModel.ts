@@ -44,6 +44,8 @@ export interface DshProviderModel {
   input?: string[];
   /** 官方 DeepSeek 模型条目的输入能力字段名 */
   inputModalities?: string[];
+  /** DSH `reasoningEfforts`：key 为思考档位，value 为发送值（这里只用于迁移/保留支持档位） */
+  reasoningEfforts?: Record<string, string>;
 }
 
 export interface DshProvider {
@@ -249,6 +251,28 @@ export function parseDshProviders(patchText: string): DshProvider[] {
                     continue;
                   }
                 }
+              } else if (fieldKey === 'reasoningEfforts') {
+                const trimmedValue = rawValue.trim();
+                if (!trimmedValue) {
+                  const mapping: Record<string, string> = {};
+                  let cursor = index + 1;
+                  while (cursor < block.end) {
+                    const mapLine = lines[cursor];
+                    if (isSkippable(mapLine)) {
+                      cursor += 1;
+                      continue;
+                    }
+                    if (indentOf(mapLine) <= modelIndent) break;
+                    const pair = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(mapLine.trim());
+                    if (pair) mapping[pair[1]] = unquoteScalar(pair[2]);
+                    cursor += 1;
+                  }
+                  last.reasoningEfforts = mapping;
+                  index = cursor;
+                  continue;
+                }
+                const scalar = unquoteScalar(trimmedValue);
+                if (scalar === 'false' || trimmedValue === '{}') last.reasoningEfforts = {};
               }
             }
             index += 1;
