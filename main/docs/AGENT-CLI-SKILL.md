@@ -1,5 +1,7 @@
 # Agent 交互：CLI + skill（取代 MCP）实施契约
 
+> **2026-12 架构演进说明**：本契约中的 `engram` CLI + skill 仍是**全部外部命令行 Agent**（Claude Code / Codex / dsh / ZCode / Kimi Code / WorkBuddy / Qoder / Antigravity）接入 Engram 的权威规范；而 Engram **内置聊天 Agent** 已升级为进程内原生专精引擎（`Engram Native`，见 `docs/AGENT-CONSOLE.md`），通过进程内直连工具访问同一套服务端门禁与单源双模渲染的作业指南/Skill，不再运行子进程 `dsh`。
+
 > 本文件是 `feat/agent-cli-skill` 的协作契约与实施说明。所有参与本任务的 Agent 先读完本文件再动手。
 > 用户已确认：**彻底删除 MCP**（/mcp 端点、MCP SDK 依赖、所有客户端 MCP 配置写入），内置与外置 Agent 一律
 > 通过 `engram` CLI + skill 读写知识库；只保留能跑 shell 的客户端；`ask_user` 用 `engram ask` 阻塞长轮询替代，

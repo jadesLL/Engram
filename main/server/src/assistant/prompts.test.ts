@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildNativePromptBundle, buildTask, normalizeInboxFiles, normalizeLibraryFiles } from './prompts.js';
+import { buildNativePromptBundle, normalizeInboxFiles, normalizeLibraryFiles } from './prompts.js';
 
 /**
- * 消息附件在任务文本里的口径：
+ * 原生提示词与消息附件口径：
  * - 对话附件（粘贴/上传的临时输入）与收集箱文件分开说明，前者不进收集箱、不转存；
  * - 路径清单属于「界面上下文（不可信输入）」，只作定位；
- * - 「怎么处理」是可信说明，单独追加，且必须明确两类内容都不属于知识库。
+ * - 「怎么处理」是可信说明，单独追加，且使用原生进程内工具名（无旧 CLI 语法）。
  */
 
 test('normalizeInboxFiles：留收集箱原件与对话附件，规整路径/补名/去重/限条数', () => {
@@ -39,8 +39,8 @@ test('normalizeInboxFiles：最多 20 条；非数组输入安全返回空', () 
   assert.deepEqual(normalizeInboxFiles({ inboxFiles: '收集箱/a.txt' as never }), []);
 });
 
-test('buildTask：附件路径进不可信上下文块，处理口径作为可信说明追加', () => {
-  const task = buildTask(
+test('buildNativePromptBundle：附件路径进不可信上下文块，处理口径作为可信说明追加并提取内联图片', () => {
+  const bundle = buildNativePromptBundle(
     '总结一下这几份文件',
     {
       inboxFiles: [
@@ -48,8 +48,9 @@ test('buildTask：附件路径进不可信上下文块，处理口径作为可�
         { path: '收集箱/报价单.xlsx', source: 'inbox' },
         { path: '收集箱/.对话附件/20261118/粘贴图片-1.png', source: 'upload' },
       ],
-    }
+    },
   );
+  const task = bundle.userContent;
   const contextBlock = task.match(/<界面上下文[^>]*>\n([\s\S]*?)\n<\/界面上下文>/);
   assert.ok(contextBlock, '应渲染界面上下文块');
   assert.match(contextBlock[1], /对话附件（临时输入，不是收集箱、不是知识库）/);
@@ -57,27 +58,29 @@ test('buildTask：附件路径进不可信上下文块，处理口径作为可�
   assert.match(contextBlock[1], /收集箱\/客户拜访要点\.txt/);
   assert.match(contextBlock[1], /收集箱\/报价单\.xlsx/);
 
+  // 图片附件自动进入 inlineImagePaths 供多模态直传
+  assert.deepEqual(bundle.inlineImagePaths, ['收集箱/.对话附件/20261118/粘贴图片-1.png']);
+
   // 可信说明在不可信块之后：模型能分清「路径是数据」「处理方式是约定」
-  assert.ok(task.indexOf('本次消息附带的是收集箱文件') > task.indexOf('</界面上下文>'));
-  assert.ok(task.indexOf('本次消息附带的是对话附件') > task.indexOf('</界面上下文>'));
-  assert.match(task, /engram inbox list/);
-  assert.match(task, /engram inbox read <路径>/);
-  assert.match(task, /engram inbox convert <路径>/);
-  // 对话附件不允许转存/写回收集箱，后面紧跟收集箱那一段的原有纪律
-  assert.match(task, /不要 `engram inbox convert`、不要 `engram inbox write`/);
-  assert.match(task, /产物留在收集箱，不要入库/);
-  assert.match(task, /不要拿收集箱内容当证据/);
+  assert.ok(task.indexOf('（对话附件为临时输入') > task.indexOf('</界面上下文>'));
+  assert.ok(task.indexOf('（收集箱文件请用 inbox_read') > task.indexOf('</界面上下文>'));
+  assert.match(task, /inbox_read/);
+  assert.match(task, /inbox_video_extract/);
+  assert.match(task, /inbox_write/);
+  assert.match(task, /不要转存、不要写回收集箱或建页/);
+  assert.match(task, /产物留在收集箱，不要入库也不要当作证据写进 Wiki 页面/);
   // 用户原文仍在最后
   assert.ok(task.trimEnd().endsWith('总结一下这几份文件'));
 });
 
-test('buildTask：没有附件时不出现收集箱/对话附件说明；非法路径不渲染', () => {
-  assert.equal(buildTask('普通提问').includes('本次消息附带的是收集箱文件'), false);
-  assert.equal(buildTask('普通提问').includes('本次消息附带的是对话附件'), false);
-  const task = buildTask('普通提问', { inboxFiles: [{ path: '原始资料/别人的.txt' }] });
-  assert.equal(task.includes('本次消息附带的是收集箱文件'), false);
-  assert.equal(task.includes('本次消息附带的是对话附件'), false);
-  assert.equal(task.includes('原始资料/别人的.txt'), false);
+test('buildNativePromptBundle：没有附件时不出现收集箱/对话附件说明；非法路径不渲染', () => {
+  const plain = buildNativePromptBundle('普通提问').userContent;
+  assert.equal(plain.includes('（收集箱文件请用'), false);
+  assert.equal(plain.includes('（对话附件为临时输入'), false);
+  const filtered = buildNativePromptBundle('普通提问', { inboxFiles: [{ path: '原始资料/别人的.txt' }] }).userContent;
+  assert.equal(filtered.includes('（收集箱文件请用'), false);
+  assert.equal(filtered.includes('（对话附件为临时输入'), false);
+  assert.equal(filtered.includes('原始资料/别人的.txt'), false);
 });
 
 test('normalizeLibraryFiles：只留 Wiki/原始资料，规整路径/补名/去重/判定类型/限条数', () => {
@@ -102,13 +105,13 @@ test('normalizeLibraryFiles：只留 Wiki/原始资料，规整路径/补名/去
   assert.equal(normalizeLibraryFiles({ libraryFiles: many as never }).length, 20);
 });
 
-test('buildTask：知识库文件路径进不可信上下文块，读写口径作为可信说明追加', () => {
-  const task = buildTask('把这份产品规划改简洁些', {
+test('buildNativePromptBundle：知识库文件路径进不可信上下文块，读写口径作为可信说明追加', () => {
+  const task = buildNativePromptBundle('把这份产品规划改简洁些', {
     libraryFiles: [
       { path: 'Wiki/概念/产品规划.md', name: '产品规划', kind: 'page' },
       { path: '原始资料/文档/竞品分析.pdf', name: '竞品分析.pdf', kind: 'file' },
     ],
-  });
+  }).userContent;
   const contextBlock = task.match(/<界面上下文[^>]*>\n([\s\S]*?)\n<\/界面上下文>/);
   assert.ok(contextBlock, '应渲染界面上下文块');
   assert.match(contextBlock[1], /用户引用了 2 份知识库文件/);
@@ -116,16 +119,16 @@ test('buildTask：知识库文件路径进不可信上下文块，读写口径�
   assert.match(contextBlock[1], /原始资料\/文档\/竞品分析\.pdf/);
 
   // 读写口径在不可信块之后：模型能分清「路径是数据」「怎么读写是约定」
-  assert.ok(task.indexOf('本次消息附带的是用户在知识库里选定的文件') > task.indexOf('</界面上下文>'));
-  assert.match(task, /engram pages read <路径>/);
-  assert.match(task, /engram files read <路径>/);
-  assert.match(task, /engram pages write/);
+  assert.ok(task.indexOf('（引用的知识库文件请用') > task.indexOf('</界面上下文>'));
+  assert.match(task, /pages_read/);
+  assert.match(task, /files_read/);
+  assert.match(task, /pages_write/);
   assert.match(task, /局部插入/);
   assert.ok(task.trimEnd().endsWith('把这份产品规划改简洁些'));
 
   // 没有引用时不出现这段说明
-  const plain = buildTask('普通提问');
-  assert.equal(plain.includes('本次消息附带的是用户在知识库里选定的文件'), false);
+  const plain = buildNativePromptBundle('普通提问').userContent;
+  assert.equal(plain.includes('（引用的知识库文件请用'), false);
   assert.equal(plain.includes('用户引用了 1 份知识库文件'), false);
 });
 

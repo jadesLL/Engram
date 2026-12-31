@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { requireAssistantAccess, requireAssistantOwner } from '../assistant/access.js';
 import {
   agentPermissionMode,
+  agentTraceDir,
   agentWorkspaceDir,
   getAgentConfig,
 } from '../assistant/config.js';
@@ -398,12 +399,14 @@ function pluginsPayload() {
 
 function advancedPayload() {
   const registry = resolveNativeToolRegistry();
+  const runtime = getNativeRuntimeSettings();
   return {
     writable: true,
-    sessionLog: { enabled: false, revision: configRevision },
+    sessionLog: { enabled: runtime.sessionLogEnabled, revision: configRevision },
     console: {
       dshVersion: `Engram Native ${NATIVE_ENGINE_VERSION}`,
       home: agentWorkspaceDir(),
+      traceDir: agentTraceDir(),
       engine: 'engram-native',
       permissionMode: agentPermissionMode(),
       toolCount: registry.definitions.length,
@@ -740,7 +743,21 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
 
   app.get('/api/agent-console/advanced', async () => advancedPayload());
 
-  app.put('/api/agent-console/advanced/session-log', async () => advancedPayload());
+  app.put('/api/agent-console/advanced/session-log', async (req, reply) => {
+    const body = (req.body || {}) as { enabled?: unknown; expectedRevision?: unknown };
+    if (typeof body.enabled !== 'boolean') {
+      return reply.code(400).send({ error: 'enabled 必须为布尔值' });
+    }
+    if (typeof body.expectedRevision === 'number' && body.expectedRevision !== configRevision) {
+      return reply.code(409).send({
+        error: '配置已在别处被修改，请刷新后重试',
+        code: 'revision_conflict',
+      });
+    }
+    saveNativeRuntimeSettings({ sessionLogEnabled: body.enabled });
+    bumpRevision();
+    return advancedPayload();
+  });
 
   app.get('/api/agent-console/settings/:ns', { preHandler: requireAssistantOwner }, async (req) => {
     const ns = String((req.params as any)?.ns || '');

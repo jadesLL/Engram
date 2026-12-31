@@ -221,12 +221,13 @@ test('normalizeAdvanced：空响应与脏数据', () => {
   const advanced = normalizeAdvanced({
     writable: true,
     sessionLog: { enabled: 'true', revision: 2 },
-    console: { dshVersion: '0.2.1-rc.2', home: 'C:/dsh' },
+    console: { dshVersion: '0.2.1-rc.2', home: 'C:/dsh', traceDir: ' C:/data/agent/traces ' },
   });
   assert.equal(advanced.sessionLog.enabled, false);
   assert.equal(advanced.sessionLog.revision, 2);
   assert.equal(advanced.console.dshVersion, '0.2.1-rc.2');
   assert.equal(advanced.console.home, 'C:/dsh');
+  assert.equal(advanced.console.traceDir, 'C:/data/agent/traces');
 });
 
 test('normalizeConsoleState：新 BFF 状态字段缺失时降级', () => {

@@ -33,9 +33,9 @@ function records(content: string): Map<string, string> {
   return result;
 }
 
-export function completedTaskKeys(answer: string): string[] {
+export function completedTaskKeys(answer: string, now?: Date): string[] {
   const paths = new Set<string>([FALLBACK_PATH]);
-  for (const card of boardCardsFromAnswer(answer)) {
+  for (const card of boardCardsFromAnswer(answer, now)) {
     try { paths.add(completionPath(card)); } catch { /* 来源失效不影响看板读取 */ }
   }
   const keys = new Set<string>();
@@ -47,8 +47,8 @@ export function completedTaskKeys(answer: string): string[] {
   return [...keys];
 }
 
-function boardCardsFromAnswer(answer: string): TaskCard[] {
-  return boardCards(parseTaskBoard(answer));
+function boardCardsFromAnswer(answer: string, now?: Date): TaskCard[] {
+  return boardCards(parseTaskBoard(answer, now));
 }
 
 function localDay(now: Date, timeZone: unknown): string {
@@ -62,7 +62,7 @@ function localDay(now: Date, timeZone: unknown): string {
 
 export function completeTask(answer: string, key: unknown, timeZone: unknown, now = new Date()) {
   if (typeof key !== 'string') throw new TaskCompletionError('缺少任务标识');
-  const card = boardCardsFromAnswer(answer).find((item) => taskCardKey(item) === key);
+  const card = boardCardsFromAnswer(answer, now).find((item) => taskCardKey(item) === key);
   if (!card) throw new TaskCompletionError('看板已更新，请刷新后再完成这条任务', 409);
   const date = localDay(now, timeZone);
   const path = completionPath(card);

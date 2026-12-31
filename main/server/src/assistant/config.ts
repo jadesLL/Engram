@@ -69,6 +69,11 @@ export function agentWorkspaceDir(): string {
   return path.join(DATA_DIR, 'agent', 'workspace');
 }
 
+/** 原生内置 Agent 的本地运行轨迹日志目录（按日滚动 JSONL，仅在 sessionLog 开启时写入） */
+export function agentTraceDir(): string {
+  return path.join(DATA_DIR, 'agent', 'traces');
+}
+
 /** 内置 Agent 引擎版本标识 */
 export function nativeEngineVersion(): string {
   return NATIVE_ENGINE_VERSION;

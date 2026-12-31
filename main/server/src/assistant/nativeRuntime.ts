@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeJoin } from '../lib/vault.js';
+import { redactSecrets } from '../lib/redact.js';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/tokenLimits.js';
 import { compactMessagesIfNeeded, estimateMessagesTokens, estimateTextTokens } from './contextCompaction.js';
 import {
@@ -25,6 +26,12 @@ import {
   type NativeToolResult,
 } from './nativeTools.js';
 import { agentPermissionMode, agentWorkspaceDir, getAgentConfig } from './config.js';
+import {
+  createTraceRecorder,
+  tracePreview,
+  type AgentTraceEvent,
+  type TraceUsageSummary,
+} from './traceLog.js';
 import type { UsageStep } from './usage.js';
 
 /**
@@ -78,6 +85,14 @@ export interface AgentTurnOptions {
   onTranscript?: (messages: LlmMessage[]) => void;
   /** 本对话指定模型；null/缺省 = 跟随本机默认模型 */
   model?: AgentModelRoute | null;
+  /** 可选：运行轨迹日志覆盖（测试/评测可注入内存观察者或临时落盘目录） */
+  trace?: {
+    enabled?: boolean;
+    traceDir?: string;
+    onEvent?: (event: AgentTraceEvent) => void;
+  };
+  /** 可选：流式重试退避基准毫秒（默认 1000ms，测试/评测可设小值提速） */
+  retryBaseDelayMs?: number;
 }
 
 export interface AgentTurn {
@@ -261,9 +276,47 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
   };
 
   const done = (async (): Promise<{ ok: boolean; error?: string }> => {
+    const runStartAt = Date.now();
     let messages = buildInitialMessages(options, endpoint.supportsImage);
     let stopReason = 'stop';
+    let stepsRun = 0;
     let calibrationFactor = 1;
+    const totalUsage: TraceUsageSummary = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalTokens: 0,
+    };
+    const addTraceUsage = (usage?: UsageStep): void => {
+      if (!usage) return;
+      totalUsage.inputTokens += usage.inputTokens || 0;
+      totalUsage.outputTokens += usage.outputTokens || 0;
+      totalUsage.cacheReadTokens += usage.cacheReadTokens || 0;
+      totalUsage.cacheWriteTokens += usage.cacheWriteTokens || 0;
+      totalUsage.totalTokens += usage.totalTokens || 0;
+    };
+    const trace = createTraceRecorder({
+      sessionId: options.sessionId,
+      runId: options.runId,
+      diskEnabled: options.trace?.enabled,
+      traceDir: options.trace?.traceDir,
+      onEvent: options.trace?.onEvent,
+    });
+    trace.record({
+      kind: 'run_start',
+      provider: endpoint.provider,
+      model: endpoint.model,
+      api: endpoint.api,
+      permissionMode: agentPermissionMode(),
+      unattended: Boolean(options.unattended),
+      contextWindow,
+      maxOutputTokens,
+      maxSteps: settings.maxSteps,
+      toolCount: registry.definitions.length,
+      historyMessages: Math.max(0, messages.length - 2),
+    });
+    let runOutcome: { ok: boolean; error?: string } = { ok: false, error: '内置 Agent 运行失败' };
     const persistTranscript = (): void => {
       if (!options.onTranscript) return;
       try {
@@ -276,12 +329,17 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
     try {
       for (let step = 1; step <= settings.maxSteps; step += 1) {
         if (controller.signal.aborted) {
-          return { ok: false, error: '已取消' };
+          stopReason = 'aborted';
+          runOutcome = { ok: false, error: '已取消' };
+          return runOutcome;
         }
+        stepsRun = step;
 
         emitSafe(options.onEvent, { kind: 'status', text: step === 1 ? '思考中' : `第 ${step} 步` });
 
         // 长任务按需上下文压缩（引入上一步真实 usage 校准系数 + 输出预留）
+        const preCompactMessages = messages.length;
+        const preCompactTokens = estimateMessagesTokens(messages);
         const compacted = await compactMessagesIfNeeded({
           messages,
           endpoint,
@@ -290,11 +348,23 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           reserveTokens: toolsReserveTokens,
           outputReserveTokens: maxOutputTokens,
           calibrationFactor,
-          onUsage: (usage) => emitSafe(options.onEvent, { kind: 'usage', usage }),
+          onUsage: (usage) => {
+            addTraceUsage(usage);
+            emitSafe(options.onEvent, { kind: 'usage', usage });
+          },
           signal: controller.signal,
         });
         if (compacted.compacted) {
           messages = compacted.messages;
+          trace.record({
+            kind: 'compaction',
+            step,
+            forced: false,
+            beforeMessages: preCompactMessages,
+            afterMessages: messages.length,
+            beforeTokens: preCompactTokens,
+            afterTokens: estimateMessagesTokens(messages),
+          });
           // 压缩改写了历史前缀：立即把改写后的稳定前缀落库，下一轮从这里续写
           persistTranscript();
           emitSafe(options.onEvent, { kind: 'status', text: '已自动整理较早上下文' });
@@ -303,12 +373,14 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
         let result!: LlmStepResult;
         let overflowRetried = false;
         let rawEstimatedPrompt = 0;
+        let stepLlmStartAt = Date.now();
 
         for (;;) {
           let reasoningStarted = false;
           let reasoningStartAt = 0;
           let textStarted = false;
           rawEstimatedPrompt = estimateMessagesTokens(messages) + toolsReserveTokens;
+          stepLlmStartAt = Date.now();
 
           try {
             result = await streamLlmStep({
@@ -318,8 +390,18 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
               maxTokens: maxOutputTokens,
               cacheKey: `engram:${options.key}`,
               signal: controller.signal,
+              ...(options.retryBaseDelayMs !== undefined ? { retryBaseDelayMs: options.retryBaseDelayMs } : {}),
               onRetry: (info) => {
                 const secs = Math.max(1, Math.round(info.delayMs / 1000));
+                trace.record({
+                  kind: 'llm_retry',
+                  step,
+                  attempt: info.attempt,
+                  maxRetries: info.maxRetries,
+                  delayMs: info.delayMs,
+                  code: info.code,
+                  reason: tracePreview(info.reason, 400),
+                });
                 emitSafe(options.onEvent, {
                   kind: 'status',
                   text: `${retryLabelOf(info.code)}，${secs} 秒后重试（第 ${info.attempt}/${info.maxRetries} 次）`,
@@ -367,6 +449,8 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
             ) {
               overflowRetried = true;
               emitSafe(options.onEvent, { kind: 'status', text: '上下文超出模型窗口，正在自动压缩后重试' });
+              const forcedBeforeMessages = messages.length;
+              const forcedBeforeTokens = estimateMessagesTokens(messages);
               const recovered = await compactMessagesIfNeeded({
                 messages,
                 endpoint,
@@ -376,11 +460,23 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
                 outputReserveTokens: maxOutputTokens,
                 calibrationFactor: Math.max(calibrationFactor, 1.35),
                 force: true,
-                onUsage: (usage) => emitSafe(options.onEvent, { kind: 'usage', usage }),
+                onUsage: (usage) => {
+                  addTraceUsage(usage);
+                  emitSafe(options.onEvent, { kind: 'usage', usage });
+                },
                 signal: controller.signal,
               });
               if (recovered.compacted) {
                 messages = recovered.messages;
+                trace.record({
+                  kind: 'compaction',
+                  step,
+                  forced: true,
+                  beforeMessages: forcedBeforeMessages,
+                  afterMessages: messages.length,
+                  beforeTokens: forcedBeforeTokens,
+                  afterTokens: estimateMessagesTokens(messages),
+                });
                 persistTranscript();
                 continue;
               }
@@ -390,6 +486,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
         }
 
         if (result.usage) {
+          addTraceUsage(result.usage);
           emitSafe(options.onEvent, { kind: 'usage', usage: result.usage });
           const actualPrompt =
             result.usage.inputTokens
@@ -400,6 +497,18 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
             calibrationFactor = Math.min(2.0, Math.max(0.6, ratio));
           }
         }
+        trace.record({
+          kind: 'llm_step',
+          step,
+          durationMs: Math.max(0, Date.now() - stepLlmStartAt),
+          finishReason: result.finishReason || 'stop',
+          estimatedPromptTokens: rawEstimatedPrompt,
+          calibrationFactor: Number(calibrationFactor.toFixed(3)),
+          textChars: result.text.length,
+          reasoningChars: result.reasoning.length,
+          toolCallCount: result.toolCalls.length,
+          ...(result.usage ? { usage: result.usage } : {}),
+        });
 
         messages.push({
           role: 'assistant',
@@ -415,7 +524,8 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           persistTranscript();
           stopReason = result.finishReason || 'stop';
           emitSafe(options.onEvent, { kind: 'turn-end', reason: stopReason });
-          return { ok: true };
+          runOutcome = { ok: true };
+          return runOutcome;
         }
 
         // 若因输出上限（length / max_tokens）截断且任一工具调用参数 JSON 残缺，禁止执行残缺调用，
@@ -452,6 +562,15 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
         }
 
         // 同批次连续只读工具并发执行，遇写工具或交互工具形成串行屏障；严格按原始顺序回填上下文
+        trace.record({
+          kind: 'tool_batch',
+          step,
+          calls: result.toolCalls.map((call) => ({
+            callId: call.id,
+            name: call.name,
+            parallelSafe: registry.isParallelSafe(call.name),
+          })),
+        });
         const batchResults = await executeToolBatch({
           calls: result.toolCalls,
           registry,
@@ -465,6 +584,20 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
             onStatus: (text) => emitSafe(options.onEvent, { kind: 'status', text }),
           },
           onEvent: options.onEvent,
+          onToolFinish: ({ call, outcome, parallelSafe, durationMs }) => {
+            trace.record({
+              kind: 'tool_call',
+              step,
+              callId: call.id,
+              name: call.name,
+              parallelSafe,
+              durationMs,
+              ok: outcome.ok,
+              argsPreview: tracePreview(call.arguments),
+              resultPreview: tracePreview(outcome.text),
+              imageCount: outcome.images?.length ?? 0,
+            });
+          },
         });
         for (const { call, outcome } of batchResults) {
           messages.push({
@@ -483,16 +616,30 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
       persistTranscript();
       stopReason = 'max_steps';
       emitSafe(options.onEvent, { kind: 'turn-end', reason: stopReason });
-      return { ok: true };
+      runOutcome = { ok: true };
+      return runOutcome;
     } catch (error: any) {
       if (controller.signal.aborted || error?.name === 'AbortError') {
-        return { ok: false, error: '已取消' };
+        stopReason = 'aborted';
+        runOutcome = { ok: false, error: '已取消' };
+        return runOutcome;
       }
-      return {
+      stopReason = 'error';
+      runOutcome = {
         ok: false,
-        error: error?.message ? String(error.message) : '内置 Agent 运行失败',
+        error: redactSecrets(error?.message ? String(error.message) : '内置 Agent 运行失败'),
       };
+      return runOutcome;
     } finally {
+      trace.record({
+        kind: 'run_end',
+        ok: runOutcome.ok,
+        stopReason,
+        steps: stepsRun,
+        durationMs: Math.max(0, Date.now() - runStartAt),
+        totalUsage,
+        ...(runOutcome.error ? { error: tracePreview(runOutcome.error, 400) } : {}),
+      });
       if (activeControllers.get(options.key) === controller) {
         activeControllers.delete(options.key);
       }
@@ -523,9 +670,15 @@ export async function executeToolBatch(input: {
   registry: Pick<NativeToolRegistry, 'isParallelSafe' | 'execute'>;
   ctx: NativeToolContext;
   onEvent?: (event: AgentEvent) => void;
+  onToolFinish?: (info: {
+    call: LlmToolCall;
+    outcome: NativeToolResult;
+    parallelSafe: boolean;
+    durationMs: number;
+  }) => void;
   maxConcurrency?: number;
 }): Promise<Array<{ call: LlmToolCall; outcome: NativeToolResult }>> {
-  const { calls, registry, ctx, onEvent } = input;
+  const { calls, registry, ctx, onEvent, onToolFinish } = input;
   const maxConcurrency = Math.max(1, Math.min(8, Math.floor(input.maxConcurrency ?? MAX_PARALLEL_READ_TOOLS)));
   const results = new Array<{ call: LlmToolCall; outcome: NativeToolResult }>(calls.length);
 
@@ -542,7 +695,9 @@ export async function executeToolBatch(input: {
       if (onEvent) {
         emitSafe(onEvent, { kind: 'tool-call', callId: first.id, name: first.name, args: first.arguments });
       }
+      const startedAt = Date.now();
       const outcome = await registry.execute(first.name, first.arguments, ctx);
+      onToolFinish?.({ call: first, outcome, parallelSafe: false, durationMs: Math.max(0, Date.now() - startedAt) });
       if (onEvent) {
         emitSafe(onEvent, { kind: 'tool-result', callId: first.id, ok: outcome.ok, text: outcome.text });
       }
@@ -563,7 +718,9 @@ export async function executeToolBatch(input: {
       if (onEvent) {
         emitSafe(onEvent, { kind: 'tool-call', callId: first.id, name: first.name, args: first.arguments });
       }
+      const startedAt = Date.now();
       const outcome = await registry.execute(first.name, first.arguments, ctx);
+      onToolFinish?.({ call: first, outcome, parallelSafe: true, durationMs: Math.max(0, Date.now() - startedAt) });
       if (onEvent) {
         emitSafe(onEvent, { kind: 'tool-result', callId: first.id, ok: outcome.ok, text: outcome.text });
       }
@@ -593,7 +750,9 @@ export async function executeToolBatch(input: {
         if (idx >= end) return;
         nextIdx += 1;
         const call = calls[idx];
+        const startedAt = Date.now();
         const outcome = await registry.execute(call.name, call.arguments, ctx);
+        onToolFinish?.({ call, outcome, parallelSafe: true, durationMs: Math.max(0, Date.now() - startedAt) });
         if (onEvent) {
           emitSafe(onEvent, { kind: 'tool-result', callId: call.id, ok: outcome.ok, text: outcome.text });
         }

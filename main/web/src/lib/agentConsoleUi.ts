@@ -444,6 +444,7 @@ export function normalizeAdvanced(raw: unknown): AdvancedPayload {
   const source = record(raw);
   const sessionLog = record(source.sessionLog);
   const consoleInfo = record(source.console);
+  const traceDir = trimmed(consoleInfo.traceDir);
   return {
     writable: source.writable === true,
     sessionLog: {
@@ -453,6 +454,7 @@ export function normalizeAdvanced(raw: unknown): AdvancedPayload {
     console: {
       dshVersion: consoleInfo.dshVersion == null ? null : trimmed(consoleInfo.dshVersion) || null,
       home: trimmed(consoleInfo.home),
+      ...(traceDir ? { traceDir } : {}),
     },
   };
 }

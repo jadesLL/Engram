@@ -574,14 +574,14 @@ test('正文废话拦截：方法说明、能力声明、版面话术与行业�
 });
 
 test('内置启动固定任务并授权保存，运行中复用；失败回滚，停止后拒绝提交', async () => {
-  const { buildTask } = await import('../assistant/prompts.js');
+  const { buildNativePromptBundle } = await import('../assistant/prompts.js');
   let calls = 0;
   const submitStub: typeof import('../assistant/runner.js').submitMessage = (input) => {
     calls += 1;
     assert.equal(input.context?.playbook, 'customer-research');
     assert.match(input.message, /先核验客户主体/);
     assert.doesNotMatch(input.message, /taskId|reportContract/);
-    assert.match(buildTask(input.message, input.context), /不要再次 begin/);
+    assert.match(buildNativePromptBundle(input.message, input.context).userContent, /不要再次调用 research_begin/);
     assert.equal(input.context?.researchTask?.taskId, input.context?.researchTaskId);
     const user = repo.insertMessage({ sessionId: input.sessionId, role: 'user', content: input.message });
     return { run: repo.createRun({ sessionId: input.sessionId, userMessageId: user.id, context: input.context }), queued: false };

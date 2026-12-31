@@ -22,7 +22,6 @@ import {
   insertMessage,
   insertToolCall,
   latestRunningToolCall,
-  markSubagentsBackground,
   nextQueuedRun,
   nextQueuedRunAcrossSessions,
   promoteQueuedRun,
@@ -32,7 +31,6 @@ import {
   setMessageContent,
   setSessionTitleIfAuto,
   snapshot,
-  stopSubagentsForRun,
   touchSession,
   unarchiveSession,
   updateMessageMetadata,
@@ -42,6 +40,7 @@ import {
 } from './repository.js';
 import { recordSessionChange } from '../sync/index.js';
 import { emit } from '../lib/events.js';
+import { formatRedactedError, redactSecrets } from '../lib/redact.js';
 import { loadSessionTranscript, saveSessionTranscript } from './transcript.js';
 
 /**
@@ -175,7 +174,7 @@ function isReasoning(message: MessageDto): boolean {
 }
 
 function briefError(error: string | undefined): string {
-  const text = (error || '未知错误').split(/\r?\n/).filter((line) => line.trim()).slice(0, 3).join(' / ');
+  const text = redactSecrets(error || '未知错误').split(/\r?\n/).filter((line) => line.trim()).slice(0, 3).join(' / ');
   return text.length > 300 ? `${text.slice(0, 300)}…` : text;
 }
 
@@ -473,13 +472,9 @@ function beginRun(input: {
     flusher.dispose();
     running.delete(run.id);
     const { ok, error } = outcome;
+    const safeError = error ? redactSecrets(error) : undefined;
     const cancelled = !ok && error === '已取消';
 
-    if (cancelled) {
-      stopSubagentsForRun(run.id, '已停止');
-    } else {
-      markSubagentsBackground(run.id);
-    }
     closeQuestionsForRun(run.id, cancelled ? 'cancelled' : 'expired');
 
     const lastId = getRun(run.id)?.assistantMessageId;
@@ -493,7 +488,7 @@ function beginRun(input: {
         const { buildInboxDistillResultCard } = await import('./inboxDistillCard.js');
         distillCard = buildInboxDistillResultCard(distillPath);
       } catch (error) {
-        console.warn('[assistant] 生成收集箱提炼结果卡失败', error);
+        console.warn('[assistant] 生成收集箱提炼结果卡失败', formatRedactedError(error));
       }
     }
     if (!last?.content.trim()) {
@@ -502,7 +497,7 @@ function beginRun(input: {
         : !ok
           ? cancelled
             ? '（已停止）'
-            : `运行失败：${briefError(error)}`
+            : `运行失败：${briefError(safeError)}`
           : turnReason === 'max_steps'
             ? '已达到单轮最大推理步数上限，当前进度已保留；如需继续完成，可直接发送「继续」或在内置 Agent 控制台调大最大步数。'
             : turnReason && turnReason !== 'stop' && turnReason !== 'end_turn' && turnReason !== 'completed'
@@ -544,13 +539,13 @@ function beginRun(input: {
     }
     if (ok) updateRun(run.id, { status: 'completed' });
     else if (cancelled) updateRun(run.id, { status: 'cancelled' });
-    else updateRun(run.id, { status: 'failed', error });
+    else updateRun(run.id, { status: 'failed', error: safeError });
 
     if (outcome.pump !== false) pumpQueue(input.sessionId);
     pumpGlobalQueue(outcome.pump === false ? input.sessionId : undefined);
     publishSnapshot(input.sessionId, run.id);
     if (ok || cancelled) publishRun(run.id, 'completed', {});
-    else publishRun(run.id, 'error', { message: error || '运行失败' });
+    else publishRun(run.id, 'error', { message: safeError || '运行失败' });
     touchSession(input.sessionId);
     recordSessionChange(input.sessionId);
     clearRun(run.id);
@@ -563,7 +558,7 @@ function beginRun(input: {
   void turn.done
     .then((outcome) => finish(outcome))
     .catch((error) => {
-      console.error('[assistant] 运行收口失败', error);
+      console.error('[assistant] 运行收口失败', formatRedactedError(error));
     });
 
   return run;

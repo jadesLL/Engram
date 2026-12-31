@@ -89,6 +89,8 @@
             :status="status"
             :loading="loadings.advanced"
             :error="errors.advanced"
+            @saved="payloads.advanced = $event"
+            @conflict="reloadSection('advanced')"
             @retry="reloadSection('advanced')"
           />
         </div>

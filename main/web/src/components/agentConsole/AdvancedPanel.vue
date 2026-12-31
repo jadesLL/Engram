@@ -27,6 +27,34 @@
         <span>当前环境不允许修改高级设置：以下内容仅供查看。</span>
       </p>
 
+      <!-- 本地运行轨迹日志 -->
+      <article class="console-card">
+        <div class="card-head">
+          <div>
+            <h4>本地运行轨迹日志</h4>
+            <p>按日以 JSONL 记录每轮推理步数、工具调用耗时、压缩与重试轨迹，便于排查复杂任务。</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="setting-line">
+            <div class="setting-copy">
+              <strong>记录本地结构化运行轨迹（JSONL）</strong>
+              <span>默认关闭；开启后仅落盘到本机数据目录并自动脱敏密钥与令牌、按天滚动且保留 14 天，永不上传。</span>
+            </div>
+            <label class="switch-control">
+              <input
+                type="checkbox"
+                :checked="data.sessionLog.enabled"
+                :disabled="!data.writable || savingSessionLog"
+                @change="toggleSessionLog"
+              />
+              <span aria-hidden="true"></span>
+              <em>{{ savingSessionLog ? '保存中…' : data.sessionLog.enabled ? '已开启' : '已关闭' }}</em>
+            </label>
+          </div>
+        </div>
+      </article>
+
       <!-- 诊断 -->
       <article class="console-card">
         <div class="card-head">
@@ -44,6 +72,10 @@
             <div class="diag-row">
               <span>数据目录</span>
               <strong class="diag-value path">{{ home || '未知' }}</strong>
+            </div>
+            <div v-if="traceDir" class="diag-row">
+              <span>轨迹目录</span>
+              <strong class="diag-value path">{{ traceDir }}</strong>
             </div>
             <div class="diag-row">
               <span>引擎状态</span>
@@ -70,16 +102,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import Icon from '../Icon.vue';
+import { notify } from '../../lib/notify';
 import {
+  errorMessage,
+  putSessionLog,
   type AdvancedPayload,
   type ConsoleStatusPayload,
 } from '../../lib/agentConsoleApi';
-import { normalizeAdvanced } from '../../lib/agentConsoleUi';
+import { normalizeAdvanced, revisionConflict } from '../../lib/agentConsoleUi';
 
 /**
- * 高级面板：Engram 原生进程内 Agent 引擎诊断信息。
+ * 高级面板：Engram 原生进程内 Agent 本地运行轨迹开关与引擎诊断信息。
  */
 
 const props = defineProps<{
@@ -90,11 +125,42 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  (e: 'saved', payload: AdvancedPayload): void;
+  (e: 'conflict'): void;
   (e: 'retry'): void;
 }>();
 
 const data = computed<AdvancedPayload>(() => props.payload ?? normalizeAdvanced(null));
 const home = computed(() => data.value.console.home);
+const traceDir = computed(() => data.value.console.traceDir || '');
+const savingSessionLog = ref(false);
+
+async function toggleSessionLog(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement | null;
+  if (!input || !data.value.writable || savingSessionLog.value) return;
+  const nextEnabled = input.checked;
+  savingSessionLog.value = true;
+  try {
+    const updated = normalizeAdvanced(
+      await putSessionLog({
+        enabled: nextEnabled,
+        expectedRevision: data.value.sessionLog.revision,
+      }),
+    );
+    emit('saved', updated);
+    notify.success(nextEnabled ? '已开启本地运行轨迹日志（自动脱敏、不上传）' : '已关闭本地运行轨迹日志');
+  } catch (err) {
+    input.checked = data.value.sessionLog.enabled;
+    if (revisionConflict(err)) {
+      notify.error('配置已在别处被修改，已刷新为最新版本，请重试');
+      emit('conflict');
+    } else {
+      notify.error(errorMessage(err, '保存运行轨迹开关失败'));
+    }
+  } finally {
+    savingSessionLog.value = false;
+  }
+}
 </script>
 
 <style scoped>
