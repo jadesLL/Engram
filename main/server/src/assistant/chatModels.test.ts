@@ -43,7 +43,17 @@ test('官方目录 + 自定义提供商按顺序列出，默认模型补在目�
     payload.options.map((item) => `${item.providerLabel} · ${item.label}`),
     ['DeepSeek · DeepSeek Flash', 'DeepSeek · deepseek-v4-pro', 'DashScope · Qwen Omni']
   );
-  assert.deepEqual(payload.default, { provider: 'deepseek-official', model: 'deepseek-flash' });
+  assert.deepEqual(payload.default, {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    reasoningEffort: 'medium',
+  });
+  assert.equal(payload.defaultReasoningEffort, 'medium');
+  assert.deepEqual(
+    payload.options.map((item) => item.reasoningEfforts),
+    [['low', 'medium', 'high'], ['low', 'medium', 'high'], ['low', 'medium', 'high']],
+    '未声明档位的模型沿用全部三档',
+  );
 });
 
 test('默认模型不在目录里（目录外 id / provider 被删）也要补一项', () => {
@@ -75,5 +85,46 @@ test('同 provider + 同模型只留目录里那条（保留可读名），不�
 test('没有默认模型时只返回目录，不抛', () => {
   const payload = chatModelOptions(config(), null);
   assert.equal(payload.default, null);
+  assert.equal(payload.defaultReasoningEffort, 'medium');
   assert.deepEqual(payload.options, []);
+});
+
+test('每个模型暴露自己的思考强度支持集；默认强度按默认模型的支持集回落', () => {
+  const payload = chatModelOptions(
+    config({
+      official: {
+        models: [{ id: 'official-only-high', name: '仅高档', reasoningEfforts: { high: 'high' } }],
+      },
+      providers: {
+        gateway: {
+          displayName: 'Gateway',
+          models: [
+            { id: 'mixed', name: 'Mixed', reasoningEfforts: { low: 'low', high: 'max' } },
+            { id: 'none', name: 'None', reasoningEfforts: false as any },
+          ],
+        },
+      },
+      default: { provider: 'gateway', model: 'mixed', reasoningEffort: 'medium' },
+    }),
+    { provider: 'gateway', model: 'mixed' },
+  );
+  assert.deepEqual(
+    payload.options.map((item) => [item.model, item.reasoningEfforts]),
+    [
+      ['official-only-high', ['high']],
+      ['mixed', ['low', 'high']],
+      ['none', []],
+    ],
+  );
+  assert.equal(payload.defaultReasoningEffort, 'medium');
+  assert.equal(payload.default?.reasoningEffort, 'low', '默认中档在低/高支持集里回落到低档');
+
+  const onlyHighDefault = chatModelOptions(
+    config({
+      official: { models: [{ id: 'only-high', name: '仅高档', reasoningEfforts: { high: 'high' } }] },
+      default: { provider: 'deepseek-official', model: 'only-high', reasoningEffort: 'medium' },
+    }),
+    { provider: 'deepseek-official', model: 'only-high' },
+  );
+  assert.equal(onlyHighDefault.default?.reasoningEffort, 'high');
 });

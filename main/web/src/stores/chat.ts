@@ -15,6 +15,7 @@ import {
 import { buildAnswer, parseQuestion, pendingQuestions as pickPendingQuestions, type ChatQuestion } from '../lib/chatQuestions';
 import { loadRuntimeCapabilities } from '../lib/capabilities';
 import { notify } from '../lib/notify';
+import type { ReasoningEffort } from '../lib/reasoningEffort';
 
 /**
  * 内置 Agent（聊天抽屉）的前端状态：会话列表 + 快照 + SSE 增量。
@@ -75,6 +76,8 @@ export type TitleSource = 'default' | 'auto' | 'user';
 export interface ChatModelRoute {
   provider: string;
   model: string;
+  /** 会话级思考强度；缺省 = 跟随控制台默认强度 */
+  reasoningEffort?: ReasoningEffort;
 }
 
 export interface ChatSession {

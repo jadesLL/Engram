@@ -282,6 +282,28 @@ test('每模型思考强度：读写归一化、默认档位按支持集回落�
   assert.equal(aliasLevels.json().default.reasoningEffort, 'low');
   assert.equal(resolveNativeModelEndpoint()?.reasoningEffort, 'low');
 
+  // 会话级显式思考强度优先于默认设置，并同样服从模型支持集
+  assert.equal(
+    resolveNativeModelEndpoint({ provider: 'effort-support-test', model: 'alias-levels', reasoningEffort: 'high' })?.reasoningEffort,
+    'high',
+    '显式会话档位优先于默认档位',
+  );
+  assert.equal(
+    resolveNativeModelEndpoint({ provider: 'effort-support-test', model: 'alias-levels', reasoningEffort: 'medium' })?.reasoningEffort,
+    'low',
+    '显式档位不支持时回落到不超过目标的最高支持档',
+  );
+  assert.equal(
+    resolveNativeModelEndpoint({ provider: 'effort-support-test', model: 'only-high', reasoningEffort: 'low' })?.reasoningEffort,
+    'high',
+    '期望低档但模型只支持高档时取最低支持档',
+  );
+  assert.equal(
+    resolveNativeModelEndpoint({ provider: 'effort-support-test', model: 'no-thinking', reasoningEffort: 'high' })?.reasoningEffort,
+    undefined,
+    '模型不支持任何档位时，会话显式强度也不发送',
+  );
+
   // 旧客户端省略 reasoningEfforts：已有同 id 模型的档位配置保留
   const legacySave = await app.inject({
     method: 'PUT',

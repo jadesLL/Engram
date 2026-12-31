@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  chatEffortSelectOptions,
+  chatModelEffortForRoute,
   chatModelRouteLabel,
   chatModelSelectOptions,
+  chatModelSupportedEfforts,
   modelChoiceValue,
   normalizeChatModelsPayload,
   parseModelChoiceValue,
@@ -16,11 +19,30 @@ import {
  */
 
 const payload: ChatModelsPayload = {
-  default: { provider: 'deepseek-official', model: 'deepseek-flash' },
+  default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'medium' },
+  defaultReasoningEffort: 'medium',
   options: [
-    { provider: 'deepseek-official', providerLabel: 'DeepSeek', model: 'deepseek-flash', label: 'DeepSeek Flash' },
-    { provider: 'dashscope', providerLabel: 'DashScope', model: 'qwen3.8-omni-flash', label: 'Qwen Omni' },
-    { provider: 'openai', providerLabel: 'OpenAI', model: 'gpt-4o', label: 'GPT-4o' },
+    {
+      provider: 'deepseek-official',
+      providerLabel: 'DeepSeek',
+      model: 'deepseek-flash',
+      label: 'DeepSeek Flash',
+      reasoningEfforts: ['low', 'medium', 'high'],
+    },
+    {
+      provider: 'dashscope',
+      providerLabel: 'DashScope',
+      model: 'qwen3.8-omni-flash',
+      label: 'Qwen Omni',
+      reasoningEfforts: ['low', 'high'],
+    },
+    {
+      provider: 'openai',
+      providerLabel: 'OpenAI',
+      model: 'gpt-4o',
+      label: 'GPT-4o',
+      reasoningEfforts: [],
+    },
   ],
 };
 
@@ -69,9 +91,11 @@ test('响应归一化：坏值跳过、重复去掉、空响应返回 null', () 
     ],
   });
   assert.deepEqual(normalized?.default, { provider: 'deepseek-official', model: 'deepseek-flash' });
+  assert.equal(normalized?.defaultReasoningEffort, 'medium');
   assert.equal(normalized?.options.length, 2);
   assert.equal(normalized?.options[1].providerLabel, 'dashscope');
   assert.equal(normalized?.options[1].label, 'qwen');
+  assert.deepEqual(normalized?.options[0].reasoningEfforts, ['low', 'medium', 'high'], '旧服务端缺字段时兼容全部三档');
 });
 
 test('chatModelRouteLabel：目录里有取目录名，没有就原样', () => {
@@ -80,4 +104,63 @@ test('chatModelRouteLabel：目录里有取目录名，没有就原样', () => {
     'DashScope · Qwen Omni'
   );
   assert.equal(chatModelRouteLabel(payload, { provider: 'local', model: 'x' }), 'local · x');
+});
+
+test('思考强度：按当前模型支持集返回选项与有效档位，未知模型 / 不支持模型隐藏', () => {
+  // 跟随默认：用默认模型的档位，默认强度已给出
+  assert.deepEqual(chatModelSupportedEfforts(payload, null), ['low', 'medium', 'high']);
+  assert.equal(chatModelEffortForRoute(payload, null), 'medium');
+
+  // 显式模型：只列该模型声明支持的档位
+  const qwen = { provider: 'dashscope', model: 'qwen3.8-omni-flash' };
+  assert.deepEqual(chatModelSupportedEfforts(payload, qwen), ['low', 'high']);
+  assert.equal(chatModelEffortForRoute(payload, { ...qwen, reasoningEffort: 'high' }), 'high');
+  // 会话未指定强度时按控制台默认强度（medium）回落，模型不支持中档则落到低档
+  assert.equal(chatModelEffortForRoute(payload, qwen), 'low');
+  assert.equal(chatModelEffortForRoute(payload, { ...qwen, reasoningEffort: 'medium' }), 'low');
+
+  // 模型显式不支持任何档位 / 不在目录里：不展示强度控件
+  const gpt = { provider: 'openai', model: 'gpt-4o' };
+  assert.deepEqual(chatModelSupportedEfforts(payload, gpt), []);
+  assert.equal(chatModelEffortForRoute(payload, { ...gpt, reasoningEffort: 'high' }), undefined);
+  assert.deepEqual(chatModelSupportedEfforts(payload, { provider: 'local', model: 'gone' }), []);
+  assert.equal(chatModelEffortForRoute(payload, { provider: 'local', model: 'gone' }), undefined);
+
+  // 下拉选项标签
+  assert.deepEqual(chatEffortSelectOptions(payload, qwen), [
+    { value: 'low', label: '思考：低' },
+    { value: 'high', label: '思考：高' },
+  ]);
+  assert.deepEqual(chatEffortSelectOptions(payload, gpt), []);
+  assert.deepEqual(chatEffortSelectOptions(null, null), []);
+});
+
+test('normalizeChatModelsPayload：保留会话强度、默认强度与各模型支持集，兼容旧服务端字段缺失', () => {
+  const normalized = normalizeChatModelsPayload({
+    default: { provider: 'dashscope', model: 'qwen', reasoningEffort: 'high' },
+    defaultReasoningEffort: 'low',
+    options: [
+      { provider: 'dashscope', model: 'qwen', reasoningEfforts: ['low', 'high'] },
+      { provider: 'legacy', model: 'old' },
+      { provider: 'off', model: 'none', reasoningEfforts: false },
+      { provider: 'bad', model: 'x', reasoningEfforts: ['high', 'bogus'] },
+    ],
+  });
+  assert.deepEqual(normalized?.default, { provider: 'dashscope', model: 'qwen', reasoningEffort: 'high' });
+  assert.equal(normalized?.defaultReasoningEffort, 'low');
+  assert.deepEqual(normalized?.options.map((item) => item.reasoningEfforts), [
+    ['low', 'high'],
+    ['low', 'medium', 'high'],
+    [],
+    ['high'],
+  ]);
+
+  // 旧服务端只有 default {provider, model} 且无任何新字段：仍能安全使用（默认强度中、模型全三档）
+  const legacy = normalizeChatModelsPayload({
+    default: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    options: [{ provider: 'deepseek-official', model: 'deepseek-flash' }],
+  });
+  assert.equal(legacy?.default?.reasoningEffort, undefined);
+  assert.equal(legacy?.defaultReasoningEffort, 'medium');
+  assert.deepEqual(legacy?.options[0].reasoningEfforts, ['low', 'medium', 'high']);
 });
