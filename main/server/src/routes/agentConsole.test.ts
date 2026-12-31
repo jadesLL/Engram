@@ -222,6 +222,116 @@ test('默认模型思考强度：未配置默认中，低/中/高可保存并透
   assert.equal(restored.json().default.reasoningEffort, 'medium');
 });
 
+test('每模型思考强度：读写归一化、默认档位按支持集回落、空支持集不发送参数', async () => {
+  const { resolveNativeModelEndpoint } = await import('../assistant/nativeConfig.js');
+  const added = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/providers/effort-support-test',
+    headers: authHeaders(),
+    payload: {
+      displayName: '思考强度测试',
+      api: 'openai-completions',
+      baseURL: 'https://effort.example/v1',
+      apiKey: 'sk-effort-test',
+      models: [
+        { id: 'only-high', name: '仅高档', contextWindow: 128000, maxTokens: 8192, reasoningEfforts: { high: 'high' }, input: ['text'] },
+        { id: 'no-thinking', name: '无档位', reasoningEfforts: false, input: ['text'] },
+        { id: 'alias-levels', name: '别名档位', reasoningEfforts: { minimal: 'low', xhigh: 'max' }, input: ['text'] },
+      ],
+    },
+  });
+  assert.equal(added.statusCode, 200);
+  const provider = added.json().customProviders.find((p: any) => p.id === 'effort-support-test');
+  assert.deepEqual(provider.models.find((m: any) => m.id === 'only-high').reasoningEfforts, { high: 'high' });
+  assert.deepEqual(provider.models.find((m: any) => m.id === 'no-thinking').reasoningEfforts, {}, 'DSH false 读回显式空集合');
+  assert.deepEqual(
+    provider.models.find((m: any) => m.id === 'alias-levels').reasoningEfforts,
+    { low: 'low', high: 'high' },
+    '旧版 minimal / xhigh 别名归一化到低 / 高',
+  );
+
+  // 仅支持高：请求中默认「中」时保存为高，端点也解析为高
+  const onlyHigh = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/default',
+    headers: authHeaders(),
+    payload: { provider: 'effort-support-test', model: 'only-high', reasoningEffort: 'medium' },
+  });
+  assert.equal(onlyHigh.json().default.reasoningEffort, 'high');
+  assert.equal(resolveNativeModelEndpoint()?.model, 'only-high');
+  assert.equal(resolveNativeModelEndpoint()?.reasoningEffort, 'high');
+
+  // 显式空支持集：不向该模型发送思考强度参数
+  await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/default',
+    headers: authHeaders(),
+    payload: { provider: 'effort-support-test', model: 'no-thinking', reasoningEffort: 'high' },
+  });
+  const noThinkingEndpoint = resolveNativeModelEndpoint();
+  assert.equal(noThinkingEndpoint?.model, 'no-thinking');
+  assert.equal(noThinkingEndpoint?.reasoningEffort, undefined, '模型不支持任何档位时端点不携带思考强度');
+
+  // 仅支持低/高、期望中：回落到低（不超过期望的最高支持档）
+  const aliasLevels = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/default',
+    headers: authHeaders(),
+    payload: { provider: 'effort-support-test', model: 'alias-levels', reasoningEffort: 'medium' },
+  });
+  assert.equal(aliasLevels.json().default.reasoningEffort, 'low');
+  assert.equal(resolveNativeModelEndpoint()?.reasoningEffort, 'low');
+
+  // 旧客户端省略 reasoningEfforts：已有同 id 模型的档位配置保留
+  const legacySave = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/providers/effort-support-test',
+    headers: authHeaders(),
+    payload: {
+      displayName: '思考强度测试',
+      api: 'openai-completions',
+      baseURL: 'https://effort.example/v1',
+      models: [{ id: 'only-high', name: '仅高档', input: ['text'] }],
+    },
+  });
+  assert.equal(legacySave.statusCode, 200);
+  const legacyModel = legacySave.json().customProviders
+    .find((p: any) => p.id === 'effort-support-test')
+    .models.find((m: any) => m.id === 'only-high');
+  assert.deepEqual(legacyModel.reasoningEfforts, { high: 'high' }, '旧客户端省略字段不能清掉已配置的档位');
+
+  // 显式传空对象：清除该模型的支持档位
+  const cleared = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/providers/effort-support-test',
+    headers: authHeaders(),
+    payload: {
+      displayName: '思考强度测试',
+      api: 'openai-completions',
+      baseURL: 'https://effort.example/v1',
+      models: [{ id: 'only-high', name: '仅高档', reasoningEfforts: {}, input: ['text'] }],
+    },
+  });
+  assert.equal(cleared.statusCode, 200);
+  assert.deepEqual(
+    cleared.json().customProviders.find((p: any) => p.id === 'effort-support-test').models[0].reasoningEfforts,
+    {},
+  );
+
+  // 恢复默认模型并清理测试提供商
+  await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/default',
+    headers: authHeaders(),
+    payload: { provider: 'deepseek-official', model: 'deepseek-chat', reasoningEffort: 'medium' },
+  });
+  await app.inject({
+    method: 'DELETE',
+    url: '/api/agent-console/models/providers/effort-support-test',
+    headers: authHeaders(),
+  });
+});
+
 test('agent-loop 配置：默认上下文 1M、默认最大输出 128K，支持带 K / M 单位的输入', async () => {
   const { getNativeRuntimeSettings } = await import('../assistant/nativeConfig.js');
   const defaults = getNativeRuntimeSettings();
@@ -422,4 +532,51 @@ test('提供商级同步开关：接口返回/保存 sync；默认模型保持�
   });
   assert.equal(legacy.statusCode, 200);
   assert.equal(legacy.json().customProviders.find((provider: any) => provider.id === 'toggle-test')?.sync, false);
+});
+
+test('官方模型目录的思考强度支持集：归一化、旧客户端保留与显式清空', async () => {
+  const before = await app.inject({ method: 'GET', url: '/api/agent-console/models', headers: authHeaders() });
+  const beforeModels = before.json().official.models;
+  assert.ok(beforeModels.length >= 2);
+  const updatedModels = beforeModels.map((model: any, index: number) => (
+    index === 0 ? { ...model, reasoningEfforts: { minimal: 'low', xhigh: 'max' } } : model
+  ));
+  const updated = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/official',
+    headers: authHeaders(),
+    payload: { models: updatedModels },
+  });
+  assert.equal(updated.statusCode, 200);
+  assert.deepEqual(updated.json().official.models[0].reasoningEfforts, { low: 'low', high: 'high' });
+
+  const strippedModels = updated.json().official.models.map((model: any) => {
+    const rest = { ...model };
+    delete rest.reasoningEfforts;
+    return rest;
+  });
+  const legacy = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/official',
+    headers: authHeaders(),
+    payload: { models: strippedModels },
+  });
+  assert.equal(legacy.statusCode, 200);
+  assert.deepEqual(
+    legacy.json().official.models[0].reasoningEfforts,
+    { low: 'low', high: 'high' },
+    '省略 reasoningEfforts 时保留模型原有支持档位',
+  );
+
+  const clearedModels = strippedModels.map((model: any, index: number) => (
+    index === 0 ? { ...model, reasoningEfforts: {} } : model
+  ));
+  const cleared = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/official',
+    headers: authHeaders(),
+    payload: { models: clearedModels },
+  });
+  assert.equal(cleared.statusCode, 200);
+  assert.deepEqual(cleared.json().official.models[0].reasoningEfforts, {});
 });

@@ -11,6 +11,7 @@ import {
   getNativeModelsConfig,
   getNativeRuntimeSettings,
   getNativeWebSearchConfig,
+  modelReasoningEffortsForRoute,
   NATIVE_ENGINE_VERSION,
   OFFICIAL_BASE_URL,
   OFFICIAL_PROVIDER_ID,
@@ -27,7 +28,12 @@ import { DEFAULT_OFFICIAL_INPUT_MODALITIES, normalizeInputModalities } from '../
 import { OFFICIAL_PROVIDER_SCOPE, officialKeyRef } from '../lib/agentModelConfig.js';
 import { modelKeyRef } from '../lib/videoModel.js';
 import { MAX_TOKEN_LIMIT, parseTokenLimit } from '../lib/tokenLimits.js';
-import { effectiveReasoningEffort } from '../lib/reasoningEffort.js';
+import {
+  effectiveReasoningEffort,
+  normalizeModelReasoningEfforts,
+  resolveModelReasoningEffort,
+  type ModelReasoningEfforts,
+} from '../lib/reasoningEffort.js';
 import { markAgentProviderDeleted, mirrorAgentModelConfig, recordProviderSyncChange } from '../sync/agentModelSync.js';
 
 /**
@@ -46,6 +52,21 @@ const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 function positiveTokenLimit(value: unknown): number | undefined {
   const parsed = parseTokenLimit(value);
   return parsed == null ? undefined : Math.min(parsed, MAX_TOKEN_LIMIT);
+}
+
+/** 保存模型时：请求里带了 reasoningEfforts 就按它（包括空对象显式关闭），没带则沿用同 id 旧配置 */
+function preservedOrIncomingReasoningEfforts(
+  incoming: { reasoningEfforts?: unknown },
+  existing: { reasoningEfforts?: ModelReasoningEfforts } | undefined,
+): ModelReasoningEfforts | undefined {
+  if (Object.prototype.hasOwnProperty.call(incoming, 'reasoningEfforts')) {
+    const normalized = normalizeModelReasoningEfforts(incoming.reasoningEfforts);
+    if (normalized !== undefined) return normalized;
+  }
+  if (existing?.reasoningEfforts !== undefined) {
+    return normalizeModelReasoningEfforts(existing.reasoningEfforts);
+  }
+  return undefined;
 }
 
 let configRevision = 1;
@@ -76,6 +97,10 @@ function nativeStatusPayload(origin = '') {
 function modelsPayload() {
   const cfg = getNativeModelsConfig();
   const def = effectiveDefaultRoute();
+  const defaultReasoningEffort = resolveModelReasoningEffort(
+    modelReasoningEffortsForRoute(cfg, def.provider, def.model),
+    cfg.default.reasoningEffort,
+  ) ?? effectiveReasoningEffort(cfg.default.reasoningEffort);
   const officialRef = officialKeyRef(cfg.official);
   const officialKeyConfigured = Boolean((cfg.keys[officialRef] || process.env[officialRef] || process.env.DEEPSEEK_API_KEY || '').trim());
 
@@ -83,6 +108,7 @@ function modelsPayload() {
     id: m.id,
     name: m.name || m.id,
     ...(typeof m.contextWindow === 'number' ? { contextWindow: m.contextWindow } : {}),
+    ...(m.reasoningEfforts !== undefined ? { reasoningEfforts: m.reasoningEfforts } : {}),
     inputModalities: normalizeInputModalities(m.inputModalities, ['text']),
   }));
 
@@ -100,6 +126,7 @@ function modelsPayload() {
         name: m.name || m.id,
         ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
         ...(typeof m.maxTokens === 'number' && m.maxTokens > 0 ? { maxTokens: m.maxTokens } : {}),
+        ...(m.reasoningEfforts !== undefined ? { reasoningEfforts: m.reasoningEfforts } : {}),
         ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
       })),
       sync: p.sync !== false,
@@ -131,7 +158,7 @@ function modelsPayload() {
     default: {
       provider: def.provider,
       model: def.model,
-      reasoningEffort: effectiveReasoningEffort(cfg.default.reasoningEffort),
+      reasoningEffort: defaultReasoningEffort,
       revision: configRevision,
       providerOptions,
       modelOptions,
@@ -450,7 +477,10 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'provider 与 model 不能为空' });
     }
     const cfg = getNativeModelsConfig();
-    const effort = effectiveReasoningEffort(body.reasoningEffort);
+    const effort = resolveModelReasoningEffort(
+      modelReasoningEffortsForRoute(cfg, provider, model),
+      body.reasoningEffort,
+    ) ?? effectiveReasoningEffort(body.reasoningEffort);
     cfg.default = {
       provider,
       model,
@@ -493,14 +523,20 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
     }
 
     if (Array.isArray(body.models)) {
+      const previousById = new Map((cfg.official.models || []).map((model) => [model.id, model]));
       const cleaned = body.models
         .filter((m: any) => m && typeof m.id === 'string' && m.id.trim())
-        .map((m: any) => ({
-          id: m.id.trim(),
-          name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : m.id.trim(),
-          ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
-          inputModalities: normalizeInputModalities(m.inputModalities, DEFAULT_OFFICIAL_INPUT_MODALITIES),
-        }));
+        .map((m: any) => {
+          const id = m.id.trim();
+          const reasoningEfforts = preservedOrIncomingReasoningEfforts(m, previousById.get(id));
+          return {
+            id,
+            name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : id,
+            ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
+            ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+            inputModalities: normalizeInputModalities(m.inputModalities, DEFAULT_OFFICIAL_INPUT_MODALITIES),
+          };
+        });
       if (cleaned.length > 0) cfg.official.models = cleaned;
     }
     if (typeof body.sync === 'boolean') {
@@ -542,17 +578,21 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
     const existing = cfg.providers[id];
     const wasSynced = existing ? existing.sync !== false : true;
     const apiKeyEnv = existing?.apiKeyEnv || modelKeyRef(id);
+    const previousById = new Map((existing?.models ?? []).map((model) => [model.id, model]));
     const models = Array.isArray(body.models)
       ? body.models
           .filter((m: any) => m && typeof m.id === 'string' && m.id.trim())
           .map((m: any) => {
+            const modelId = m.id.trim();
             const contextWindow = positiveTokenLimit(m.contextWindow);
             const maxTokens = positiveTokenLimit(m.maxTokens);
+            const reasoningEfforts = preservedOrIncomingReasoningEfforts(m, previousById.get(modelId));
             return {
-              id: m.id.trim(),
-              name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : m.id.trim(),
+              id: modelId,
+              name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : modelId,
               ...(contextWindow != null ? { contextWindow } : {}),
               ...(maxTokens != null ? { maxTokens } : {}),
+              ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
               ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
             };
           })

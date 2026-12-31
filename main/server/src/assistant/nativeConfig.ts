@@ -22,7 +22,14 @@ import {
   parseTokenLimit,
 } from '../lib/tokenLimits.js';
 import { inferVideoSupport, normalizeInputModalities } from './modelCapabilities.js';
-import { effectiveReasoningEffort, normalizeReasoningEffort } from '../lib/reasoningEffort.js';
+import {
+  effectiveReasoningEffort,
+  normalizeModelReasoningEfforts,
+  normalizeReasoningEffort,
+  resolveModelReasoningEffort,
+  supportedModelReasoningEfforts,
+  type ReasoningEffortLevel,
+} from '../lib/reasoningEffort.js';
 
 /**
  * Engram 原生内置 Agent 的统一配置真源（存于 SQLite settings 表）。
@@ -246,12 +253,16 @@ function normalizeNativeModels(input: SyncedAgentModelConfig | null | undefined)
   // 显式空数组（官方提供商被取消同步并被远端墓碑移除）要保留为空，不能回填默认模型，
   // 否则下一次镜像会把刚移除的官方模型重新同步出去。
   const officialModels = Array.isArray(input.official?.models)
-    ? input.official.models.map((item) => ({
-        id: item.id,
-        ...(item.name ? { name: item.name } : {}),
-        ...(typeof item.contextWindow === 'number' && item.contextWindow > 0 ? { contextWindow: item.contextWindow } : {}),
-        inputModalities: normalizeInputModalities(item.inputModalities, ['text']),
-      }))
+    ? input.official.models.map((item) => {
+        const reasoningEfforts = normalizeModelReasoningEfforts(item.reasoningEfforts);
+        return {
+          id: item.id,
+          ...(item.name ? { name: item.name } : {}),
+          ...(typeof item.contextWindow === 'number' && item.contextWindow > 0 ? { contextWindow: item.contextWindow } : {}),
+          ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+          inputModalities: normalizeInputModalities(item.inputModalities, ['text']),
+        };
+      })
     : base.official.models;
 
   const official: SyncedOfficialConfig = {
@@ -278,13 +289,17 @@ function normalizeNativeModels(input: SyncedAgentModelConfig | null | undefined)
       models: Array.isArray(provider.models)
         ? provider.models
             .filter((m) => m && typeof m.id === 'string' && m.id.trim())
-            .map((m) => ({
-              id: m.id.trim(),
-              ...(m.name ? { name: m.name.trim() } : {}),
-              ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
-              ...(typeof m.maxTokens === 'number' && m.maxTokens > 0 ? { maxTokens: Math.round(m.maxTokens) } : {}),
-              ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
-            }))
+            .map((m) => {
+              const reasoningEfforts = normalizeModelReasoningEfforts(m.reasoningEfforts);
+              return {
+                id: m.id.trim(),
+                ...(m.name ? { name: m.name.trim() } : {}),
+                ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
+                ...(typeof m.maxTokens === 'number' && m.maxTokens > 0 ? { maxTokens: Math.round(m.maxTokens) } : {}),
+                ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+                ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
+              };
+            })
         : [],
       ...(provider.sync === false ? { sync: false } : {}),
     };
@@ -537,7 +552,7 @@ function resolveForProvider(
   providerId: string,
   modelId: string,
   env: NodeJS.ProcessEnv,
-  reasoningEffort?: string,
+  desiredReasoningEffort?: string,
 ): ResolvedAgentEndpoint | null {
   const isOfficial = providerId === OFFICIAL_PROVIDER_ID || providerId === 'deepseek';
   if (isOfficial) {
@@ -549,6 +564,10 @@ function resolveForProvider(
     const meta = officialModels.find((m) => m.id === pickedId);
     const modalities = meta?.inputModalities || ['text'];
     const baseUrl = (models.official.baseURL || env.DEEPSEEK_BASE_URL || OFFICIAL_BASE_URL).trim();
+    const reasoningEffort = resolveModelReasoningEffort(
+      supportedModelReasoningEfforts(meta?.reasoningEfforts),
+      desiredReasoningEffort,
+    );
     return {
       provider: OFFICIAL_PROVIDER_ID,
       providerLabel: 'DeepSeek',
@@ -580,6 +599,10 @@ function resolveForProvider(
   const supportsVideo = Array.isArray(meta?.input) && meta.input.length > 0
     ? meta.input.includes('video')
     : inferVideoSupport(pickedId, meta?.name);
+  const reasoningEffort = resolveModelReasoningEffort(
+    supportedModelReasoningEfforts(meta?.reasoningEfforts),
+    desiredReasoningEffort,
+  );
   return {
     provider: providerId,
     providerLabel: provider.displayName || providerId,
@@ -594,6 +617,25 @@ function resolveForProvider(
     supportsVideo,
     ...(reasoningEffort ? { reasoningEffort } : {}),
   };
+}
+
+/** 某个模型路由声明支持哪些思考强度；未声明时按旧配置兼容全部三档 */
+export function modelReasoningEffortsForRoute(
+  models: SyncedAgentModelConfig,
+  providerId: string,
+  modelId: string,
+): ReasoningEffortLevel[] {
+  if (providerId === OFFICIAL_PROVIDER_ID || providerId === 'deepseek') {
+    const officialModels = models.official.models || DEFAULT_OFFICIAL_MODELS;
+    const pickedId = modelId || officialModels[0]?.id || DEFAULT_OFFICIAL_MODEL;
+    const meta = officialModels.find((m) => m.id === pickedId);
+    return supportedModelReasoningEfforts(meta?.reasoningEfforts);
+  }
+  const provider = models.providers[providerId];
+  if (!provider) return supportedModelReasoningEfforts(undefined);
+  const pickedId = modelId || provider.models[0]?.id || '';
+  const meta = provider.models.find((m) => m.id === pickedId);
+  return supportedModelReasoningEfforts(meta?.reasoningEfforts);
 }
 
 /**

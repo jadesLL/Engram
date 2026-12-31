@@ -13,6 +13,11 @@ import {
   unquoteScalar,
   type DshProviderModel,
 } from './videoModel.js';
+import {
+  cloneModelReasoningEfforts,
+  normalizeModelReasoningEfforts,
+  type ModelReasoningEfforts,
+} from './reasoningEffort.js';
 
 /**
  * 内置 Agent 模型配置的读取 / 合并 / 写回（多端同步 `agent_model_config` 的数据面）。
@@ -49,6 +54,8 @@ export interface SyncedProviderModel {
   contextWindow?: number;
   /** 单模型最大输出 token；缺省 = 由运行时默认值（8192）兜底 */
   maxTokens?: number;
+  /** 模型支持的思考强度档位（DSH reasoningEfforts 形状）；缺省 = 沿用全部三档 */
+  reasoningEfforts?: ModelReasoningEfforts;
   /** pi-ai 的输入能力字段名是 input（缺省表示继承提供商默认） */
   input?: string[];
 }
@@ -71,6 +78,8 @@ export interface SyncedOfficialModel {
   id: string;
   name?: string;
   contextWindow?: number;
+  /** 模型支持的思考强度档位（DSH reasoningEfforts 形状）；缺省 = 沿用全部三档 */
+  reasoningEfforts?: ModelReasoningEfforts;
   inputModalities?: string[];
 }
 
@@ -290,16 +299,20 @@ function readOfficialConfig(patchText: string): SyncedOfficialConfig {
     } else if (field.key === 'models') {
       // models 的序列项缩进与字段相同：条目级 end 只到第一条 '-'，必须用序列范围
       const models = readModelSequence(lines, { ...field, end: sequenceEnd(lines, field.line, config.end, indent) });
-      if (models.length) out.models = models.map((model) => ({
-        id: model.id,
-        ...(model.name ? { name: model.name } : {}),
-        ...(typeof model.contextWindow === 'number' ? { contextWindow: model.contextWindow } : {}),
-        ...(model.inputModalities?.length
-          ? { inputModalities: model.inputModalities }
-          : model.input?.length
-            ? { inputModalities: model.input }
-            : {}),
-      }));
+      if (models.length) out.models = models.map((model) => {
+        const reasoningEfforts = normalizeModelReasoningEfforts(model.reasoningEfforts);
+        return {
+          id: model.id,
+          ...(model.name ? { name: model.name } : {}),
+          ...(typeof model.contextWindow === 'number' ? { contextWindow: model.contextWindow } : {}),
+          ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+          ...(model.inputModalities?.length
+            ? { inputModalities: model.inputModalities }
+            : model.input?.length
+              ? { inputModalities: model.input }
+              : {}),
+        };
+      });
     }
   }
   return out;
@@ -355,6 +368,30 @@ function readModelSequence(lines: string[], entry: MappingEntry): DshProviderMod
           pendingList = 'inputModalities';
         }
       }
+    } else if (key === 'reasoningEfforts') {
+      pendingList = null;
+      const trimmedRaw = raw.trim();
+      if (!trimmedRaw) {
+        const mapping: Record<string, string> = {};
+        let cursor = index + 1;
+        const fieldIndent = indentOf(line);
+        while (cursor < entry.end) {
+          const mapLine = lines[cursor];
+          if (isSkippable(mapLine)) {
+            cursor += 1;
+            continue;
+          }
+          if (indentOf(mapLine) <= fieldIndent) break;
+          const pair = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(mapLine.trim());
+          if (pair) mapping[pair[1]] = unquoteScalar(pair[2]);
+          cursor += 1;
+        }
+        last.reasoningEfforts = mapping;
+        index = cursor - 1;
+        continue;
+      }
+      const scalar = unquoteScalar(trimmedRaw);
+      if (scalar === 'false' || trimmedRaw === '{}') last.reasoningEfforts = {};
     }
   }
   return models;
@@ -398,13 +435,17 @@ export function readAgentModelConfig(home: string): SyncedAgentModelConfig {
       ...(provider.api ? { api: provider.api } : {}),
       ...(provider.baseURL ? { baseURL: provider.baseURL } : {}),
       ...(provider.apiKeyEnv ? { apiKeyEnv: provider.apiKeyEnv } : {}),
-      models: provider.models.map((model) => ({
-        id: model.id,
-        ...(model.name ? { name: model.name } : {}),
-        ...(typeof model.contextWindow === 'number' ? { contextWindow: model.contextWindow } : {}),
-        ...(typeof model.maxTokens === 'number' && model.maxTokens > 0 ? { maxTokens: model.maxTokens } : {}),
-        ...(model.input?.length ? { input: [...model.input] } : {}),
-      })),
+      models: provider.models.map((model) => {
+        const reasoningEfforts = normalizeModelReasoningEfforts(model.reasoningEfforts);
+        return {
+          id: model.id,
+          ...(model.name ? { name: model.name } : {}),
+          ...(typeof model.contextWindow === 'number' ? { contextWindow: model.contextWindow } : {}),
+          ...(typeof model.maxTokens === 'number' && model.maxTokens > 0 ? { maxTokens: model.maxTokens } : {}),
+          ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+          ...(model.input?.length ? { input: [...model.input] } : {}),
+        };
+      }),
     };
   }
   const official = readOfficialConfig(patchText);
@@ -442,6 +483,7 @@ function normalizeProvider(id: string, raw: Record<string, unknown>): SyncedProv
       const input = Array.isArray(item.input)
         ? item.input.filter((value): value is string => typeof value === 'string' && value.length > 0)
         : undefined;
+      const reasoningEfforts = normalizeModelReasoningEfforts(item.reasoningEfforts);
       models.push({
         id: modelId,
         ...(trimmedText(item.name) ? { name: trimmedText(item.name) } : {}),
@@ -451,6 +493,7 @@ function normalizeProvider(id: string, raw: Record<string, unknown>): SyncedProv
         ...(typeof item.maxTokens === 'number' && Number.isFinite(item.maxTokens) && item.maxTokens > 0
           ? { maxTokens: Math.round(item.maxTokens) }
           : {}),
+        ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
         ...(input?.length ? { input } : {}),
       });
     }
@@ -486,12 +529,14 @@ function normalizeOfficial(raw: Record<string, unknown>): SyncedOfficialConfig {
       const inputModalities = Array.isArray(item.inputModalities)
         ? item.inputModalities.filter((value): value is string => typeof value === 'string' && value.length > 0)
         : undefined;
+      const reasoningEfforts = normalizeModelReasoningEfforts(item.reasoningEfforts);
       models.push({
         id: modelId,
         ...(trimmedText(item.name) ? { name: trimmedText(item.name) } : {}),
         ...(typeof item.contextWindow === 'number' && Number.isFinite(item.contextWindow) && item.contextWindow > 0
           ? { contextWindow: item.contextWindow }
           : {}),
+        ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
         ...(inputModalities?.length ? { inputModalities } : {}),
       });
     }
@@ -553,11 +598,19 @@ export function parseAgentModelConfig(raw: string | null | undefined): SyncedAge
   }
 }
 
+function cloneModelReasoningEffortsField(
+  model: { reasoningEfforts?: ModelReasoningEfforts },
+): { reasoningEfforts?: ModelReasoningEfforts } {
+  const reasoningEfforts = cloneModelReasoningEfforts(model.reasoningEfforts);
+  return reasoningEfforts !== undefined ? { reasoningEfforts } : {};
+}
+
 function cloneProvider(provider: SyncedProviderConfig): SyncedProviderConfig {
   return {
     ...provider,
     models: provider.models.map((model) => ({
       ...model,
+      ...cloneModelReasoningEffortsField(model),
       ...(model.input ? { input: [...model.input] } : {}),
     })),
   };
@@ -569,7 +622,7 @@ function mergeProvider(local: SyncedProviderConfig, remote: SyncedProviderConfig
   if (remote.api !== undefined) merged.api = remote.api;
   if (remote.baseURL !== undefined) merged.baseURL = remote.baseURL;
   if (remote.apiKeyEnv !== undefined) merged.apiKeyEnv = remote.apiKeyEnv;
-  if (remote.models.length) merged.models = remote.models.map((model) => ({ ...model }));
+  if (remote.models.length) merged.models = remote.models.map((model) => ({ ...model, ...cloneModelReasoningEffortsField(model) }));
   return merged;
 }
 
@@ -700,6 +753,7 @@ export function mergeAgentModelConfig(
       official.models = remote.official.models.map((model) => ({
         ...model,
         ...(model.inputModalities ? { inputModalities: [...model.inputModalities] } : {}),
+        ...cloneModelReasoningEffortsField(model),
       }));
     }
   } else if (local.official.sync === false) {
@@ -766,7 +820,13 @@ function cloneProviderOfficial(official: SyncedOfficialConfig): SyncedOfficialCo
   return {
     ...official,
     ...(official.models !== undefined
-      ? { models: official.models.map((model) => ({ ...model, ...(model.inputModalities ? { inputModalities: [...model.inputModalities] } : {}) })) }
+      ? {
+          models: official.models.map((model) => ({
+            ...model,
+            ...(model.inputModalities ? { inputModalities: [...model.inputModalities] } : {}),
+            ...cloneModelReasoningEffortsField(model),
+          })),
+        }
       : {}),
   };
 }
@@ -889,6 +949,24 @@ function removeEntryScalar(lines: string[], entryId: string, key: string): strin
   return lines;
 }
 
+/** 把模型的思考强度支持集写成 DSH 兼容的 YAML（空集写 false，未声明不写） */
+function appendModelReasoningEfforts(
+  lines: string[],
+  childIndent: string,
+  model: { reasoningEfforts?: ModelReasoningEfforts },
+): void {
+  if (model.reasoningEfforts === undefined) return;
+  const entries = Object.entries(model.reasoningEfforts);
+  if (!entries.length) {
+    lines.push(childIndent + 'reasoningEfforts: false');
+    return;
+  }
+  lines.push(childIndent + 'reasoningEfforts:');
+  for (const [level, wire] of entries) {
+    lines.push(childIndent + '  ' + level + ': ' + yamlScalar(wire));
+  }
+}
+
 /** 设置条目 config 里的 models: 序列 */
 function setEntryModels(
   lines: string[],
@@ -910,6 +988,7 @@ function setEntryModels(
     if (typeof model.contextWindow === 'number' && model.contextWindow > 0) {
       serialized.push(childIndent + 'contextWindow: ' + model.contextWindow);
     }
+    appendModelReasoningEfforts(serialized, childIndent, model);
     const list = listKey === 'input'
       ? (model as SyncedProviderModel).input
       : (model as SyncedOfficialModel).inputModalities;
@@ -1005,6 +1084,7 @@ function setProviderModels(lines: string[], providerId: string, models: SyncedPr
     if (typeof model.maxTokens === 'number' && model.maxTokens > 0) {
       serialized.push(childIndent + 'maxTokens: ' + model.maxTokens);
     }
+    appendModelReasoningEfforts(serialized, childIndent, model);
     if (model.input?.length) {
       serialized.push(childIndent + 'input:');
       for (const item of model.input) serialized.push(childIndent + '- ' + yamlScalar(item));
@@ -1067,6 +1147,7 @@ function serializeProviderBlock(providerId: string, provider: SyncedProviderConf
       if (typeof model.maxTokens === 'number' && model.maxTokens > 0) {
         lines.push(childIndent + 'maxTokens: ' + model.maxTokens);
       }
+      appendModelReasoningEfforts(lines, childIndent, model);
       if (model.input?.length) {
         lines.push(childIndent + 'input:');
         for (const item of model.input) lines.push(childIndent + '- ' + yamlScalar(item));
