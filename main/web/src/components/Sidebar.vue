@@ -96,7 +96,7 @@
         </div>
       </div>
 
-      <!-- 方案 B：顶部分类横向标签（自动折行不裁切），消灭树状多级缩进 -->
+      <!-- 方案 B：顶部分类单行五等分（不再折行；极窄侧栏把「原始资料」简称「资料」），消灭树状多级缩进 -->
       <div v-if="!historyMode" class="dir-tabs" role="tablist" aria-label="知识库分类">
         <button
           v-for="tab in dirTabs"
@@ -109,13 +109,17 @@
           type="button"
           role="tab"
           :aria-selected="activeCat === tab.key"
+          :aria-label="`${tab.label}，${tab.count} 项`"
           @click="selectCategory(tab.key)"
           @contextmenu="tab.key !== 'all' && onDirectoryContextMenu($event, directoryPath(tab.key))"
           @dragover="tab.key === 'concept' && onDragOverSub($event, 'concept')"
           @dragleave="tab.key === 'concept' && onDragLeave('concept')"
           @drop.prevent="tab.key === 'concept' && onDropToType('concept')"
         >
-          <span>{{ tab.label }}</span>
+          <span class="dir-tab-label">
+            <span class="dir-tab-label-full">{{ tab.label }}</span>
+            <span class="dir-tab-label-short">{{ tab.shortLabel }}</span>
+          </span>
           <span class="dir-tab-count">{{ tab.count }}</span>
         </button>
       </div>
@@ -1287,12 +1291,12 @@ const totalDirCount = computed(
     + (archivedGroup.value?.visibleCount || 0)
 );
 
-const dirTabs = computed<Array<{ key: DirCategoryKey; label: string; count: number }>>(() => [
-  { key: 'all', label: '全部', count: totalDirCount.value },
-  { key: 'concept', label: '概念', count: conceptGroup.value?.visibleCount || 0 },
-  { key: 'entity', label: '实体', count: entityGroup.value?.visibleCount || 0 },
-  { key: 'raw', label: '原始资料', count: visibleRawTotal.value },
-  { key: 'archived', label: '归档', count: archivedGroup.value?.visibleCount || 0 },
+const dirTabs = computed<Array<{ key: DirCategoryKey; label: string; shortLabel: string; count: number }>>(() => [
+  { key: 'all', label: '全部', shortLabel: '全部', count: totalDirCount.value },
+  { key: 'concept', label: '概念', shortLabel: '概念', count: conceptGroup.value?.visibleCount || 0 },
+  { key: 'entity', label: '实体', shortLabel: '实体', count: entityGroup.value?.visibleCount || 0 },
+  { key: 'raw', label: '原始资料', shortLabel: '资料', count: visibleRawTotal.value },
+  { key: 'archived', label: '归档', shortLabel: '归档', count: archivedGroup.value?.visibleCount || 0 },
 ]);
 
 const activeCatLabel = computed(() => dirTabs.value.find((t) => t.key === activeCat.value)?.label || '全部');
@@ -2096,6 +2100,9 @@ onUnmounted(() => {
   height: 100%;
   min-width: 0;
   color: var(--text);
+  /* 顶部分类轨按侧栏自身宽度分档（用 @container，不按视口宽度新增断点） */
+  container-type: inline-size;
+  container-name: sidebar-nav;
 }
 /* 满窗：窄栏那套（含滚动位置）留在 DOM 里不出声，回来时还是原样 */
 .sidebar-inner.is-full {
@@ -2216,11 +2223,13 @@ onUnmounted(() => {
 
 /* 方案 2（凹槽分段控件）：一级分类放进浅灰凹槽轨道，选中项浮成白底细边小瓷片；
    二级默认透明，仅在选中时铺淡蓝胶囊，避免两层色块同时抢视线。
-   窄侧栏/折叠屏/多位数计数下一律整颗胶囊折行（flex-wrap: wrap + flex 1 1 auto），
+   分类轨固定单行五等分，不再用 flex-wrap 折行（旧实现窄栏会折出「4 + 1」孤儿行，
+   多占约 30px 且「归档 0」被拉满整行）；宽度档位由底部 @container sidebar-nav 按侧栏
+   自身宽度分档：≥358px 完整标签 + 计数，≥318px 完整标签（计数收起），<318px 用「资料」简称。
    不用隐藏滚动条的横向滚动——否则右侧「原始资料 / 归档」会被裁成半截或「原始资」缺字。 */
 .dir-tabs {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   align-items: center;
   gap: 2px;
   margin-top: 8px;
@@ -2231,13 +2240,13 @@ onUnmounted(() => {
 }
 
 .dir-tab {
-  flex: 1 1 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  min-width: 0;
+  gap: 3px;
   min-height: 28px;
-  padding: 5px 8px;
+  padding: 5px 2px;
   border-radius: var(--r-control);
   border: 1px solid transparent;
   background: transparent;
@@ -2270,7 +2279,21 @@ onUnmounted(() => {
   color: var(--accent-text);
 }
 
+.dir-tab-label {
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.dir-tab-label-full {
+  display: none;
+}
+
+.dir-tab-label-short {
+  display: inline;
+}
+
 .dir-tab-count {
+  display: none;
   font-family: var(--font-mono);
   font-size: var(--fs-caption);
   font-variant-numeric: tabular-nums;
@@ -3127,16 +3150,14 @@ onUnmounted(() => {
     height: 40px;
   }
 
-  /* 方案 2 凹槽分段控件：触屏增高触控热区，同时收紧横向内边距，
-     保证「全部 / 概念 / 实体 / 原始资料 / 归档」五个页签在 320px 窄屏一行放得下（不截断） */
+  /* 分类轨单行五等分 + @container 分档：触屏只撑高触控热区；
+     横向内边距、标签简称与计数显隐都由底部的 @container sidebar-nav 统一决定 */
   .dir-tabs {
     gap: 1px;
   }
 
   .dir-tab {
     min-height: 34px;
-    padding: 4px 4px;
-    gap: 1px;
   }
 
   .dir-subpill {
@@ -3233,7 +3254,34 @@ html.native-system-bars .dir-tabs {
 
 html.native-system-bars .dir-tab {
   min-height: 34px;
-  padding: 4px 4px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+/* 分类轨宽度分档（容器查询）：容器是 .sidebar-inner，宽度约等于侧栏外宽减右缘 1px 边框。
+   单行五等分、永不折行：
+   - ≥358px：完整标签 + 计数（flex 按内容宽度分配，原始资料 169 也放得下）
+   - ≥318px：完整标签，计数收起（默认 320px 窄栏仍显示「原始资料」）
+   - <318px：极窄侧栏 / 手机窄抽屉用「资料」简称（与满窗筛选同口径）
+   放在触屏与原生壳兜底规则之后：横向内边距与间距由档位统一，触屏/原生壳只撑热区高度。 */
+.dir-tab {
+  padding: 5px 2px;
+  gap: 3px;
+}
+
+@container sidebar-nav (min-width: 318px) {
+  .dir-tab-label-full { display: inline; }
+  .dir-tab-label-short { display: none; }
+}
+
+@container sidebar-nav (min-width: 338px) {
+  .dir-tab { padding: 5px 4px; }
+}
+
+@container sidebar-nav (min-width: 358px) {
+  .dir-tabs { display: flex; }
+  .dir-tab { flex: 1 1 auto; padding: 5px 5px; }
+  .dir-tab-count { display: inline; }
 }
 
 @media (prefers-reduced-motion: reduce) {

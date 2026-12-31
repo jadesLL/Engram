@@ -91,15 +91,31 @@ test('网页 systemInsets 识别原生移动壳桥并同步读取 CSS px 安全�
   assert.doesNotMatch(harmony, /lastCssWidth/, '鸿蒙桥不再接收视口宽度实参');
 });
 
-test('侧栏顶部分类条不横向裁字：整颗胶囊折行 + 原生桥触屏热区兜底', () => {
+test('侧栏顶部分类条单行五等分：容器查询按侧栏宽度分档，不折行也不裁字', () => {
   const sidebar = readSrc('components/Sidebar.vue');
+  const inner = ruleBody(sidebar, '.sidebar-inner');
+  assert.match(inner, /container-type:\s*inline-size/, '.sidebar-inner 必须声明容器查询（分类轨按侧栏自身宽度分档）');
+  assert.match(inner, /container-name:\s*sidebar-nav/, '.sidebar-inner 缺少 sidebar-nav 容器名');
+
   const tabs = ruleBody(sidebar, '.dir-tabs');
-  assert.match(tabs, /flex-wrap:\s*wrap/, '.dir-tabs 必须允许折行，窄侧栏靠横向滚动会裁掉「原始资料/归档」');
-  assert.doesNotMatch(tabs, /overflow-x:\s*(auto|scroll)/, '.dir-tabs 不得再开横向滚动（隐藏滚动条且 ArkWeb 下不好滑）');
+  assert.match(tabs, /display:\s*grid/, '.dir-tabs 改为单行网格，不再整颗折行');
+  assert.match(tabs, /grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/, '.dir-tabs 必须五等分单行');
+  assert.doesNotMatch(tabs, /flex-wrap:\s*wrap/, '.dir-tabs 不允许折行（宽不足时靠容器查询收计数/简称，不再折出 4+1 孤儿行）');
+  assert.doesNotMatch(tabs, /overflow-x:\s*(auto|scroll)/, '.dir-tabs 不得开横向滚动（隐藏滚动条且 ArkWeb 下不好滑）');
 
   const tab = ruleBody(sidebar, '.dir-tab');
-  assert.match(tab, /flex:\s*1 1 auto/, '.dir-tab 宽度基数应为 auto 并允许整颗换行，不能 0 缩把字挤没');
-  assert.match(tab, /white-space:\s*nowrap/, '单个胶囊内文字不断行（要换就整颗胶囊换行）');
+  assert.match(tab, /justify-content:\s*center/, '.dir-tab 内容居中');
+  assert.match(tab, /white-space:\s*nowrap/, '单个胶囊内文字不断行');
+  assert.doesNotMatch(tab, /flex:\s*1 1 auto/, '.dir-tab 基础态不再靠 flex 基数换行');
+
+  assert.match(sidebar, /@container sidebar-nav \(min-width: 318px\)/, '缺少 ≥318px 完整标签档（默认窄栏保留「原始资料」）');
+  assert.match(sidebar, /@container sidebar-nav \(min-width: 358px\)/, '缺少 ≥358px 完整标签 + 计数档');
+  assert.match(sidebar, /@container sidebar-nav \(min-width: 358px\)[\s\S]{0,260}flex:\s*1 1 auto/, '宽档缺少按内容宽度分配的 flex 布局');
+  assert.match(sidebar, /@container sidebar-nav \(min-width: 358px\)[\s\S]{0,260}\.dir-tab-count\s*\{\s*display:\s*inline/, '宽档未显式放出计数');
+  assert.match(sidebar, /class="dir-tab-label-full">\{\{ tab\.label \}\}/, '缺少完整标签节点');
+  assert.match(sidebar, /class="dir-tab-label-short">\{\{ tab\.shortLabel \}\}/, '缺少极窄简称节点');
+  assert.match(sidebar, /shortLabel:\s*'资料'/, '「原始资料」极窄简称应为「资料」');
+  assert.match(sidebar, /:aria-label="`\$\{tab\.label\}，\$\{tab\.count\} 项`"/, '每个页签要保留原名 + 计数的读屏标签');
 
   assert.match(ruleBody(sidebar, '.sidebar-titlebar'), /flex-wrap:\s*wrap/, '标题栏在窄侧栏/大按钮下应允许换行，不能挤压或截断');
   // 不能用部分 :global 前缀：Vue scoped 可能吞掉后代选择器把样式套到 html 上压塌整页
