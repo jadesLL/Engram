@@ -52,7 +52,7 @@ Engram 原生进程内引擎（assistant/nativeRuntime.ts）
 | GET | `/api/agent-console/status` | 控制台状态；默认确保 dsh web 已启动 |
 | POST | `/api/agent-console/restart` / `stop` | 重启 / 停止后台 dsh 控制台 |
 | GET | `/api/agent-console/models` | 归一化模型视图：默认模型、DeepSeek 官方卡、自定义提供商、可添加的声明式提供商、协议列表 |
-| PUT | `/api/agent-console/models/default` | 保存默认模型（provider/model[/reasoningEffort]，带 expectedRevision） |
+| PUT | `/api/agent-console/models/default` | 保存默认模型（provider/model/reasoningEffort，思考强度 low / medium / high，默认 medium，带 expectedRevision） |
 | PUT | `/api/agent-console/models/official` | 保存 DeepSeek 官方 Key / API 地址 / 模型目录 / 最大输出 token |
 | PUT/DELETE | `/api/agent-console/models/providers/:id` | 新增/编辑/删除第三方或自定义提供商（含密钥与按模型 `contextWindow` / `maxTokens` / `input`） |
 | POST | `/api/agent-console/models/discover` | 拉取可用模型（网关返回 `context_length` / `context_window` / `max_tokens` 等元数据时一并预填） |
@@ -69,6 +69,8 @@ Engram 原生进程内引擎（assistant/nativeRuntime.ts）
 所有写接口都带 `expectedRevision`（读视图里返回），DSH 报修改冲突时 BFF 映射为 409，页面刷新后重试。
 
 **模型的窗口与输出预算**：上下文窗口与最大输出 token 均可按模型单独设置，留空（或填 0）则分别沿用「搜索与工具 → 推理循环与上下文治理」里的「默认上下文窗口」（默认 1M，即 1000000 token）和「默认最大输出 Token」（默认 128K，即 128000 token）；官方 DeepSeek 默认模型目录的上下文窗口同样为 1M。所有 Token 输入框支持纯数字或带 K / M 单位（大小写均可，如 128k、1M、1.5M），保存时换算为整数 token，非法输入会给出提示而不是静默回退默认值；默认上下文窗口的有效范围为 16000–2000000，其余 Token 上限为 10M。两字段在 SQLite 真源（`native_agent_models`）、控制台读写接口、前端归一化与 `agent_model_config` 同步/YAML 解析中全程保留；聊天流式请求在 OpenAI Chat、OpenAI Responses、Anthropic Messages 三种协议下分别用它们作为窗口预算与 `max_tokens` / `max_output_tokens` 默认值。
+
+**思考强度**：内置 Agent 控制台「默认模型 → 思考强度」提供「低 / 中 / 高」三档（对应 `low` / `medium` / `high`，默认「中」）；旧版值 `minimal` → `low`、`xhigh` / `max` → `high`，缺省、`none` / `off` 或非法值统一按「中」生效。读视图始终返回归一化后的三档之一，保存默认模型时写入 SQLite 真源的 `default.reasoningEffort`（默认模型本身仍不随同步下发）。模型请求的映射由流式客户端按协议完成：OpenAI Chat 用 `reasoning_effort`、OpenAI Responses 用 `reasoning.effort`、Anthropic Messages 用 extended thinking 预算；兼容网关不支持对应字段时会自动降级重发。
 
 ## 手机端（Android）：经中枢窄代理远程配置（v1.5.1）
 

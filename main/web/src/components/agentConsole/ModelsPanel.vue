@@ -64,11 +64,20 @@
               empty-text="没有可选模型：先配置提供商"
             />
           </ConsoleField>
+          <ConsoleField label="思考强度" hint="控制模型用于推理的深度：低更快，中均衡（默认），高更深入；不支持的模型或网关会自动降级">
+            <AppSelect
+              id="console-default-reasoning-effort"
+              v-model="defaultEffort"
+              :options="REASONING_EFFORT_OPTIONS"
+              aria-label="思考强度"
+              :disabled="!writable || savingDefault"
+            />
+          </ConsoleField>
           <div class="card-actions">
             <button class="btn primary small" type="button" :disabled="!defaultDirty || !writable || savingDefault" @click="saveDefault">
               {{ savingDefault ? '保存中…' : '保存' }}
             </button>
-            <span class="action-hint">只有改动了提供商或模型才可保存</span>
+            <span class="action-hint">只有改动了提供商、模型或思考强度才可保存</span>
           </div>
         </div>
       </article>
@@ -471,6 +480,12 @@ import {
   splitModelOptions,
 } from '../../lib/agentConsoleUi';
 import { formatTokenLimit, parseTokenLimit, tokenLimitError } from '../../lib/tokenLimit';
+import {
+  DEFAULT_REASONING_EFFORT,
+  REASONING_EFFORT_OPTIONS,
+  normalizeReasoningEffort,
+  type ReasoningEffort,
+} from '../../lib/reasoningEffort';
 
 /**
  * 模型面板：默认模型 + 统一的模型提供商列表（DeepSeek 官方置顶优先推荐 + 自定义提供商）。
@@ -526,6 +541,7 @@ const hasDefaultModel = computed(() => Boolean(data.value.default.provider && da
 
 const defaultProvider = ref('');
 const defaultModel = ref('');
+const defaultEffort = ref<ReasoningEffort>(DEFAULT_REASONING_EFFORT);
 const savingDefault = ref(false);
 
 /** 默认模型的提供商下拉：DeepSeek 官方置顶并标注「推荐」 */
@@ -542,7 +558,10 @@ const defaultProviderOptions = computed<SelectOption[]>(() => {
 
 const defaultModelOptions = computed(() => splitModelOptions(data.value.default.modelOptions, defaultProvider.value));
 const defaultDirty = computed(
-  () => defaultProvider.value !== data.value.default.provider || defaultModel.value !== data.value.default.model,
+  () =>
+    defaultProvider.value !== data.value.default.provider
+    || defaultModel.value !== data.value.default.model
+    || defaultEffort.value !== normalizeReasoningEffort(data.value.default.reasoningEffort),
 );
 
 watch(defaultProvider, (provider) => {
@@ -567,7 +586,7 @@ async function saveDefault(): Promise<void> {
     const next = await putDefaultModel({
       provider,
       model,
-      reasoningEffort: current.default.reasoningEffort ?? undefined,
+      reasoningEffort: defaultEffort.value,
       expectedRevision: current.default.revision,
     });
     emit('saved', normalizeModels(next));
@@ -646,6 +665,7 @@ watch(
     if (!payload) return;
     defaultProvider.value = payload.default.provider;
     defaultModel.value = payload.default.model;
+    defaultEffort.value = normalizeReasoningEffort(payload.default.reasoningEffort);
     const off = payload.official;
     if (off) {
       if (!officialEditorTouched) {
