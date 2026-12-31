@@ -85,6 +85,8 @@ export interface NativeAgentRuntimeSettings {
 export interface AgentModelRoute {
   provider: string;
   model: string;
+  /** 会话级思考强度（低 / 中 / 高）；缺省 = 沿用控制台默认模型的思考强度 */
+  reasoningEffort?: ReasoningEffortLevel;
 }
 
 export interface ResolvedAgentEndpoint {
@@ -646,27 +648,28 @@ export function resolveNativeModelEndpoint(
   env: NodeJS.ProcessEnv = process.env,
 ): ResolvedAgentEndpoint | null {
   const models = getNativeModelsConfig();
-  const effort = effectiveReasoningEffort(models.default?.reasoningEffort);
+  const defaultEffort = effectiveReasoningEffort(models.default?.reasoningEffort);
+  const sessionEffort = normalizeReasoningEffort(route?.reasoningEffort) ?? defaultEffort;
 
   // 1. 会话显式指定模型
   if (route?.provider && route?.model) {
-    const exact = resolveForProvider(models, route.provider, route.model, env, effort);
+    const exact = resolveForProvider(models, route.provider, route.model, env, sessionEffort);
     if (exact) return exact;
   }
 
   // 2. 本机默认模型
   if (models.default?.provider) {
-    const def = resolveForProvider(models, models.default.provider, models.default.model, env, effort);
+    const def = resolveForProvider(models, models.default.provider, models.default.model, env, defaultEffort);
     if (def) return def;
   }
 
   // 3. 官方 DeepSeek
-  const official = resolveForProvider(models, OFFICIAL_PROVIDER_ID, '', env, effort);
+  const official = resolveForProvider(models, OFFICIAL_PROVIDER_ID, '', env, defaultEffort);
   if (official) return official;
 
   // 4. 任意一个有凭据的自定义提供商
   for (const [id, provider] of Object.entries(models.providers)) {
-    const picked = resolveForProvider(models, id, provider.models[0]?.id || '', env, effort);
+    const picked = resolveForProvider(models, id, provider.models[0]?.id || '', env, defaultEffort);
     if (picked) return picked;
   }
 

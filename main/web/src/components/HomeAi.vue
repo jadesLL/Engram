@@ -31,26 +31,44 @@
               />
             </div>
             <div class="ai-composer-foot">
-              <!-- 本对话模型：与聊天抽屉同一份口径；没有控制台能力位时退成静态 Agent 标签 -->
-              <span
-                v-if="modelPickerVisible"
-                class="ai-model"
-                v-tooltip="'本对话使用的模型：切换后下一轮生效；「跟随默认」用内置 Agent 控制台里的默认模型'"
-              >
-                <Icon name="ai" :size="12" />
-                <AppSelect
-                  :model-value="homeModelValue"
-                  :options="homeModelOptions"
-                  variant="mini"
-                  aria-label="本对话模型"
-                  placeholder="默认模型"
-                  :disabled="savingHomeModel"
-                  empty-text="读不到模型列表"
-                  @open="loadChatModels()"
-                  @change="onHomeModelChange"
-                />
-              </span>
-              <span v-else class="ai-chip"><Icon name="ai" :size="12" />{{ agentName || '内置 Agent' }}</span>
+              <!-- 本对话模型与思考强度：与聊天抽屉同一份口径；没有控制台能力位时退成静态 Agent 标签 -->
+              <template v-if="modelPickerVisible">
+                <span
+                  class="ai-model"
+                  v-tooltip="'本对话使用的模型：切换后下一轮生效；「跟随默认」用内置 Agent 控制台里的默认模型'"
+                >
+                  <Icon name="ai" :size="12" />
+                  <AppSelect
+                    :model-value="homeModelValue"
+                    :options="homeModelOptions"
+                    variant="mini"
+                    aria-label="本对话模型"
+                    placeholder="默认模型"
+                    :disabled="savingHomeModel || savingHomeEffort"
+                    empty-text="读不到模型列表"
+                    @open="loadChatModels()"
+                    @change="onHomeModelChange"
+                  />
+                </span>
+                <span
+                  v-if="homeEffortOptions.length"
+                  class="ai-model ai-effort"
+                  v-tooltip="'本对话的思考强度：低更快、中均衡、高更深入；只列出当前模型支持的档位，切换后下一轮生效'"
+                >
+                  <AppSelect
+                    :model-value="homeEffortValue"
+                    :options="homeEffortOptions"
+                    variant="mini"
+                    aria-label="本对话思考强度"
+                    placeholder="思考强度"
+                    :disabled="savingHomeModel || savingHomeEffort"
+                    empty-text="当前模型不支持思考强度"
+                    @open="loadChatModels()"
+                    @change="onHomeEffortChange"
+                  />
+                </span>
+              </template>
+              <span v-if="!modelPickerVisible" class="ai-chip"><Icon name="ai" :size="12" />{{ agentName || '内置 Agent' }}</span>
               <span class="ai-scope">全库</span>
               <span class="spacer" />
               <span class="ai-hint">Enter 发送 · Shift+Enter 换行</span>
@@ -142,14 +160,22 @@ import { api } from '../api';
 import { useChatStore } from '../stores/chat';
 import { useRuntimeCapabilities } from '../lib/capabilities';
 import {
+  chatEffortSelectOptions,
+  chatModelEffortForRoute,
   chatModelRouteLabel,
   chatModelSelectOptions,
+  chatModelSupportedEfforts,
   modelChoiceValue,
   normalizeChatModelsPayload,
   parseModelChoiceValue,
   type ChatModelRoute,
   type ChatModelsPayload,
 } from '../lib/chatModel';
+import {
+  REASONING_EFFORT_LABELS,
+  parseReasoningEffortLevel,
+  resolveModelReasoningEffort,
+} from '../lib/reasoningEffort';
 import { errorMessage } from '../lib/agentConsoleApi';
 import { notify } from '../lib/notify';
 import { sinceShort } from '../lib/homeBoardData';
@@ -199,6 +225,7 @@ const canSend = computed(() => draft.value.trim().length > 0);
 const chatModels = ref<ChatModelsPayload | null>(null);
 const chatModelsLoading = ref(false);
 const savingHomeModel = ref(false);
+const savingHomeEffort = ref(false);
 let chatModelsLoadedAt = 0;
 /** 还没有任何会话时先把选择记在这里：第一次提问建好会话后立刻写进去，不让选择落空 */
 const pendingModel = ref<ChatModelRoute | null>(null);
@@ -216,6 +243,9 @@ const homeSessionModel = computed<ChatModelRoute | null>(() =>
 );
 const homeModelValue = computed(() => modelChoiceValue(homeSessionModel.value));
 const homeModelOptions = computed(() => chatModelSelectOptions(chatModels.value, homeSessionModel.value));
+const homeEffort = computed(() => chatModelEffortForRoute(chatModels.value, homeSessionModel.value));
+const homeEffortValue = computed(() => homeEffort.value ?? '');
+const homeEffortOptions = computed(() => chatEffortSelectOptions(chatModels.value, homeSessionModel.value));
 /** 与控制台同一能力位：服务端 / 桌面端恒开，手机绑定中枢后开 */
 const modelPickerVisible = computed(() => capabilities.value.features.agentConsole);
 
@@ -225,8 +255,9 @@ watch(activeChatSession, (session) => {
 });
 
 /**
- * 模型目录按需加载：展开下拉时才拉（60 秒内复用），不打开菜单就不会发任何请求。
- * 走 /api/assistant/models（profile patch + dump-config），不会顺带拉起控制台进程。
+ * 模型目录：首次能看到模型 / 思考强度选择器时自动加载一次，之后 60 秒内复用；
+ * 展开下拉时仍可再次复用或刷新。走 /api/assistant/models（profile patch + dump-config），
+ * 不会顺带拉起控制台进程。
  */
 async function loadChatModels(force = false): Promise<void> {
   if (chatModelsLoading.value) return;
@@ -243,34 +274,82 @@ async function loadChatModels(force = false): Promise<void> {
   }
 }
 
+// 思考强度下拉依赖当前模型的可用档位：能看到模型选择器时自动拉一次目录，之后 60 秒内复用。
+watch(
+  modelPickerVisible,
+  (visible) => {
+    if (visible) void loadChatModels();
+  },
+  { immediate: true },
+);
+
 async function onHomeModelChange(value: string): Promise<void> {
-  if (savingHomeModel.value) return;
+  if (savingHomeModel.value || savingHomeEffort.value) return;
   const next = parseModelChoiceValue(value);
   const current = homeSessionModel.value;
   if ((next?.provider || '') === (current?.provider || '') && (next?.model || '') === (current?.model || '')) return;
+  const currentEffort = homeEffort.value;
+  let nextRoute: ChatModelRoute | null = null;
+  if (next) {
+    const supported = chatModelSupportedEfforts(chatModels.value, next);
+    const resolvedEffort = currentEffort ? resolveModelReasoningEffort(supported, currentEffort) : undefined;
+    nextRoute = { ...next, ...(resolvedEffort ? { reasoningEffort: resolvedEffort } : {}) };
+  }
   const session = activeChatSession.value;
+  const effortLabel = nextRoute?.reasoningEffort
+    ? `（思考强度：${REASONING_EFFORT_LABELS[nextRoute.reasoningEffort]}）`
+    : '';
   if (!session) {
     // 还没有会话来落库：先记着，第一次提问建好会话后由 applyPendingModel 写进去
-    pendingModel.value = next;
+    pendingModel.value = nextRoute;
     notify.success(
-      next
-        ? `已选择 ${chatModelRouteLabel(chatModels.value, next)}，下一次提问生效`
+      nextRoute
+        ? `已选择 ${chatModelRouteLabel(chatModels.value, nextRoute)}${effortLabel}，下一次提问生效`
         : '已恢复跟随默认模型，下一次提问生效'
     );
     return;
   }
   savingHomeModel.value = true;
   try {
-    await chat.setSessionModel(session.id, next);
+    await chat.setSessionModel(session.id, nextRoute);
     notify.success(
-      next
-        ? `已切换到 ${chatModelRouteLabel(chatModels.value, next)}，下一轮生效`
+      nextRoute
+        ? `已切换到 ${chatModelRouteLabel(chatModels.value, nextRoute)}${effortLabel}，下一轮生效`
         : '已恢复跟随默认模型，下一轮生效'
     );
   } catch (err) {
     notify.error(errorMessage(err, '切换模型失败'));
   } finally {
     savingHomeModel.value = false;
+  }
+}
+
+/** 只改当前对话的思考强度；尚未建会话时先挂到 pendingModel，首次提问随新会话一起落库 */
+async function onHomeEffortChange(value: string): Promise<void> {
+  const nextEffort = parseReasoningEffortLevel(value);
+  if (!nextEffort || savingHomeModel.value || savingHomeEffort.value) return;
+  if (homeEffort.value === nextEffort) return;
+  const base = homeSessionModel.value ?? chatModels.value?.default ?? null;
+  if (!base) return;
+  const nextRoute: ChatModelRoute = {
+    provider: base.provider,
+    model: base.model,
+    reasoningEffort: nextEffort,
+  };
+  const session = activeChatSession.value;
+  if (!session) {
+    pendingModel.value = nextRoute;
+    notify.success(`思考强度已设为${REASONING_EFFORT_LABELS[nextEffort]}，下一次提问生效`);
+    return;
+  }
+  savingHomeEffort.value = true;
+  try {
+    await chat.setSessionModel(session.id, nextRoute);
+    notify.success(`思考强度已设为${REASONING_EFFORT_LABELS[nextEffort]}，下一轮生效`);
+  } catch (err) {
+    notify.error(errorMessage(err, '切换思考强度失败'));
+  } finally {
+    savingHomeEffort.value = false;
   }
 }
 
@@ -281,11 +360,12 @@ async function onHomeModelChange(value: string): Promise<void> {
  * 还没有会话时选的模型随第一条消息一起落到这条新会话上。
  */
 async function startNewConversation(): Promise<void> {
-  const session = await chat.createSession();
+  // 先捕获尚未落会话的选择：createSession 会选中新会话，上面的 activeChatSession watch 会清掉 pendingModel
   const route = pendingModel.value;
+  const session = await chat.createSession();
   if (route) {
     await chat.setSessionModel(session.id, route);
-    pendingModel.value = null;
+    if (pendingModel.value === route) pendingModel.value = null;
   }
 }
 
@@ -549,6 +629,8 @@ async function send(text?: string) {
   box-shadow: none;
 }
 .ai-model :deep(.app-select.v-mini .app-select-label) { max-width: 250px; }
+.ai-model.ai-effort { flex: none; }
+.ai-model.ai-effort :deep(.app-select.v-mini .app-select-label) { max-width: 82px; }
 .ai-scope { font-family: var(--font-mono); font-size: var(--fs-caption); color: var(--text-faint); }
 .ai-hint { font-size: var(--fs-caption); color: var(--text-faint); white-space: nowrap; }
 .ai-send {
@@ -743,7 +825,8 @@ async function send(text?: string) {
 /* 模型胶囊在窄容器里先让出「全库」标签，再自己截断：发送键与提示永远不挤掉 */
 @container (max-width: 600px) {
   .ai-scope { display: none; }
-  .ai-model { max-width: 62%; }
+  .ai-model { max-width: 54%; }
+  .ai-model.ai-effort { max-width: 104px; }
 }
 
 @media (pointer: coarse) {

@@ -72,6 +72,8 @@ Engram 原生进程内引擎（assistant/nativeRuntime.ts）
 
 **思考强度**：内置 Agent 控制台「默认模型 → 思考强度」提供「低 / 中 / 高」三档（对应 `low` / `medium` / `high`，默认「中」）；旧版值 `minimal` → `low`、`xhigh` / `max` → `high`，缺省、`none` / `off` 或非法值统一按「中」生效。读视图始终返回归一化后的三档之一，保存默认模型时写入 SQLite 真源的 `default.reasoningEffort`（默认模型本身仍不随同步下发）。每个官方 / 自定义模型还可勾选自己的支持档位：配置字段 `reasoningEfforts` 沿用 DSH 形状（`{ low: 'low', medium: 'medium', high: 'high' }` 的子集，也兼容 ZCode 风格的档位数组与 `false`）；缺省沿用全部三档，显式空对象 / `false` 表示该模型不发送思考强度。默认模型的思考强度下拉只列出当前模型支持的档位；切换模型、保存默认模型与解析任一模型端点时，都会按支持集回落（优先目标档位，否则取不超过目标的最高支持档；若支持档都更高则取最低档），不支持任何档位时请求不携带思考强度字段。模型请求的映射由流式客户端按协议完成：OpenAI Chat 用 `reasoning_effort`、OpenAI Responses 用 `reasoning.effort`、Anthropic Messages 用 extended thinking 预算；兼容网关不支持对应字段时会自动降级重发。
 
+**Agent 对话内的会话级思考强度**：`GET /api/assistant/models` 返回每个模型的支持档位 `options[].reasoningEfforts`（升序数组，空数组表示不发送强度）、控制台默认强度 `defaultReasoningEffort`，以及按默认模型支持集回落后的 `default.reasoningEffort`。聊天抽屉与 AI 首页输入区提供「思考：低 / 中 / 高」下拉，只列当前模型支持的档位；模型不支持任何档位时整个下拉隐藏。选择随本机会话行 `assistant_sessions.model_route` 保存（`{ provider, model, reasoningEffort? }`，不参与多端同步），下一次发起的轮次生效，正在运行的一轮保留启动时的强度；模型解析优先使用会话路由里的 `reasoningEffort`，缺省沿用控制台默认强度并同样按模型支持集回落。`PATCH /api/assistant/sessions/:id` 的 `model` 支持 `reasoningEffort`（仅 `low / medium / high` 及旧别名，其他值返回 400）；服务端落库前会按模型支持集校验并回落，模型明确不支持任何档位时剔除该字段，避免切换到不支持强度的模型后残留旧档位。旧客户端只传 `{ provider, model }` 时整体替换路由（等同清除旧强度），传 `model: null` 则清空会话覆盖、跟随控制台默认模型与默认强度。在「跟随默认模型」状态下调整强度时，会落成「当前默认模型 + 所选强度」的显式会话路由。
+
 ## 手机端（Android）：经中枢窄代理远程配置（v1.5.1）
 
 - **能力位**：`GET /api/runtime/capabilities` 的 `features.agentConsole` / `features.videoConfig` 在桌面与 Docker 恒为 true；Android 本机服务在「已绑定中枢」时为 true，未绑定为 false（设置页「Agent 与自动化」整域隐藏，直接访问 `/settings/agent-console` 显示「请先在 多端同步 绑定中枢」）。`agentAdmin` 在手机上仍为 false：外部接入 / Agent 令牌不出现。

@@ -1,10 +1,19 @@
 import type { SelectOption } from './agentConsoleApi';
+import {
+  DEFAULT_REASONING_EFFORT,
+  REASONING_EFFORT_LABELS,
+  parseReasoningEffortLevel,
+  resolveModelReasoningEffort,
+  supportedModelReasoningEfforts,
+  type ReasoningEffort,
+} from './reasoningEffort.ts';
 
 /**
  * 聊天抽屉「本对话模型」下拉的数据整形。
  *
- * 服务端 `/api/assistant/models` 返回的是目录 + 当前有效默认模型（不启动控制台）；
- * 这里把它转成 AppSelect 的选项，并负责把 {provider, model} 编成字符串值。
+ * 服务端 `/api/assistant/models` 返回的是目录（含每个模型支持的思考强度档位）+
+ * 当前有效默认模型与默认强度（不启动控制台）；这里把它转成 AppSelect 的选项，
+ * 并负责把 {provider, model} 编成字符串值（思考强度单独选择、随路由保存）。
  *
  * 值编码：provider 与 model 之间用 NUL（模型 id 里不会出现），避免 `provider/model`
  * 这种分隔符跟模型名里的 `/` 撞上（pi-ai 的模型 id 常见 `openai/gpt-4o` 形态）。
@@ -13,6 +22,8 @@ import type { SelectOption } from './agentConsoleApi';
 export interface ChatModelRoute {
   provider: string;
   model: string;
+  /** 会话级思考强度；缺省 = 沿用控制台默认强度并按模型支持集回落 */
+  reasoningEffort?: ReasoningEffort;
 }
 
 export interface ChatModelApiOption {
@@ -20,10 +31,14 @@ export interface ChatModelApiOption {
   providerLabel: string;
   model: string;
   label: string;
+  /** 模型支持的思考强度档位（升序；空数组 = 该模型不发送思考强度） */
+  reasoningEfforts: ReasoningEffort[];
 }
 
 export interface ChatModelsPayload {
   default: ChatModelRoute | null;
+  /** 控制台配置的默认思考强度（未按模型回落） */
+  defaultReasoningEffort: ReasoningEffort;
   options: ChatModelApiOption[];
 }
 
@@ -49,6 +64,54 @@ export function chatModelRouteLabel(payload: ChatModelsPayload | null, route: Ch
   const option = payload?.options.find((item) => item.provider === route.provider && item.model === route.model);
   if (option) return `${option.providerLabel} · ${option.label}`;
   return `${route.provider} · ${route.model}`;
+}
+
+/**
+ * 当前模型支持的思考强度档位：
+ * - 无模型 / 目录未加载 / 当前模型不在目录（已删除或旧服务端）→ []（不展示强度控件）；
+ * - 旧服务端缺少 reasoningEfforts 时按全部三档兼容；
+ * - 模型显式声明空集（false）→ []。
+ */
+export function chatModelSupportedEfforts(
+  payload: ChatModelsPayload | null,
+  route: ChatModelRoute | null | undefined,
+): ReasoningEffort[] {
+  if (!payload) return [];
+  const effective = route ?? payload.default;
+  if (!effective) return [];
+  const option = payload.options.find((item) => item.provider === effective.provider && item.model === effective.model);
+  return option ? [...option.reasoningEfforts] : [];
+}
+
+/**
+ * 当前会话实际生效的思考强度：
+ * - 模型不支持任何档位 → undefined；
+ * - 会话路由已显式指定且受支持 → 该档位；
+ * - 否则按模型支持集回落（未指定时以控制台默认强度为期望档位）。
+ */
+export function chatModelEffortForRoute(
+  payload: ChatModelsPayload | null,
+  route: ChatModelRoute | null | undefined,
+): ReasoningEffort | undefined {
+  if (!payload) return undefined;
+  const supported = chatModelSupportedEfforts(payload, route);
+  if (!supported.length) return undefined;
+  const desired = route?.reasoningEffort
+    ?? payload.defaultReasoningEffort
+    ?? payload.default?.reasoningEffort
+    ?? DEFAULT_REASONING_EFFORT;
+  return resolveModelReasoningEffort(supported, desired);
+}
+
+/** Agent 输入区的思考强度下拉：只列当前模型支持的档位，标签带「思考：」前缀 */
+export function chatEffortSelectOptions(
+  payload: ChatModelsPayload | null,
+  route: ChatModelRoute | null | undefined,
+): SelectOption[] {
+  return chatModelSupportedEfforts(payload, route).map((level) => ({
+    value: level,
+    label: `思考：${REASONING_EFFORT_LABELS[level]}`,
+  }));
 }
 
 /**
@@ -84,6 +147,10 @@ export function normalizeChatModelsPayload(raw: unknown): ChatModelsPayload | nu
   const defaultRaw = source.default && typeof source.default === 'object' ? source.default : null;
   const provider = defaultRaw && typeof defaultRaw.provider === 'string' ? defaultRaw.provider.trim() : '';
   const model = defaultRaw && typeof defaultRaw.model === 'string' ? defaultRaw.model.trim() : '';
+  const defaultEffort = defaultRaw ? parseReasoningEffortLevel(defaultRaw.reasoningEffort) : undefined;
+  const defaultReasoningEffort = parseReasoningEffortLevel(source.defaultReasoningEffort)
+    ?? defaultEffort
+    ?? DEFAULT_REASONING_EFFORT;
   const options: ChatModelApiOption[] = [];
   if (Array.isArray(source.options)) {
     const seen = new Set<string>();
@@ -102,9 +169,16 @@ export function normalizeChatModelsPayload(raw: unknown): ChatModelsPayload | nu
           : providerId,
         model: modelId,
         label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : modelId,
+        reasoningEfforts: supportedModelReasoningEfforts(item.reasoningEfforts),
       });
     }
   }
   if (!provider && !model && !options.length) return null;
-  return { default: provider && model ? { provider, model } : null, options };
+  return {
+    default: provider && model
+      ? { provider, model, ...(defaultEffort ? { reasoningEffort: defaultEffort } : {}) }
+      : null,
+    defaultReasoningEffort,
+    options,
+  };
 }

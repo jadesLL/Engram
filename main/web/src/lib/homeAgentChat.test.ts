@@ -73,3 +73,19 @@ test('AI 首页提问框能选本对话模型，并与会话落库口径一致',
   // 与聊天抽屉同一份门禁：没有控制台能力位就不渲染死控件
   assert.match(homeAi, /capabilities\.value\.features\.agentConsole/, '模型下拉没有按能力位显隐');
 });
+
+test('AI 首页提问框能选本对话思考强度，未建会话时暂存进 pendingModel 并在首次提问落库', () => {
+  assert.match(homeAi, /aria-label="本对话思考强度"/, '缺少思考强度下拉');
+  assert.match(homeAi, /homeEffortOptions/, '强度下拉没有接当前模型支持档位');
+  assert.match(homeAi, /chatEffortSelectOptions\(/, '强度下拉没有复用聊天抽屉的选项口径');
+  assert.match(homeAi, /chatModelEffortForRoute\(/, '当前有效强度没有按模型支持集解析');
+  assert.match(homeAi, /async function onHomeEffortChange\(value: string\)/, '缺少强度切换处理函数');
+  assert.match(homeAi, /pendingModel\.value = nextRoute/, '未建会话时选择的强度没有暂存');
+  assert.match(homeAi, /reasoningEffort: nextEffort/, '切换强度没有写入会话路由');
+  assert.match(homeAi, /watch\([\s\S]{0,80}modelPickerVisible[\s\S]{0,120}loadChatModels\(\)/, '显示强度控件前没有自动加载模型档位目录');
+  assert.match(
+    homeAi,
+    /const route = pendingModel\.value;[\s\S]{0,80}const session = await chat\.createSession\(\);[\s\S]{0,120}await chat\.setSessionModel\(session\.id, route\)/,
+    '新建会话前没有先捕获待写模型/思考强度（createSession 触发 watch 会清空 pendingModel）',
+  );
+});
