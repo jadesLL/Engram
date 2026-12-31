@@ -193,7 +193,7 @@
                   </div>
                   <div v-if="officialModels.length" class="model-rows">
                     <div v-for="row in officialModels" :key="row.key" class="model-row">
-                      <input v-model="row.id" placeholder="模型 ID" aria-label="模型 ID" spellcheck="false" :disabled="!writable || savingOfficial" />
+                      <input v-model="row.id" placeholder="模型 ID" aria-label="模型 ID" spellcheck="false" :disabled="!writable || savingOfficial" @blur="resolveOfficialRow(row)" />
                       <input v-model="row.name" placeholder="显示名称" aria-label="显示名称" :disabled="!writable || savingOfficial" />
                       <input
                         v-model="row.contextWindow"
@@ -239,6 +239,7 @@
                               aria-label="思考强度档位名"
                               spellcheck="false"
                               :disabled="!writable || savingOfficial"
+                              @input="clearOfficialRowMaps(row)"
                             />
                             <span class="faint small reasoning-level-arrow" aria-hidden="true">→</span>
                             <input
@@ -248,6 +249,7 @@
                               aria-label="思考强度发送值"
                               spellcheck="false"
                               :disabled="!writable || savingOfficial"
+                              @input="clearOfficialRowMaps(row)"
                             />
                             <button
                               class="btn icon"
@@ -286,7 +288,7 @@
                     </div>
                   </div>
                   <p v-else class="empty-hint">模型目录为空：点「+ 添加模型」手动填写模型 ID（官方提供商不支持自动获取模型列表）。</p>
-                  <p class="faint small modality-hint">勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。每个模型可添加任意思考强度档位名（如 low / high / max / 关闭），并填写实际发送给 API 的参数值；档位按从低到高排列，发送值留空表示选中后不发送思考参数，无档位则不向该模型发送思考强度。</p>
+                  <p class="faint small modality-hint">勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。每个模型可添加任意思考强度档位名（如 low / high / max / 关闭），并填写实际发送给 API 的参数值；档位按从低到高排列，发送值留空表示选中后不发送思考参数，无档位则不向该模型发送思考强度。模型 ID 失焦后会自动按 ZCode 规则补齐上下文窗口、输入类型与思考档位（可手动改）。</p>
                   <div class="row-actions">
                     <button class="btn small" type="button" :disabled="!writable || savingOfficial" @click="addOfficialModel">+ 添加模型</button>
                     <span class="faint small">填好模型 ID 与显示名称后点「保存」生效</span>
@@ -436,7 +438,7 @@
           <div class="model-rows">
             <div v-for="row in providerModels" :key="row.key" class="model-entry">
               <div class="model-entry-main">
-                <input v-model="row.id" placeholder="模型 ID" aria-label="模型 ID" spellcheck="false" :disabled="savingProvider" />
+                <input v-model="row.id" placeholder="模型 ID" aria-label="模型 ID" spellcheck="false" :disabled="savingProvider" @blur="resolveProviderRow(row)" />
                 <input v-model="row.name" placeholder="显示名称" aria-label="显示名称" :disabled="savingProvider" />
                 <button class="btn icon" type="button" aria-label="删除模型" :disabled="savingProvider" @click="removeProviderModel(row.key)">
                   <Icon name="trash" :size="14" />
@@ -503,6 +505,7 @@
                       aria-label="思考强度档位名"
                       spellcheck="false"
                       :disabled="savingProvider"
+                      @input="clearProviderRowMaps(row)"
                     />
                     <span class="faint small reasoning-level-arrow" aria-hidden="true">→</span>
                     <input
@@ -512,6 +515,7 @@
                       aria-label="思考强度发送值"
                       spellcheck="false"
                       :disabled="savingProvider"
+                      @input="clearProviderRowMaps(row)"
                     />
                     <button
                       class="btn icon"
@@ -549,7 +553,7 @@
               </div>
             </div>
           </div>
-          <p class="faint small modality-hint">上下文窗口留空时使用「搜索与工具 → 推理循环与上下文治理」里的默认窗口（1M）；最大输出 token 留空时默认 128K。窗口与输出上限都支持直接输入 K / M 单位（大小写均可），例如 1M、128k。每个模型可添加任意思考强度档位名（如 low / high / max / 关闭），并填写实际发送给 API 的参数值；档位按从低到高排列，发送值留空表示选中后不发送思考参数，无档位则不向该模型发送思考强度。勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。</p>
+          <p class="faint small modality-hint">上下文窗口留空时使用「搜索与工具 → 推理循环与上下文治理」里的默认窗口（1M）；最大输出 token 留空时默认 128K。窗口与输出上限都支持直接输入 K / M 单位（大小写均可），例如 1M、128k。每个模型可添加任意思考强度档位名（如 low / high / max / 关闭），并填写实际发送给 API 的参数值；档位按从低到高排列，发送值留空表示选中后不发送思考参数，无档位则不向该模型发送思考强度。模型 ID 失焦后会自动按 ZCode 规则补齐上下文窗口、输入类型与思考档位（可手动改）。勾选「图片」后内置 Agent 可直接识图；勾选「视频」后收集箱提炼视频直接复用此模型，不再需要额外视频理解模型。</p>
           <div class="row-actions">
             <button class="btn small" type="button" :disabled="savingProvider" @click="addProviderModel">+ 添加模型</button>
           </div>
@@ -581,6 +585,7 @@ import {
   putDefaultModel,
   putOfficialModels,
   putProvider,
+  resolveModel,
   type CustomProviderModelEntry,
   type CustomProviderPayload,
   type ModelInputModality,
@@ -635,6 +640,8 @@ const PROTOCOL_LABELS: Record<string, string> = {
   'openai-completions': 'OpenAI Chat Completions',
   'openai-responses': 'OpenAI Responses',
   'anthropic-messages': 'Anthropic Messages',
+  'google-generative-ai': 'Google Gemini (generateContent)',
+  'google-interactions': 'Google Gemini (Interactions)',
 };
 
 const data = computed<ModelsPayload>(() => props.payload ?? normalizeModels(null));
@@ -776,7 +783,8 @@ function serializeReasoningLevels(rows: readonly ReasoningEffortRow[]): ModelRea
   return modelReasoningEffortsFromEntries(rows.map((row) => ({ level: row.level, value: row.value })));
 }
 
-function addReasoningLevel(row: { reasoningLevels: ReasoningEffortRow[] }): void {
+function addReasoningLevel(row: { reasoningLevels: ReasoningEffortRow[]; reasoningLevelMap?: string }): void {
+  row.reasoningLevelMap = undefined;
   if (!row.reasoningLevels.length) {
     row.reasoningLevels.push(makeReasoningEffortRow('low', 'low'));
     return;
@@ -792,13 +800,15 @@ function addReasoningLevel(row: { reasoningLevels: ReasoningEffortRow[] }): void
   row.reasoningLevels.push(makeReasoningEffortRow(next, next === 'off' ? '' : next));
 }
 
-function removeReasoningLevel(row: { reasoningLevels: ReasoningEffortRow[] }, id: number): void {
+function removeReasoningLevel(row: { reasoningLevels: ReasoningEffortRow[]; reasoningLevelMap?: string }, id: number): void {
+  row.reasoningLevelMap = undefined;
   row.reasoningLevels = row.reasoningLevels.filter((item) => item.id !== id);
 }
 
-function moveReasoningLevel(row: { reasoningLevels: ReasoningEffortRow[] }, index: number, delta: number): void {
+function moveReasoningLevel(row: { reasoningLevels: ReasoningEffortRow[]; reasoningLevelMap?: string }, index: number, delta: number): void {
   const target = index + delta;
   if (index < 0 || target < 0 || index >= row.reasoningLevels.length || target >= row.reasoningLevels.length) return;
+  row.reasoningLevelMap = undefined;
   const [item] = row.reasoningLevels.splice(index, 1);
   row.reasoningLevels.splice(target, 0, item);
 }
@@ -826,6 +836,11 @@ interface OfficialRow {
   reasoningLevels: ReasoningEffortRow[];
   /** 官方目录的 inputModalities；界面至少保留一种 */
   modalities: ModelInputModality[];
+  /** ZCode 规则自动匹配出的请求参数映射（隐藏保存；手动改思考档位时清除） */
+  reasoningLevelMap?: string;
+  maxOutputTokensMap?: string;
+  /** 最近一次自动匹配过的模型 ID，避免同一 ID 重复失焦覆盖用户手改值 */
+  lastResolvedId?: string;
 }
 
 /** 输入类型勾选项：勾「图片」可识图，勾「视频」后提炼视频直接复用 Agent 模型；至少保留一种 */
@@ -900,12 +915,101 @@ watch(
         reasoningLevels: reasoningEffortRows(model.reasoningEfforts),
         // 旧条目没有声明输入类型：按「文本 + 图片」回填，避免保存时把已有图片能力意外关掉
         modalities: model.inputModalities?.length ? [...model.inputModalities] : ['text', 'image'],
+        ...(model.reasoningLevelMap ? { reasoningLevelMap: model.reasoningLevelMap } : {}),
+        ...(model.maxOutputTokensMap ? { maxOutputTokensMap: model.maxOutputTokensMap } : {}),
+        lastResolvedId: model.id,
       }));
       rowSeq = Math.max(rowSeq, officialModels.value.length);
     }
   },
   { immediate: true },
 );
+
+/** 手动改思考档位时清除 ZCode 自动 map，让「档位名 → 发送值」回到用户控制 */
+function clearOfficialRowMaps(row: OfficialRow): void {
+  row.reasoningLevelMap = undefined;
+}
+
+function clearProviderRowMaps(row: ModelRow): void {
+  row.reasoningLevelMap = undefined;
+}
+
+function applyResolvedSuggestionToOfficial(row: OfficialRow, result: Awaited<ReturnType<typeof resolveModel>>): void {
+  if (!result.matched) {
+    // 换到未识别的模型 ID 时清掉旧模型遗留的请求参数映射，避免把上一条规则套到新模型上
+    row.reasoningLevelMap = undefined;
+    row.maxOutputTokensMap = undefined;
+    return;
+  }
+  const suggestion = result.suggestion;
+  if (suggestion.contextWindow != null) row.contextWindow = formatTokenLimit(suggestion.contextWindow);
+  if (suggestion.input?.length) {
+    row.modalities = normalizeInputModalities(suggestion.input);
+  }
+  if (suggestion.reasoningEfforts && Object.keys(suggestion.reasoningEfforts).length > 0) {
+    row.reasoningLevels = reasoningEffortRows(suggestion.reasoningEfforts);
+  }
+  row.reasoningLevelMap = suggestion.reasoningLevelMap;
+  row.maxOutputTokensMap = suggestion.maxOutputTokensMap;
+  row.lastResolvedId = row.id.trim();
+}
+
+function applyResolvedSuggestionToProvider(row: ModelRow, result: Awaited<ReturnType<typeof resolveModel>>): void {
+  if (!result.matched) {
+    // 换到未识别的模型 ID 时清掉旧模型遗留的请求参数映射，避免把上一条规则套到新模型上
+    row.reasoningLevelMap = undefined;
+    row.maxOutputTokensMap = undefined;
+    return;
+  }
+  const suggestion = result.suggestion;
+  if (suggestion.contextWindow != null) row.contextWindow = formatTokenLimit(suggestion.contextWindow);
+  if (suggestion.maxTokens != null) row.maxTokens = formatTokenLimit(suggestion.maxTokens);
+  if (suggestion.input?.length) {
+    row.input = normalizeInputModalities(suggestion.input);
+  }
+  if (suggestion.reasoningEfforts && Object.keys(suggestion.reasoningEfforts).length > 0) {
+    row.reasoningLevels = reasoningEffortRows(suggestion.reasoningEfforts);
+  }
+  row.reasoningLevelMap = suggestion.reasoningLevelMap;
+  row.maxOutputTokensMap = suggestion.maxOutputTokensMap;
+  row.lastResolvedId = row.id.trim();
+}
+
+async function resolveOfficialRow(row: OfficialRow): Promise<void> {
+  const modelId = row.id.trim();
+  if (!modelId || row.lastResolvedId === modelId) return;
+  row.lastResolvedId = modelId;
+  try {
+    const result = await resolveModel({
+      provider: official.value.providerId || 'deepseek-official',
+      api: 'openai-completions',
+      baseURL: officialBaseURL.value.trim() || official.value.baseURL.value || undefined,
+      modelId,
+    });
+    if (row.id.trim() !== modelId) return;
+    applyResolvedSuggestionToOfficial(row, result);
+  } catch {
+    /* 规则源不可用时保持手动填写，不打断保存 */
+  }
+}
+
+async function resolveProviderRow(row: ModelRow): Promise<void> {
+  const modelId = row.id.trim();
+  if (!modelId || row.lastResolvedId === modelId) return;
+  row.lastResolvedId = modelId;
+  try {
+    const result = await resolveModel({
+      provider: editingProvider.value?.id || providerForm.id.trim() || undefined,
+      api: providerForm.api.trim() || undefined,
+      baseURL: providerForm.baseURL.trim() || undefined,
+      modelId,
+    });
+    if (row.id.trim() !== modelId) return;
+    applyResolvedSuggestionToProvider(row, result);
+  } catch {
+    /* 规则源不可用时保持手动填写，不打断保存 */
+  }
+}
 
 function addOfficialModel(): void {
   rowSeq += 1;
@@ -916,6 +1020,7 @@ function addOfficialModel(): void {
     contextWindow: '',
     reasoningLevels: defaultReasoningEffortRows(),
     modalities: ['text', 'image'],
+    lastResolvedId: '',
   });
 }
 
@@ -939,6 +1044,8 @@ function buildOfficialModels(): OfficialModelEntry[] {
         ...(contextWindow != null ? { contextWindow } : {}),
         reasoningEfforts: serializeReasoningLevels(row.reasoningLevels),
         ...(inputModalities.length ? { inputModalities } : {}),
+        ...(row.reasoningLevelMap ? { reasoningLevelMap: row.reasoningLevelMap } : {}),
+        ...(row.maxOutputTokensMap ? { maxOutputTokensMap: row.maxOutputTokensMap } : {}),
       };
     })
     .filter((row) => Boolean(row.id));
@@ -1019,6 +1126,8 @@ async function toggleOfficialSync(event: Event): Promise<void> {
         ...(model.contextWindow != null ? { contextWindow: model.contextWindow } : {}),
         ...(model.reasoningEfforts !== undefined ? { reasoningEfforts: { ...model.reasoningEfforts } } : {}),
         ...(model.inputModalities?.length ? { inputModalities: [...model.inputModalities] } : {}),
+        ...(model.reasoningLevelMap ? { reasoningLevelMap: model.reasoningLevelMap } : {}),
+        ...(model.maxOutputTokensMap ? { maxOutputTokensMap: model.maxOutputTokensMap } : {}),
       })),
       sync: next,
     });
@@ -1046,6 +1155,10 @@ interface ModelRow {
   reasoningLevels: ReasoningEffortRow[];
   /** pi-ai 提供者的 input 字段；界面至少保留一种 */
   input: ModelInputModality[];
+  /** ZCode 规则自动匹配出的请求参数映射（隐藏保存；手动改思考档位时清除） */
+  reasoningLevelMap?: string;
+  maxOutputTokensMap?: string;
+  lastResolvedId?: string;
 }
 
 const modalOpen = ref(false);
@@ -1090,7 +1203,11 @@ function applyDeclaredProvider(providerId: string): void {
   providerForm.id = declared.provider;
   providerForm.displayName = declared.displayName;
   providerForm.baseURL = declared.defaultBaseURL;
-  providerForm.api = /anthropic/i.test(declared.provider) ? 'anthropic-messages' : 'openai-completions';
+  providerForm.api = /anthropic/i.test(declared.provider)
+    ? 'anthropic-messages'
+    : /google/i.test(declared.provider) || /gemini/i.test(declared.provider)
+      ? 'google-generative-ai'
+      : 'openai-completions';
 }
 
 function openProviderModal(provider?: CustomProviderPayload): void {
@@ -1110,6 +1227,9 @@ function openProviderModal(provider?: CustomProviderPayload): void {
       reasoningLevels: reasoningEffortRows(model.reasoningEfforts),
       // 旧条目没有 input：按「文本 + 图片」回填，避免保存时把已有图片能力意外关掉
       input: model.input?.length ? [...model.input] : ['text', 'image'],
+      ...(model.reasoningLevelMap ? { reasoningLevelMap: model.reasoningLevelMap } : {}),
+      ...(model.maxOutputTokensMap ? { maxOutputTokensMap: model.maxOutputTokensMap } : {}),
+      lastResolvedId: model.id,
     }))
     : [{
       key: 1,
@@ -1119,6 +1239,7 @@ function openProviderModal(provider?: CustomProviderPayload): void {
       maxTokens: '',
       reasoningLevels: defaultReasoningEffortRows(),
       input: ['text', 'image'],
+      lastResolvedId: '',
     }];
   rowSeq = Math.max(rowSeq, providerModels.value.length);
   providerApiKey.value = '';
@@ -1142,6 +1263,7 @@ function addProviderModel(): void {
     maxTokens: '',
     reasoningLevels: defaultReasoningEffortRows(),
     input: ['text', 'image'],
+    lastResolvedId: '',
   });
 }
 
@@ -1168,6 +1290,8 @@ async function saveProvider(): Promise<void> {
         ...(maxTokens != null ? { maxTokens } : {}),
         reasoningEfforts: serializeReasoningLevels(row.reasoningLevels),
         ...(input.length ? { input } : {}),
+        ...(row.reasoningLevelMap ? { reasoningLevelMap: row.reasoningLevelMap } : {}),
+        ...(row.maxOutputTokensMap ? { maxOutputTokensMap: row.maxOutputTokensMap } : {}),
       };
     })
     .filter((row) => Boolean(row.id));
@@ -1240,6 +1364,8 @@ async function toggleProviderSync(provider: CustomProviderPayload, event: Event)
         ...(model.maxTokens != null ? { maxTokens: model.maxTokens } : {}),
         ...(model.reasoningEfforts !== undefined ? { reasoningEfforts: { ...model.reasoningEfforts } } : {}),
         ...(model.input?.length ? { input: [...model.input] } : {}),
+        ...(model.reasoningLevelMap ? { reasoningLevelMap: model.reasoningLevelMap } : {}),
+        ...(model.maxOutputTokensMap ? { maxOutputTokensMap: model.maxOutputTokensMap } : {}),
       })),
       sync: next,
     });
@@ -1273,6 +1399,10 @@ async function discoverProviderModels(): Promise<void> {
         name: String(model?.name ?? '').trim(),
         contextWindow: positiveLimitOf(model?.contextWindow),
         maxTokens: positiveLimitOf(model?.maxTokens),
+        input: Array.isArray(model?.input) ? normalizeInputModalities(model.input) : [],
+        reasoningEfforts: model?.reasoningEfforts,
+        reasoningLevelMap: typeof model?.reasoningLevelMap === 'string' ? model.reasoningLevelMap : undefined,
+        maxOutputTokensMap: typeof model?.maxOutputTokensMap === 'string' ? model.maxOutputTokensMap : undefined,
       }))
       .filter((model) => Boolean(model.id));
     if (!discovered.length) {
@@ -1286,6 +1416,8 @@ async function discoverProviderModels(): Promise<void> {
         if (!existing.name.trim()) existing.name = model.name || model.id;
         if (!String(existing.contextWindow ?? '').trim() && model.contextWindow != null) existing.contextWindow = formatTokenLimit(model.contextWindow);
         if (!String(existing.maxTokens ?? '').trim() && model.maxTokens != null) existing.maxTokens = formatTokenLimit(model.maxTokens);
+        if (!existing.reasoningLevelMap && model.reasoningLevelMap) existing.reasoningLevelMap = model.reasoningLevelMap;
+        if (!existing.maxOutputTokensMap && model.maxOutputTokensMap) existing.maxOutputTokensMap = model.maxOutputTokensMap;
         continue;
       }
       rowSeq += 1;
@@ -1295,8 +1427,11 @@ async function discoverProviderModels(): Promise<void> {
         name: model.name || model.id,
         contextWindow: model.contextWindow != null ? formatTokenLimit(model.contextWindow) : '',
         maxTokens: model.maxTokens != null ? formatTokenLimit(model.maxTokens) : '',
-        reasoningLevels: defaultReasoningEffortRows(),
-        input: ['text', 'image'],
+        reasoningLevels: model.reasoningEfforts ? reasoningEffortRows(model.reasoningEfforts) : defaultReasoningEffortRows(),
+        input: model.input.length ? model.input : ['text', 'image'],
+        ...(model.reasoningLevelMap ? { reasoningLevelMap: model.reasoningLevelMap } : {}),
+        ...(model.maxOutputTokensMap ? { maxOutputTokensMap: model.maxOutputTokensMap } : {}),
+        lastResolvedId: model.id,
       });
       added += 1;
     }

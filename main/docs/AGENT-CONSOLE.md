@@ -54,7 +54,8 @@ Engram 原生进程内引擎（assistant/nativeRuntime.ts）
 | PUT | `/api/agent-console/models/default` | 保存默认模型（provider/model/reasoningEffort，reasoningEffort 为当前模型声明的档位名，默认 medium，带 expectedRevision） |
 | PUT | `/api/agent-console/models/official` | 保存 DeepSeek 官方 Key / API 地址 / 模型目录 / 最大输出 token |
 | PUT/DELETE | `/api/agent-console/models/providers/:id` | 新增/编辑/删除第三方或自定义提供商（含密钥与按模型 `contextWindow` / `maxTokens` / `reasoningEfforts` / `input`） |
-| POST | `/api/agent-console/models/discover` | 拉取可用模型（网关返回 `context_length` / `context_window` / `max_tokens` 等元数据时一并预填） |
+| POST | `/api/agent-console/models/discover` | 拉取可用模型（网关返回 `context_length` / `context_window` / `max_tokens` 等元数据时一并预填；模型参数同时按 ZCode 规则预填） |
+| POST | `/api/agent-console/models/resolve` | 按 ZCode 内置模型规则解析指定模型 ID + 协议 + Base URL，返回上下文窗口 / 最大输出 / 输入模态 / 思考档位与请求参数映射建议；规则源不可用时返回未匹配，不阻断手动填写 |
 | GET | `/api/agent-console/plugins` | 搜索与工具配置卡（联网搜索 / 推理循环与上下文治理）+ 进程内能力清单 |
 | PATCH | `/api/agent-console/plugins/config/:cardKey` | 保存联网搜索或推理循环配置（`web-search` / `agent-loop`） |
 | PATCH | `/api/agent-console/plugins/toggle` | 开关内置能力（`native-web` / `native-doxent`） |
@@ -64,7 +65,11 @@ Engram 原生进程内引擎（assistant/nativeRuntime.ts）
 
 写接口支持 `expectedRevision` 乐观锁（读视图里返回），版本落后时服务端返回 409（`revision_conflict`），页面刷新后重试。
 
-**模型的窗口与输出预算**：上下文窗口与最大输出 token 均可按模型单独设置，留空（或填 0）则分别沿用「搜索与工具 → 推理循环与上下文治理」里的「默认上下文窗口」（默认 1M，即 1000000 token）和「默认最大输出 Token」（默认 128K，即 128000 token）；官方 DeepSeek 默认模型目录的上下文窗口同样为 1M。所有 Token 输入框支持纯数字或带 K / M 单位（大小写均可，如 128k、1M、1.5M），保存时换算为整数 token，非法输入会给出提示而不是静默回退默认值；默认上下文窗口的有效范围为 16000–2000000，其余 Token 上限为 10M。窗口、输出上限与每模型思考强度档位映射都在 SQLite 真源（`native_agent_models`）、控制台读写接口、前端归一化与 `agent_model_config` 同步/YAML 解析中全程保留；聊天流式请求在 OpenAI Chat、OpenAI Responses、Anthropic Messages 三种协议下分别用它们作为窗口预算与 `max_tokens` / `max_output_tokens` 默认值。
+**模型的窗口与输出预算**：上下文窗口与最大输出 token 均可按模型单独设置，留空（或填 0）则分别沿用「搜索与工具 → 推理循环与上下文治理」里的「默认上下文窗口」（默认 1M，即 1000000 token）和「默认最大输出 Token」（默认 128K，即 128000 token）；官方 DeepSeek 默认模型目录的上下文窗口同样为 1M。所有 Token 输入框支持纯数字或带 K / M 单位（大小写均可，如 128k、1M、1.5M），保存时换算为整数 token，非法输入会给出提示而不是静默回退默认值；默认上下文窗口的有效范围为 16000–2000000，其余 Token 上限为 10M。窗口、输出上限与每模型思考强度档位映射都在 SQLite 真源（`native_agent_models`）、控制台读写接口、前端归一化与 `agent_model_config` 同步/YAML 解析中全程保留；聊天流式请求在 OpenAI Chat、OpenAI Responses、Anthropic Messages、Google Gemini generateContent（`google-generative-ai`）与 Google Interactions（`google-interactions`）五种协议下分别用它们作为窗口预算与输出上限默认值。
+
+**ZCode 规则自动匹配（2026-12 起）**：内置 Agent 控制台的模型编辑器会在模型 ID 输入框失焦时，按 ZCode 开源仓库（`zai-org/ZCode`，Apache-2.0）的内置模型规则解析并自动补齐上下文窗口、最大输出 token、输入模态与思考强度档位。规则来源同时拉取两路并取 revision 更高者：① ZCode 控制面 `GET https://zcode.z.ai/api/v1/client/configs?app_version=<版本>&platform=<平台>` 下发的 `builtin_provider_config_json` 地址（再下载带 `revision` 的完整规则 JSON；实测控制面发布指针可能滞后于仓库）；② ZCode 开源仓库 main 分支的 `config/provider/zcode-builtin.json`（`raw.githubusercontent.com/zai-org/ZCode/main/...`，可用 `ENGRAM_ZCODE_RULES_GITHUB_URL` 改地址或用 `ENGRAM_ZCODE_RULES_DISABLE_GITHUB=1` 关闭）。服务端缓存在 `DATA_DIR/zcode-model-rules/`（`active.json` + `meta.json`），按控制面返回的 `clientConfigRefreshIntervalSeconds`（60–3600 秒，默认 1 小时）刷新，刷新失败保留 last-known-good 且绝不阻断手动保存。可用环境变量 `ENGRAM_ZCODE_RULES_URL` 直连镜像 / 反代的规则 JSON 或控制面地址（换源用，设置后只看该源），`ENGRAM_ZCODE_APP_VERSION` / `ENGRAM_ZCODE_PLATFORM` 控制面查询参数，默认 `4.2.4` / `win32-x64`。规则解析顺序与 ZCode 一致：`modelRules` → `modelApiRules` → `providerSiteRules` → `templateModelRules` → `builtinProviderModelRules`，模型名匹配忽略大小写、Base URL 经 URL 归一化，只取 Engram 运行时真正消费的字段；仅命中兜底 `.*` 通用规则时不覆盖用户手动配置（不会把未知模型改成“仅文本 + 通用思考映射”）。「获取可用模型」同样会按该规则预填新增模型。自动匹配填充的值仍只是模型配置的普通字段，保存后照常进入多端同步；用户手动修改思考档位档位名 / 发送值会清除对应自动映射，改回手动取值。
+
+**请求参数映射（Option Map）**：ZCode 规则的 `reasoningLevel.map` 与 `maxOutputTokens.map` 是受限 CEL 表达式（字面量、变量、对象、数组、比较 / 逻辑 / 算术与条件表达式，无函数调用 / 成员访问 / IO），求值结果作为 JSON Merge Patch 叠加到协议请求体上（`null` 删除字段、对象递归合并、数组整体替换；思考与最大输出两条映射写同一路径时会显式报冲突）。模型配置可额外保存 `reasoningLevelMap` / `maxOutputTokensMap`（随 `agent_model_config` 同步）；配置了思考映射时不再走旧的 `reasoning_effort` / Anthropic budget 发送逻辑，而是按所选档位名生成对应协议字段（如 OpenAI Chat 的 `thinking` / `reasoning_effort`、Responses 的 `reasoning.effort`、Anthropic 的 `thinking` / `output_config.effort`、Gemini 的 `generationConfig.thinkingConfig.thinkingLevel` / `generation_config.thinking_level`），最大输出映射则改写各协议输出上限字段。兼容网关 400 拒绝映射字段时 OpenAI Chat 会先退回旧 `reasoning_effort` 路径（保留最大输出映射）重试；Anthropic 继续复用现有的思考字段无损降级重试。
 
 **思考强度**：每个官方 / 自定义模型都可以在模型行里添加、删除、上移 / 下移思考强度档位。每行由「档位名 → 发送值」组成：档位名是该模型对外的逻辑名称（可自定义，如 `minimal` / `low` / `high` / `xhigh` / `max` / 中文名称），发送值是选中该档位后实际发给模型 API 的参数值（例如档位名 `超高` → 发送值 `max`）；发送值留空表示该档位不发送思考参数，档位列表为空表示该模型不支持思考强度。档位按从低到高排列并保留用户声明顺序；档位名仅支持中文、字母、数字、点、下划线与短横线，最长 40 字，发送值最长 200 字。配置字段 `reasoningEfforts` 形状与 DSH 一致（有序对象 `{ 档位名: 发送值 }`），兼容 ZCode 风格的档位数组和 DSH `false` 空集写法；旧配置未声明该字段时默认 `low / medium / high`，显式空对象 / `false` 表示不发送思考强度。
 
@@ -75,7 +80,7 @@ Engram 原生进程内引擎（assistant/nativeRuntime.ts）
 ## 手机端（Android）：经中枢窄代理远程配置（v1.5.1）
 
 - **能力位**：`GET /api/runtime/capabilities` 的 `features.agentConsole` / `features.videoConfig` 在桌面与 Docker 恒为 true；Android 本机服务在「已绑定中枢」时为 true，未绑定为 false（设置页「Agent 与自动化」整域隐藏，直接访问 `/settings/agent-console` 显示「请先在 多端同步 绑定中枢」）。`agentAdmin` 在手机上仍为 false：外部接入 / Agent 令牌不出现。
-- **路由**：`EngramLocalServer.kt` 新增 18 条 `/api/agent-console/*` 窄代理 + `GET/PUT /api/settings/video-config` + 4 条 `/api/assistant/dream*` + `GET /api/guide`；均先过本机登录态，再以同步成员令牌转发中枢（`proxyAgent` / `proxyHub`）。
+- **路由**：`EngramLocalServer.kt` 新增 `/api/agent-console/*` 窄代理（含新增的 `POST /api/agent-console/models/resolve`）+ `GET/PUT /api/settings/video-config` + 4 条 `/api/assistant/dream*` + `GET /api/guide`；均先过本机登录态，再以同步成员令牌转发中枢（`proxyAgent` / `proxyHub`）。
 - **鉴权**：BFF 的 preHandler 从 `requireAuth` 改为 `requireAssistantAccess`（owner / Agent 令牌 / 同步成员令牌）；`/agent-console/*` 反代与旧 iframe 路径仍 owner-only。
 - **安全**：手机能改中枢的模型 / 插件 / 预设 / 视频模型，但读不到任何 Key 明文（`credentials/describe` 只回 configured）；详见 `docs/ANDROID.md` 的「Agent 与自动化配置」。
 

@@ -665,7 +665,7 @@ class EngramLocalServer private constructor(private val context: Context) {
         // v1.5.1「安卓端补齐 Agent 与自动化配置」：手机不跑 dsh、也不持有模型 Key，
         // 设置 → Agent 与自动化里的配置全部窄代理到已绑定的中枢（成员令牌鉴权），
         // 由中枢的 dsh 进程执行，API Key 只存中枢且接口只回显脱敏后的值。
-        // 下面 18 条与 server/src/routes/agentConsole.ts（内置 Agent 控制台 BFF）一一对应：
+        // 下面与 server/src/routes/agentConsole.ts（内置 Agent 控制台 BFF）一一对应：
         // 方法、路径、路径参数同名，路径参数一律 encoded(...) 后再拼进上游地址。
         get("/api/agent-console/status") { call.proxyAgent("GET", "/api/agent-console/status") }
         post("/api/agent-console/restart") { call.proxyAgent("POST", "/api/agent-console/restart", "{}") }
@@ -680,6 +680,7 @@ class EngramLocalServer private constructor(private val context: Context) {
             call.proxyAgent("DELETE", "/api/agent-console/models/providers/${encoded(call.parameters["id"].orEmpty())}")
         }
         post("/api/agent-console/models/discover") { call.proxyAgent("POST", "/api/agent-console/models/discover", call.receiveText()) }
+        post("/api/agent-console/models/resolve") { call.proxyAgent("POST", "/api/agent-console/models/resolve", call.receiveText()) }
         get("/api/agent-console/plugins") { call.proxyAgent("GET", "/api/agent-console/plugins") }
         patch("/api/agent-console/plugins/config/{cardKey}") {
             call.proxyAgent("PATCH", "/api/agent-console/plugins/config/${encoded(call.parameters["cardKey"].orEmpty())}", call.receiveText())

@@ -60,13 +60,16 @@ interface SyncedAgentModelConfig {
       /** 有序档位名 → 实际发送值；为空对象或 false 表示该模型不支持思考强度 */
       reasoningEfforts?: Record<string, string>;
       inputModalities?: string[];
+      /** ZCode 规则解析出的请求参数映射（受限 CEL → JSON Merge Patch），可选 */
+      reasoningLevelMap?: string;
+      maxOutputTokensMap?: string;
     }>;
     sync?: boolean;               // 整个官方提供商是否同步（缺省 / true = 同步；false = 仅本机保留）
   };
   /** 第三方 / 自定义提供商（llm-pi-ai 的 providers 映射，键=providerId） */
   providers: Record<string, {
     displayName?: string;
-    api?: string;                 // 默认 openai-completions
+    api?: string;                 // 默认 openai-completions；也支持 openai-responses / anthropic-messages / google-generative-ai / google-interactions
     baseURL?: string;
     apiKeyEnv?: string;           // 缺省 = <ID>_API_KEY
     models: Array<{
@@ -76,6 +79,9 @@ interface SyncedAgentModelConfig {
       maxTokens?: number;
       reasoningEfforts?: Record<string, string>;
       input?: string[];
+      /** ZCode 规则解析出的请求参数映射（受限 CEL → JSON Merge Patch），可选 */
+      reasoningLevelMap?: string;
+      maxOutputTokensMap?: string;
     }>;
     sync?: boolean;               // 整个提供商是否同步（缺省 / true = 同步；false = 仅本机保留）
   }>;

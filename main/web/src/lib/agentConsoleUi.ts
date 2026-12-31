@@ -34,7 +34,13 @@ import {
 export { consoleStateLabel, formatStartedAt };
 
 /** 服务端没给协议列表时的兜底（BFF 契约 §1.2） */
-export const DEFAULT_API_PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-messages'];
+export const DEFAULT_API_PROTOCOLS = [
+  'openai-completions',
+  'openai-responses',
+  'anthropic-messages',
+  'google-generative-ai',
+  'google-interactions',
+];
 
 /** DeepSeek 官方开放平台获取 API Key 的直达地址 */
 export const DEEPSEEK_API_KEY_URL = 'https://platform.deepseek.com/api_keys';
@@ -141,12 +147,16 @@ function normalizeOfficialModel(value: unknown): OfficialModelEntry | null {
   const contextWindow = optionalNumber(source.contextWindow);
   const inputModalities = normalizeInputModalities(source.inputModalities);
   const reasoningEfforts = normalizeModelReasoningEfforts(source.reasoningEfforts);
+  const reasoningLevelMap = trimmed(source.reasoningLevelMap);
+  const maxOutputTokensMap = trimmed(source.maxOutputTokensMap);
   return {
     id,
     name: trimmed(source.name) || id,
     ...(contextWindow != null && contextWindow > 0 ? { contextWindow: Math.trunc(contextWindow) } : {}),
     ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
     ...(inputModalities.length ? { inputModalities } : {}),
+    ...(reasoningLevelMap ? { reasoningLevelMap } : {}),
+    ...(maxOutputTokensMap ? { maxOutputTokensMap } : {}),
   };
 }
 
@@ -193,6 +203,8 @@ function normalizeCustomProvider(value: unknown) {
         const maxTokens = optionalNumber(model.maxTokens);
         const input = normalizeInputModalities(model.input);
         const reasoningEfforts = normalizeModelReasoningEfforts(model.reasoningEfforts);
+        const reasoningLevelMap = trimmed(model.reasoningLevelMap);
+        const maxOutputTokensMap = trimmed(model.maxOutputTokensMap);
         return {
           id: modelId,
           name: trimmed(model.name) || modelId,
@@ -200,6 +212,8 @@ function normalizeCustomProvider(value: unknown) {
           ...(maxTokens != null && maxTokens > 0 ? { maxTokens: Math.trunc(maxTokens) } : {}),
           ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
           ...(input.length ? { input } : {}),
+          ...(reasoningLevelMap ? { reasoningLevelMap } : {}),
+          ...(maxOutputTokensMap ? { maxOutputTokensMap } : {}),
         };
       })
       .filter((item): item is CustomProviderModelEntry => item != null)

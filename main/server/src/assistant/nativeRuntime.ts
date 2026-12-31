@@ -516,6 +516,8 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           ...(result.reasoning ? { reasoning: result.reasoning } : {}),
           ...(result.reasoningSignature ? { reasoningSignature: result.reasoningSignature } : {}),
           ...(result.redactedThinking?.length ? { redactedThinking: result.redactedThinking } : {}),
+          ...(result.googleThoughtSignature ? { googleThoughtSignature: result.googleThoughtSignature } : {}),
+          ...(result.googleReasoningSignature ? { googleReasoningSignature: result.googleReasoningSignature } : {}),
           ...(result.toolCalls.length ? { toolCalls: result.toolCalls } : {}),
         });
 

@@ -26,7 +26,8 @@ import {
 } from '../assistant/nativeConfig.js';
 import { resolveNativeToolRegistry } from '../assistant/nativeTools.js';
 import { DEFAULT_OFFICIAL_INPUT_MODALITIES, normalizeInputModalities } from '../assistant/modelCapabilities.js';
-import { OFFICIAL_PROVIDER_SCOPE, officialKeyRef } from '../lib/agentModelConfig.js';
+import { OFFICIAL_PROVIDER_SCOPE, normalizeModelOptionMapField, officialKeyRef } from '../lib/agentModelConfig.js';
+import { resolveZcodeModelSuggestion } from '../assistant/zcodeModelRules.js';
 import { modelKeyRef } from '../lib/videoModel.js';
 import { MAX_TOKEN_LIMIT, parseTokenLimit } from '../lib/tokenLimits.js';
 import {
@@ -46,7 +47,13 @@ import { markAgentProviderDeleted, mirrorAgentModelConfig, recordProviderSyncCha
  *  - API Key 一律只写不读，接口仅回显 `configured` / `apiKeyConfigured` 布尔值。
  */
 
-const API_PROTOCOLS: ModelWireApi[] = ['openai-completions', 'openai-responses', 'anthropic-messages'];
+const API_PROTOCOLS: ModelWireApi[] = [
+  'openai-completions',
+  'openai-responses',
+  'anthropic-messages',
+  'google-generative-ai',
+  'google-interactions',
+];
 const SERVER_STARTED_AT = Date.now();
 const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** 模型级 token 上限（上下文窗口 / 最大输出）：支持带 K / M 单位的输入（大小写均可）；空值/非法值视为未设置，上限 10M */
@@ -68,6 +75,32 @@ function preservedOrIncomingReasoningEfforts(
     return normalizeModelReasoningEfforts(existing.reasoningEfforts);
   }
   return undefined;
+}
+
+function reasoningEffortsChanged(
+  incoming: { reasoningEfforts?: unknown },
+  existing: { reasoningEfforts?: ModelReasoningEfforts } | undefined,
+): boolean {
+  if (!Object.prototype.hasOwnProperty.call(incoming, 'reasoningEfforts')) return false;
+  const next = normalizeModelReasoningEfforts(incoming.reasoningEfforts);
+  if (next === undefined) return false;
+  return JSON.stringify(next) !== JSON.stringify(existing?.reasoningEfforts ?? undefined);
+}
+
+/** 请求参数映射：incoming 显式提供才采用（null/空串清除）；缺失时保留旧值，但思考档位被改动后旧 map 失效。 */
+function preservedOrIncomingOptionMap(
+  incoming: Record<string, unknown>,
+  existing: { reasoningLevelMap?: string; maxOutputTokensMap?: string } | undefined,
+  field: 'reasoningLevelMap' | 'maxOutputTokensMap',
+  variable: 'reasoningLevel' | 'maxOutputTokens',
+  reasoningChanged = false,
+): string | undefined {
+  if (Object.prototype.hasOwnProperty.call(incoming, field)) {
+    const value = incoming[field];
+    return value == null || value === '' ? undefined : normalizeModelOptionMapField(value, variable);
+  }
+  if (field === 'reasoningLevelMap' && reasoningChanged) return undefined;
+  return existing?.[field] ? normalizeModelOptionMapField(existing[field], variable) : undefined;
 }
 
 let configRevision = 1;
@@ -111,6 +144,8 @@ function modelsPayload() {
     ...(typeof m.contextWindow === 'number' ? { contextWindow: m.contextWindow } : {}),
     ...(m.reasoningEfforts !== undefined ? { reasoningEfforts: m.reasoningEfforts } : {}),
     inputModalities: normalizeInputModalities(m.inputModalities, ['text']),
+    ...(m.reasoningLevelMap ? { reasoningLevelMap: m.reasoningLevelMap } : {}),
+    ...(m.maxOutputTokensMap ? { maxOutputTokensMap: m.maxOutputTokensMap } : {}),
   }));
 
   const customProviders = Object.entries(cfg.providers).map(([id, p]) => {
@@ -129,6 +164,8 @@ function modelsPayload() {
         ...(typeof m.maxTokens === 'number' && m.maxTokens > 0 ? { maxTokens: m.maxTokens } : {}),
         ...(m.reasoningEfforts !== undefined ? { reasoningEfforts: m.reasoningEfforts } : {}),
         ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
+        ...(m.reasoningLevelMap ? { reasoningLevelMap: m.reasoningLevelMap } : {}),
+        ...(m.maxOutputTokensMap ? { maxOutputTokensMap: m.maxOutputTokensMap } : {}),
       })),
       sync: p.sync !== false,
       revision: configRevision,
@@ -531,13 +568,19 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
         .filter((m: any) => m && typeof m.id === 'string' && m.id.trim())
         .map((m: any) => {
           const id = m.id.trim();
-          const reasoningEfforts = preservedOrIncomingReasoningEfforts(m, previousById.get(id));
+          const previous = previousById.get(id);
+          const reasoningEfforts = preservedOrIncomingReasoningEfforts(m, previous);
+          const changedReasoning = reasoningEffortsChanged(m, previous);
+          const reasoningLevelMap = preservedOrIncomingOptionMap(m, previous, 'reasoningLevelMap', 'reasoningLevel', changedReasoning);
+          const maxOutputTokensMap = preservedOrIncomingOptionMap(m, previous, 'maxOutputTokensMap', 'maxOutputTokens');
           return {
             id,
             name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : id,
             ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
             ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
             inputModalities: normalizeInputModalities(m.inputModalities, DEFAULT_OFFICIAL_INPUT_MODALITIES),
+            ...(reasoningLevelMap ? { reasoningLevelMap } : {}),
+            ...(maxOutputTokensMap ? { maxOutputTokensMap } : {}),
           };
         });
       if (cleaned.length > 0) cfg.official.models = cleaned;
@@ -589,7 +632,11 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
             const modelId = m.id.trim();
             const contextWindow = positiveTokenLimit(m.contextWindow);
             const maxTokens = positiveTokenLimit(m.maxTokens);
-            const reasoningEfforts = preservedOrIncomingReasoningEfforts(m, previousById.get(modelId));
+            const previous = previousById.get(modelId);
+            const reasoningEfforts = preservedOrIncomingReasoningEfforts(m, previous);
+            const changedReasoning = reasoningEffortsChanged(m, previous);
+            const reasoningLevelMap = preservedOrIncomingOptionMap(m, previous, 'reasoningLevelMap', 'reasoningLevel', changedReasoning);
+            const maxOutputTokensMap = preservedOrIncomingOptionMap(m, previous, 'maxOutputTokensMap', 'maxOutputTokens');
             return {
               id: modelId,
               name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : modelId,
@@ -597,6 +644,8 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
               ...(maxTokens != null ? { maxTokens } : {}),
               ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
               ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
+              ...(reasoningLevelMap ? { reasoningLevelMap } : {}),
+              ...(maxOutputTokensMap ? { maxOutputTokensMap } : {}),
             };
           })
       : existing?.models ?? [];
@@ -662,26 +711,90 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
     return modelsPayload();
   });
 
+  app.post('/api/agent-console/models/resolve', async (req, reply) => {
+    const body = (req.body || {}) as {
+      provider?: unknown;
+      api?: unknown;
+      baseURL?: unknown;
+      modelId?: unknown;
+    };
+    const modelId = typeof body.modelId === 'string' ? body.modelId.trim() : '';
+    if (!modelId) return reply.code(400).send({ error: 'modelId 不能为空' });
+    const cfg = getNativeModelsConfig();
+    const providerId = typeof body.provider === 'string' ? body.provider.trim() : '';
+    let api = typeof body.api === 'string' ? body.api.trim() : '';
+    let baseURL = typeof body.baseURL === 'string' ? body.baseURL.trim() : '';
+    let templateProviderId: string | undefined = providerId || undefined;
+    if (providerId === OFFICIAL_PROVIDER_ID || providerId === 'deepseek') {
+      api = api || 'openai-completions';
+      baseURL = baseURL || cfg.official.baseURL || OFFICIAL_BASE_URL;
+      templateProviderId = OFFICIAL_PROVIDER_ID;
+    } else if (providerId && cfg.providers[providerId]) {
+      const provider = cfg.providers[providerId];
+      api = api || provider.api || 'openai-completions';
+      baseURL = baseURL || provider.baseURL || '';
+    } else if (!api) {
+      api = 'openai-completions';
+    }
+    const result = await resolveZcodeModelSuggestion({
+      modelId,
+      api,
+      baseUrl: baseURL || undefined,
+      providerId: templateProviderId,
+    });
+    return result;
+  });
+
   app.post('/api/agent-console/models/discover', async (req, reply) => {
-    const body = (req.body || {}) as { provider?: string; baseURL?: string; apiKey?: string };
+    const body = (req.body || {}) as { provider?: string; baseURL?: string; apiKey?: string; api?: string };
     const cfg = getNativeModelsConfig();
     let baseURL = typeof body.baseURL === 'string' ? body.baseURL.trim() : '';
     let apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    let api = typeof body.api === 'string' ? body.api.trim() : '';
+    let templateProviderId: string | undefined;
 
     if (body.provider === OFFICIAL_PROVIDER_ID) {
       baseURL = baseURL || cfg.official.baseURL || OFFICIAL_BASE_URL;
+      api = api || 'openai-completions';
+      templateProviderId = OFFICIAL_PROVIDER_ID;
       const ref = officialKeyRef(cfg.official);
       apiKey = apiKey || cfg.keys[ref] || process.env[ref] || process.env.DEEPSEEK_API_KEY || '';
     } else if (body.provider && cfg.providers[body.provider]) {
       const p = cfg.providers[body.provider];
       baseURL = baseURL || p.baseURL || '';
+      api = api || p.api || 'openai-completions';
+      templateProviderId = body.provider;
       const ref = modelKeyRef(body.provider, p.apiKeyEnv);
       apiKey = apiKey || cfg.keys[ref] || process.env[ref] || '';
+    } else if (body.provider) {
+      templateProviderId = body.provider;
     }
 
     try {
       const models = await discoverOpenAiModels(baseURL, apiKey);
-      return { models };
+      const enriched = await Promise.all(models.map(async (model) => {
+        const resolved = await resolveZcodeModelSuggestion({
+          modelId: model.id,
+          api: api || 'openai-completions',
+          baseUrl: baseURL || undefined,
+          providerId: templateProviderId,
+        });
+        const suggestion = resolved.suggestion;
+        return {
+          ...model,
+          ...(model.contextWindow == null && suggestion.contextWindow != null
+            ? { contextWindow: suggestion.contextWindow }
+            : {}),
+          ...(model.maxTokens == null && suggestion.maxTokens != null
+            ? { maxTokens: suggestion.maxTokens }
+            : {}),
+          ...(suggestion.input?.length ? { input: suggestion.input } : {}),
+          ...(suggestion.reasoningEfforts ? { reasoningEfforts: suggestion.reasoningEfforts } : {}),
+          ...(suggestion.reasoningLevelMap ? { reasoningLevelMap: suggestion.reasoningLevelMap } : {}),
+          ...(suggestion.maxOutputTokensMap ? { maxOutputTokensMap: suggestion.maxOutputTokensMap } : {}),
+        };
+      }));
+      return { models: enriched };
     } catch (error: any) {
       return reply.code(502).send({ error: error?.message ? String(error.message) : '拉取模型列表失败' });
     }
