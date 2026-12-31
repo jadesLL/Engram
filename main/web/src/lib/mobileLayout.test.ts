@@ -374,6 +374,7 @@ test('安卓端 Agent 与自动化：能力位、窄代理与服务端成员鉴�
     ['会话批量归档/删除', '/api/assistant/sessions/bulk'],
     ['会话自动归档规则', '/api/assistant/session-policy'],
     ['本对话模型列表', '/api/assistant/models'],
+    ['模型与思考强度记忆', '/api/assistant/chat-preference'],
   ] as const) {
     const proxy = new RegExp('proxy(?:Agent|Hub)\\("[A-Z]+",\\s*"' + route);
     assert.match(localServer, proxy, '安卓本地服务缺 ' + label + ' 的窄代理（' + route + '）');

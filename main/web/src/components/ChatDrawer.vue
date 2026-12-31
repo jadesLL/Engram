@@ -673,11 +673,11 @@
           >
             <Icon name="inbox" :size="14" />
           </button>
-          <!-- 本对话模型与思考强度：切换只影响这个会话，下一轮生效；默认值仍由控制台统一配置 -->
+          <!-- 模型与思考强度：选择后全局记住，换会话/新建对话/重启都不变；从未选过才用控制台默认 -->
           <span
             v-if="modelPickerVisible"
             class="composer-model"
-            v-tooltip="'本对话使用的模型：切换后下一轮生效；「跟随默认」用内置 Agent 控制台里的默认模型'"
+            v-tooltip="'当前使用的模型：选择后一直记住，换对话或新建对话都不变（下一轮回复生效）'"
           >
             <AppSelect
               :model-value="sessionModelValue"
@@ -686,7 +686,7 @@
               variant="mini"
               aria-label="本对话模型"
               placeholder="默认模型"
-              :disabled="savingSessionModel || savingSessionEffort"
+              :disabled="chat.savingModelPreference"
               empty-text="读不到模型列表"
               @open="loadChatModels(true)"
               @change="onSessionModelChange"
@@ -695,7 +695,7 @@
           <span
             v-if="effortPickerVisible"
             class="composer-effort"
-            v-tooltip="'本对话的思考强度：「跟随默认」用设置 → 内置 Agent 控制台里的默认思考强度；只列出当前模型声明的档位，切换后下一轮生效'"
+            v-tooltip="'思考强度：选择后一直记住，换对话或新建对话都不变；只列出当前模型支持的档位（括号内为实际档位名），下一轮回复生效'"
           >
             <AppSelect
               :model-value="sessionEffortValue"
@@ -704,7 +704,7 @@
               variant="mini"
               aria-label="本对话思考强度"
               placeholder="思考强度"
-              :disabled="savingSessionModel || savingSessionEffort"
+              :disabled="chat.savingModelPreference"
               empty-text="当前模型不支持思考强度"
               @open="loadChatModels(true)"
               @change="onSessionEffortChange"
@@ -769,21 +769,15 @@ import { useAppStore } from '../stores/app';
 import {
   chatEffortSelectOptions,
   chatEffortSelectValue,
-  chatModelEffortOverride,
-  chatModelSupportedEfforts,
   chatModelRouteLabel,
   chatModelSelectOptions,
-  hasExplicitModelRoute,
+  chatModelSelectedRoute,
   modelChoiceValue,
-  normalizeChatModelsPayload,
   parseModelChoiceValue,
-  type ChatModelRoute,
-  type ChatModelsPayload,
 } from '../lib/chatModel';
 import {
   normalizeReasoningEffort,
   reasoningEffortShortLabel,
-  resolveModelReasoningEffort,
 } from '../lib/reasoningEffort';
 import { useDismissOnOutside } from '../lib/dismissOnOutside';
 import { useInboxStore, type InboxUpload } from '../stores/inbox';
@@ -974,14 +968,9 @@ const canSend = computed(
   )
 );
 
-/* ===== 本对话模型与思考强度：只影响当前会话，切换后下一轮生效；不参与多端同步 ===== */
-const chatModels = ref<ChatModelsPayload | null>(null);
-const chatModelsLoading = ref(false);
-const savingSessionModel = ref(false);
-const savingSessionEffort = ref(false);
-let chatModelsLoadedAt = 0;
-
-const sessionModel = computed(() => chat.snapshot?.session.model ?? null);
+/* ===== 模型与思考强度：全局记住这次选择，换会话 / 新建对话 / 重启后都保持；未选过才用控制台默认 ===== */
+const chatModels = computed(() => chat.chatModels);
+const sessionModel = computed(() => chatModelSelectedRoute(chatModels.value));
 const sessionModelValue = computed(() => modelChoiceValue(sessionModel.value));
 const sessionModelOptions = computed(() => chatModelSelectOptions(chatModels.value, sessionModel.value));
 const sessionModelTitle = computed(
@@ -999,33 +988,16 @@ const effortPickerVisible = computed(
   () => modelPickerVisible.value && sessionEffortOptions.value.length > 0
 );
 
-/**
- * 模型目录：首次能看到模型 / 思考强度选择器时自动加载一次，之后 60 秒内复用；
- * 展开下拉时强制刷新（设置页刚改过默认模型/强度也能立刻看到）。
- * 走 /api/assistant/models（profile patch + dump-config），不会顺带拉起控制台进程。
- */
-async function loadChatModels(force = false): Promise<void> {
-  if (chatModelsLoading.value) return;
-  if (!force && chatModels.value && Date.now() - chatModelsLoadedAt < 60_000) return;
-  chatModelsLoading.value = true;
-  try {
-    const { data } = await api.get('/api/assistant/models');
-    chatModels.value = normalizeChatModelsPayload(data);
-    chatModelsLoadedAt = Date.now();
-  } catch {
-    // 旧服务端 / 临时失败：保留已有目录；首次失败时下拉只剩「跟随默认」，不影响发消息
-  } finally {
-    chatModelsLoading.value = false;
-  }
+/** 目录存在 chat store 里：抽屉与 AI 首页共用，选一次两边立刻同步；展开下拉时强制刷新 */
+function loadChatModels(force = false): Promise<void> {
+  return chat.loadChatModels(force);
 }
 
-/** 设置页保存了默认模型 / 思考强度后立即刷新本抽屉的目录与默认值（不等 60 秒缓存过期） */
+/** 设置页保存了默认模型 / 思考强度后立即刷新目录（用户没选过的部分会跟着新默认走） */
 function onAgentModelsChanged(): void {
   void loadChatModels(true);
 }
 
-// 思考强度下拉必须知道当前模型的可用档位：模型目录在首次能看到选择器时自动加载；
-// 之后仍按 60 秒缓存，展开下拉时也会复用/刷新同一份目录。
 watch(
   modelPickerVisible,
   (visible) => {
@@ -1035,80 +1007,28 @@ watch(
 );
 
 async function onSessionModelChange(value: string): Promise<void> {
-  const id = chat.snapshot?.session.id;
-  if (!id || savingSessionModel.value || savingSessionEffort.value) return;
+  if (chat.savingModelPreference) return;
   const next = parseModelChoiceValue(value);
+  if (!next || !next.provider || !next.model) return;
   const current = sessionModel.value;
-  if ((next?.provider || '') === (current?.provider || '') && (next?.model || '') === (current?.model || '')) return;
-  // 只有会话显式覆盖过强度才跟着带过去；跟随默认时换模型后仍继续跟随设置里的默认强度
-  const currentEffortOverride = chatModelEffortOverride(chatModels.value, current);
-  let nextRoute: ChatModelRoute | null = null;
-  if (next) {
-    const supported = chatModelSupportedEfforts(chatModels.value, next);
-    const resolvedEffort = currentEffortOverride
-      ? resolveModelReasoningEffort(supported, currentEffortOverride)
-      : undefined;
-    nextRoute = { ...next, ...(resolvedEffort ? { reasoningEffort: resolvedEffort } : {}) };
-  } else if (currentEffortOverride) {
-    // 只切回「跟随默认模型」不丢掉单独设过的思考强度
-    nextRoute = { reasoningEffort: currentEffortOverride };
-  }
-  savingSessionModel.value = true;
+  if (current?.provider === next.provider && current?.model === next.model) return;
   try {
-    await chat.setSessionModel(id, nextRoute);
-    const effortLabel = nextRoute?.reasoningEffort
-      ? `（思考强度：${reasoningEffortShortLabel(nextRoute.reasoningEffort)}）`
-      : '';
-    notify.success(
-      next
-        ? `已切换到 ${chatModelRouteLabel(chatModels.value, nextRoute ?? next)}${effortLabel}，下一轮生效`
-        : currentEffortOverride
-          ? `已恢复跟随默认模型${effortLabel}，下一轮生效`
-          : '已恢复跟随默认模型，下一轮生效'
-    );
+    await chat.chooseChatModel({ provider: next.provider, model: next.model });
+    notify.success(`已切换到 ${chatModelRouteLabel(chatModels.value, next)}，之后对话都会用这个模型`);
   } catch (error) {
     notify.error(errorMessage(error, '切换模型失败'));
-  } finally {
-    savingSessionModel.value = false;
   }
 }
 
-/**
- * 只改当前会话的思考强度，下一轮生效：
- * - 选「跟随默认」（空串）= 清掉会话覆盖；模型仍保持原来的选择（或继续跟随默认）；
- * - 选具体档位且当前在跟随默认模型 = 落成只带 reasoningEffort 的路由，模型继续跟随设置默认；
- * - 当前已显式指定模型 = 保留该模型，只更新强度。
- */
 async function onSessionEffortChange(value: string): Promise<void> {
-  const id = chat.snapshot?.session.id;
-  if (!id || savingSessionModel.value || savingSessionEffort.value) return;
-  const nextEffort = value ? normalizeReasoningEffort(value) : undefined;
-  if (value && !nextEffort) return;
-  const current = sessionModel.value;
-  const currentOverride = chatModelEffortOverride(chatModels.value, current);
-  if (nextEffort ? currentOverride === nextEffort : !currentOverride) return;
-  let nextRoute: ChatModelRoute | null;
-  if (nextEffort) {
-    nextRoute = hasExplicitModelRoute(current)
-      ? { provider: current.provider, model: current.model, reasoningEffort: nextEffort }
-      : { reasoningEffort: nextEffort };
-  } else {
-    nextRoute = hasExplicitModelRoute(current)
-      ? { provider: current.provider, model: current.model }
-      : null;
-  }
-  savingSessionEffort.value = true;
+  if (chat.savingModelPreference) return;
+  const nextEffort = normalizeReasoningEffort(value);
+  if (!nextEffort || sessionEffortValue.value === nextEffort) return;
   try {
-    await chat.setSessionModel(id, nextRoute);
-    notify.success(
-      nextEffort
-        ? `思考强度已设为${reasoningEffortShortLabel(nextEffort)}，下一轮生效`
-        : '已恢复跟随默认思考强度，下一轮生效'
-    );
+    await chat.chooseChatEffort(nextEffort);
+    notify.success(`思考强度已设为${reasoningEffortShortLabel(nextEffort)}，之后对话都会用它`);
   } catch (error) {
     notify.error(errorMessage(error, '切换思考强度失败'));
-  } finally {
-    savingSessionEffort.value = false;
   }
 }
 

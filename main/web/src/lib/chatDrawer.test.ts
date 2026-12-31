@@ -139,21 +139,24 @@ test('编辑页的编辑态点正文不收 Agent，阅读模式与其它页面�
   assert.equal(chatDismissOnOutside({ readingMode: false, overlay: true, path: '/page/abc' }), true);
 });
 
-test('ChatDrawer：输入区提供本对话思考强度下拉，并按当前模型支持集写入会话路由', () => {
+test('ChatDrawer：输入区模型与思考强度下拉使用全局持久记忆，不再只写单会话', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const drawer = fs.readFileSync(path.resolve(here, '..', 'components', 'ChatDrawer.vue'), 'utf8');
-  assert.match(drawer, /aria-label="本对话思考强度"/, '缺少本对话思考强度下拉');
+  const store = fs.readFileSync(path.resolve(here, '..', 'stores', 'chat.ts'), 'utf8');
+  assert.match(drawer, /aria-label="本对话模型"/, '缺少模型下拉');
+  assert.match(drawer, /aria-label="本对话思考强度"/, '缺少思考强度下拉');
   assert.match(drawer, /v-if="effortPickerVisible"/, '强度下拉没有按可用模型档位显隐');
   assert.match(drawer, /:model-value="sessionEffortValue"/);
   assert.match(drawer, /:options="sessionEffortOptions"/);
   assert.match(drawer, /@change="onSessionEffortChange"/);
-  assert.match(drawer, /chatEffortSelectValue\(chatModels\.value, sessionModel\.value\)/, '下拉当前值没有区分「跟随默认」与显式覆盖');
-  assert.match(drawer, /chatModelEffortOverride\(chatModels\.value, current\)/, '切换模型时没有按会话覆盖强度取舍');
-  assert.match(drawer, /chatEffortSelectOptions\(chatModels\.value, sessionModel\.value\)/, '强度选项没有按会话模型支持集生成');
-  assert.match(drawer, /async function onSessionEffortChange\(value: string\)/);
-  assert.match(drawer, /reasoningEffort: nextEffort/, '切换强度没有写回会话路由');
-  assert.match(drawer, /\{ reasoningEffort: nextEffort \}/, '跟随默认模型时改强度应只覆盖强度、继续跟随默认模型');
-  assert.match(drawer, /已恢复跟随默认思考强度/, '缺少恢复跟随默认强度的提示');
-  assert.match(drawer, /watch\([\s\S]{0,80}modelPickerVisible[\s\S]{0,120}loadChatModels\(\)/, '显示强度控件前没有自动加载模型档位目录');
+  assert.match(drawer, /chatModelSelectedRoute\(chatModels\.value\)/, '模型当前值没有读取全局记住的选择');
+  assert.match(drawer, /chatEffortSelectValue\(chatModels\.value, sessionModel\.value\)/, '强度当前值没有读取全局记住的档位');
+  assert.match(drawer, /chatEffortSelectOptions\(chatModels\.value, sessionModel\.value\)/, '强度选项没有按当前模型支持集生成');
+  assert.match(drawer, /async function onSessionModelChange\(value: string\)/);
+  assert.match(drawer, /chat\.chooseChatModel\(\{ provider: next\.provider, model: next\.model \}\)/, '选模型没有写全局持久偏好');
+  assert.match(drawer, /chat\.chooseChatEffort\(nextEffort\)/, '选强度没有写全局持久偏好');
+  assert.match(store, /api\.put\('\/api\/assistant\/chat-preference'/, 'chat store 必须把模型/强度选择持久保存到服务端');
+  assert.doesNotMatch(drawer, /sessionModel = computed\(\(\) => chat\.snapshot/, '下拉当前值不应来自单会话 session.model（换会话就会变）');
+  assert.match(drawer, /watch\([\s\S]{0,80}modelPickerVisible[\s\S]{0,120}loadChatModels\(\)/, '显示选择器前没有自动加载模型目录');
   assert.match(drawer, /engram:agent-models-changed/, '设置页改默认模型/强度后抽屉没有收到刷新通知');
 });

@@ -1,6 +1,8 @@
 import type { SyncedAgentModelConfig } from '../lib/agentModelConfig.js';
+import { getSetting, setSetting } from '../lib/db.js';
 import {
   effectiveReasoningEffort,
+  normalizeReasoningEffort,
   resolveModelReasoningEffort,
   supportedModelReasoningEfforts,
   type ReasoningEffortLevel,
@@ -10,6 +12,7 @@ import {
   getNativeModelsConfig,
   OFFICIAL_PROVIDER_ID,
   type AgentModelRoute,
+  type SessionModelRoute,
 } from './nativeConfig.js';
 
 /**
@@ -29,11 +32,66 @@ export interface ChatModelOption {
 }
 
 export interface ChatModelsPayload {
-  /** 当前有效默认模型（会话没有指定时用它）；reasoningEffort 已按默认模型支持集回落 */
+  /** 控制台默认模型（用户从未选过模型时用它）；reasoningEffort 已按默认模型支持集回落 */
   default: AgentModelRoute | null;
-  /** 控制台配置的默认思考强度档位名（未按模型回落）；会话显式模型未指定强度时以它为期望档位 */
+  /** 控制台配置的默认思考强度档位名（未按模型回落）；用户从未选过强度时以它为期望档位 */
   defaultReasoningEffort: ReasoningEffortLevel;
+  /** 用户在对话输入区记住的模型 / 思考强度选择；空对象 = 还没选过，用控制台默认 */
+  preference: ChatModelPreference;
   options: ChatModelOption[];
+}
+
+/**
+ * 对话输入区全局记住的模型 / 思考强度选择（2027-01-01 起取代「按会话各选各的」）：
+ * - 存本机 SQLite `settings`（`chat_model_preference`），不随会话走、不跨端同步；
+ * - 用户选过的模型与思考强度在换会话、新建对话、重启软件后都保持，只有从未选过时才用控制台默认。
+ */
+export const CHAT_MODEL_PREFERENCE_KEY = 'chat_model_preference';
+
+export interface ChatModelPreference {
+  provider?: string;
+  model?: string;
+  reasoningEffort?: string;
+}
+
+export function normalizeChatModelPreference(input: unknown): ChatModelPreference {
+  if (!input || typeof input !== 'object') return {};
+  const raw = input as Record<string, unknown>;
+  const provider = typeof raw.provider === 'string' ? raw.provider.trim() : '';
+  const model = typeof raw.model === 'string' ? raw.model.trim() : '';
+  const reasoningEffort = normalizeReasoningEffort(raw.reasoningEffort);
+  return {
+    ...(provider && model ? { provider, model } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+  };
+}
+
+export function getChatModelPreference(): ChatModelPreference {
+  try {
+    const raw = getSetting(CHAT_MODEL_PREFERENCE_KEY);
+    if (!raw || !raw.trim()) return {};
+    return normalizeChatModelPreference(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+export function saveChatModelPreference(input: unknown): ChatModelPreference {
+  const pref = normalizeChatModelPreference(input);
+  setSetting(CHAT_MODEL_PREFERENCE_KEY, Object.keys(pref).length ? JSON.stringify(pref) : '');
+  return pref;
+}
+
+/** 运行时用的模型路由：只来自全局记忆；空 = 控制台默认模型 + 默认强度 */
+export function chatModelPreferenceRoute(pref: ChatModelPreference): SessionModelRoute | null {
+  const normalized = normalizeChatModelPreference(pref);
+  const route: SessionModelRoute = {
+    ...(normalized.provider && normalized.model
+      ? { provider: normalized.provider, model: normalized.model }
+      : {}),
+    ...(normalized.reasoningEffort ? { reasoningEffort: normalized.reasoningEffort } : {}),
+  };
+  return Object.keys(route).length ? route : null;
 }
 
 const OFFICIAL_LABEL = 'DeepSeek';
@@ -57,6 +115,7 @@ function effortsForModel(config: SyncedAgentModelConfig, provider: string, model
 export function chatModelOptions(
   config: SyncedAgentModelConfig,
   defaultRoute: AgentModelRoute | null,
+  preference: ChatModelPreference = {},
 ): ChatModelsPayload {
   const options: ChatModelOption[] = [];
   const seen = new Set<string>();
@@ -101,16 +160,22 @@ export function chatModelOptions(
       ...(effort ? { reasoningEffort: effort } : {}),
     };
   }
-  return { default: resolvedDefault, defaultReasoningEffort: defaultEffort, options };
+  return { default: resolvedDefault, defaultReasoningEffort: defaultEffort, preference, options };
 }
 
 /** 读本机可用的聊天模型（设置页/聊天抽屉共用；失败一律降级为空目录，绝不抛） */
 export function chatModelsPayload(): ChatModelsPayload {
+  const preference = getChatModelPreference();
   try {
     const config = getNativeModelsConfig();
     const defaultRoute = effectiveDefaultRoute();
-    return chatModelOptions(config, defaultRoute);
+    return chatModelOptions(config, defaultRoute, preference);
   } catch {
-    return { default: null, defaultReasoningEffort: effectiveReasoningEffort(undefined), options: [] };
+    return {
+      default: null,
+      defaultReasoningEffort: effectiveReasoningEffort(undefined),
+      preference,
+      options: [],
+    };
   }
 }

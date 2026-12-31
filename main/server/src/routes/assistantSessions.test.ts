@@ -53,7 +53,7 @@ beforeEach(() => {
   db.prepare(`DELETE FROM assistant_sessions`).run();
   db.prepare(`DELETE FROM assistant_messages`).run();
   db.prepare(`DELETE FROM assistant_runs`).run();
-  db.prepare(`DELETE FROM settings WHERE key = 'agent_session_policy'`).run();
+  db.prepare(`DELETE FROM settings WHERE key IN ('agent_session_policy', 'chat_model_preference')`).run();
 });
 
 const auth = () => ({ authorization: `Bearer ${token}` });
@@ -432,3 +432,102 @@ test('PATCH 只覆盖思考强度：继续跟随默认模型，可恢复跟随�
     saveNativeModelsConfig(initial);
   }
 });
+
+test('模型与思考强度全局记忆：PUT chat-preference 持久保存到 SQLite，跨会话/新建会话/重启读取一致，端点解析用记住的选择', async () => {
+  const {
+    getNativeModelsConfig,
+    resolveNativeModelEndpoint,
+    saveNativeModelsConfig,
+  } = await import('../assistant/nativeConfig.js');
+  const { chatModelPreferenceRoute, getChatModelPreference, CHAT_MODEL_PREFERENCE_KEY } = await import('../assistant/chatModels.js');
+  const initial = getNativeModelsConfig();
+  try {
+    saveNativeModelsConfig({
+      ...initial,
+      keys: { ...initial.keys, MEM_MODEL_KEY: 'test-key' },
+      default: { provider: 'mem-test', model: 'default-m', reasoningEffort: 'medium' },
+      providers: {
+        ...initial.providers,
+        'mem-test': {
+          displayName: '记忆测试',
+          api: 'openai-completions',
+          baseURL: 'https://mem-test.example/v1',
+          apiKeyEnv: 'MEM_MODEL_KEY',
+          models: [
+            { id: 'default-m', name: '默认模型', reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' }, input: ['text'] },
+            { id: 'chosen-m', name: '用户选的模型', reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' }, input: ['text'] },
+          ],
+        },
+      },
+    });
+
+    // 初始：没有记忆，preference 为空对象，目录 default 仍是控制台默认模型
+    const initialPayload = await app.inject({ method: 'GET', url: '/api/assistant/models', headers: auth() });
+    assert.deepEqual(initialPayload.json().preference, {});
+    assert.equal(initialPayload.json().default.model, 'default-m');
+
+    // 参数校验：半截模型对 / 非法强度 400
+    for (const bad of [null, { provider: 'mem-test' }, { model: 'chosen-m' }, { reasoningEffort: 'bad level' }]) {
+      const res = await app.inject({ method: 'PUT', url: '/api/assistant/chat-preference', headers: auth(), payload: bad });
+      assert.equal(res.statusCode, 400, `chat-preference ${JSON.stringify(bad)} 应当 400`);
+    }
+
+    // 保存「chosen-m + low」：不同会话行不影响运行时模型选择，端点解析读全局记忆
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/assistant/chat-preference',
+      headers: { authorization: `Bearer ${memberToken}` },
+      payload: { provider: 'mem-test', model: 'chosen-m', reasoningEffort: 'low' },
+    });
+    assert.equal(saved.statusCode, 200, '成员令牌（手机窄代理）也可以写全局记忆');
+    assert.deepEqual(saved.json().preference, { provider: 'mem-test', model: 'chosen-m', reasoningEffort: 'low' });
+    assert.deepEqual(
+      JSON.parse(db.prepare(`SELECT value FROM settings WHERE key = ?`).get(CHAT_MODEL_PREFERENCE_KEY).value),
+      { provider: 'mem-test', model: 'chosen-m', reasoningEffort: 'low' },
+      '必须真正落 SQLite settings 表，重启不丢'
+    );
+
+    const modelsAfter = await app.inject({ method: 'GET', url: '/api/assistant/models', headers: auth() });
+    assert.deepEqual(modelsAfter.json().preference, { provider: 'mem-test', model: 'chosen-m', reasoningEffort: 'low' });
+    assert.deepEqual(
+      chatModelPreferenceRoute(getChatModelPreference()),
+      { provider: 'mem-test', model: 'chosen-m', reasoningEffort: 'low' }
+    );
+    // 新会话（没有 session.model）按全局记忆解析模型与强度
+    const newSessionId = create('新建会话');
+    assert.equal(repo.getSession(newSessionId)?.model, null, '新建会话自身不带 session.model 覆盖');
+    const endpoint = resolveNativeModelEndpoint(chatModelPreferenceRoute(getChatModelPreference()));
+    assert.equal(endpoint?.provider, 'mem-test');
+    assert.equal(endpoint?.model, 'chosen-m');
+    assert.equal(endpoint?.reasoningEffort, 'low');
+
+    // 只改思考强度时保留已记住的模型：客户端传完整 preference（store chooseChatEffort 行为）
+    await app.inject({
+      method: 'PUT',
+      url: '/api/assistant/chat-preference',
+      headers: auth(),
+      payload: { provider: 'mem-test', model: 'chosen-m', reasoningEffort: 'high' },
+    });
+    assert.equal(resolveNativeModelEndpoint(chatModelPreferenceRoute(getChatModelPreference()))?.model, 'chosen-m');
+    assert.equal(resolveNativeModelEndpoint(chatModelPreferenceRoute(getChatModelPreference()))?.reasoningEffort, 'high');
+
+    // 旧客户端走 PATCH session model 也会同步到全局记忆；model: null 清空记忆回控制台默认
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/assistant/sessions/${newSessionId}`,
+      headers: auth(),
+      payload: { model: { provider: 'mem-test', model: 'default-m', reasoningEffort: 'medium' } },
+    });
+    assert.equal(getChatModelPreference().model, 'default-m');
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/assistant/sessions/${newSessionId}`,
+      headers: auth(),
+      payload: { model: null },
+    });
+    assert.deepEqual(getChatModelPreference(), {}, '清空记忆后回到未选过状态，使用控制台默认');
+  } finally {
+    saveNativeModelsConfig(initial);
+  }
+});
+
