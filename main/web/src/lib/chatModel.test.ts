@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 
 import {
   chatEffortSelectOptions,
+  chatEffortSelectValue,
+  chatModelDefaultEffortForRoute,
   chatModelEffortForRoute,
+  chatModelEffortOverride,
   chatModelRouteLabel,
   chatModelSelectOptions,
   chatModelSupportedEfforts,
+  hasExplicitModelRoute,
   modelChoiceValue,
   normalizeChatModelsPayload,
   parseModelChoiceValue,
@@ -59,7 +63,7 @@ test('route 值编码：provider 与模型里的 / 不冲突，空路由就是�
 test('下拉选项：默认项在第一位，标签带出默认模型', () => {
   const options = chatModelSelectOptions(payload, null);
   assert.equal(options[0].value, '');
-  assert.equal(options[0].label, '跟随默认 · DeepSeek · DeepSeek Flash');
+  assert.equal(options[0].label, '跟随默认 · DeepSeek Flash');
   assert.equal(options.length, 4);
   assert.equal(options[1].label, 'DeepSeek · DeepSeek Flash');
   assert.equal(options[2].label, 'DashScope · Qwen Omni');
@@ -110,24 +114,48 @@ test('思考强度：按当前模型支持集返回选项与有效档位，未�
   // 跟随默认：用默认模型的档位，默认强度已给出
   assert.deepEqual(chatModelSupportedEfforts(payload, null), ['low', 'medium', 'high']);
   assert.equal(chatModelEffortForRoute(payload, null), 'medium');
+  assert.equal(chatModelEffortOverride(payload, null), undefined);
+  assert.equal(chatEffortSelectValue(payload, null), '');
+  assert.equal(chatModelDefaultEffortForRoute(payload, null), 'medium');
 
   // 显式模型：只列该模型声明支持的档位
   const qwen = { provider: 'dashscope', model: 'qwen3.8-omni-flash' };
   assert.deepEqual(chatModelSupportedEfforts(payload, qwen), ['low', 'high']);
   assert.equal(chatModelEffortForRoute(payload, { ...qwen, reasoningEffort: 'high' }), 'high');
+  assert.equal(chatModelEffortOverride(payload, { ...qwen, reasoningEffort: 'high' }), 'high');
+  assert.equal(chatEffortSelectValue(payload, { ...qwen, reasoningEffort: 'high' }), 'high');
   // 会话未指定强度时按控制台默认强度（medium）回落，模型不支持中档则落到低档
   assert.equal(chatModelEffortForRoute(payload, qwen), 'low');
   assert.equal(chatModelEffortForRoute(payload, { ...qwen, reasoningEffort: 'medium' }), 'low');
+  assert.equal(chatEffortSelectValue(payload, qwen), '', '未覆盖时下拉要显示「跟随默认」而不是某个具体档位');
+  assert.equal(chatModelDefaultEffortForRoute(payload, qwen), 'low');
+
+  // 只覆盖思考强度（没有 provider/model）：仍按默认模型的支持集解析
+  const effortOnly = { reasoningEffort: 'high' };
+  assert.equal(hasExplicitModelRoute(effortOnly), false);
+  assert.equal(modelChoiceValue(effortOnly), '', '只覆盖强度时模型下拉仍显示「跟随默认」');
+  assert.deepEqual(chatModelSupportedEfforts(payload, effortOnly), ['low', 'medium', 'high']);
+  assert.equal(chatModelEffortForRoute(payload, effortOnly), 'high');
+  assert.equal(chatEffortSelectValue(payload, effortOnly), 'high');
+  assert.equal(chatModelRouteLabel(payload, effortOnly), 'DeepSeek · DeepSeek Flash');
 
   // 模型显式不支持任何档位 / 不在目录里：不展示强度控件
   const gpt = { provider: 'openai', model: 'gpt-4o' };
   assert.deepEqual(chatModelSupportedEfforts(payload, gpt), []);
   assert.equal(chatModelEffortForRoute(payload, { ...gpt, reasoningEffort: 'high' }), undefined);
+  assert.equal(chatEffortSelectValue(payload, { ...gpt, reasoningEffort: 'high' }), '');
   assert.deepEqual(chatModelSupportedEfforts(payload, { provider: 'local', model: 'gone' }), []);
   assert.equal(chatModelEffortForRoute(payload, { provider: 'local', model: 'gone' }), undefined);
 
-  // 下拉选项标签
+  // 下拉选项：第一项「跟随默认 · X」按当前模型落回默认强度，其后是模型支持的档位
+  assert.deepEqual(chatEffortSelectOptions(payload, null), [
+    { value: '', label: '跟随默认 · 中' },
+    { value: 'low', label: '思考：低' },
+    { value: 'medium', label: '思考：中' },
+    { value: 'high', label: '思考：高' },
+  ]);
   assert.deepEqual(chatEffortSelectOptions(payload, qwen), [
+    { value: '', label: '跟随默认 · 低' },
     { value: 'low', label: '思考：低' },
     { value: 'high', label: '思考：高' },
   ]);
@@ -149,7 +177,10 @@ test('思考强度：按当前模型支持集返回选项与有效档位，未�
   assert.deepEqual(chatModelSupportedEfforts(customPayload, null), ['快速', '平衡', '超强思考', '关闭']);
   assert.equal(chatModelEffortForRoute(customPayload, null), '超强思考');
   assert.equal(chatModelEffortForRoute(customPayload, { provider: 'custom', model: 'v4', reasoningEffort: '关闭' }), '关闭');
+  assert.equal(chatEffortSelectValue(customPayload, null), '');
+  assert.equal(chatEffortSelectValue(customPayload, { provider: 'custom', model: 'v4', reasoningEffort: '关闭' }), '关闭');
   assert.deepEqual(chatEffortSelectOptions(customPayload, null), [
+    { value: '', label: '跟随默认 · 超强思考' },
     { value: '快速', label: '思考：快速' },
     { value: '平衡', label: '思考：平衡' },
     { value: '超强思考', label: '思考：超强思考' },

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { db, now } from '../lib/db.js';
 import { resolveOriginLabel, stampSessionOrigin } from '../sync/deviceLabel.js';
 import { addUsage, type UsageDto, type UsageStep } from './usage.js';
-import type { AgentModelRoute } from './nativeConfig.js';
+import type { SessionModelRoute } from './nativeConfig.js';
 import { normalizeReasoningEffort } from '../lib/reasoningEffort.js';
 
 /**
@@ -33,8 +33,8 @@ export interface SessionDto {
   originNodeLabel: string;
   /** 系统会话标记（当前只有 task_board）：看板自己的会话，不参与会话同步 */
   systemKey: string;
-  /** 本对话指定的模型（只在本机生效、不参与会话同步）；null = 跟随控制台默认模型 */
-  model: AgentModelRoute | null;
+  /** 本对话模型/思考强度覆盖（只在本机生效、不参与会话同步）；null = 都跟随控制台默认 */
+  model: SessionModelRoute | null;
   /** 置顶：历史对话列表单独排在最上面 */
   pinned: boolean;
   /** 置顶时刻（多个置顶之间的稳定次序；不参与「最近活动」排序） */
@@ -149,17 +149,26 @@ function titleSourceOf(row: any): TitleSource {
   return value === 'auto' || value === 'user' ? value : 'default';
 }
 
-/** 会话行里存的模型覆盖（JSON {provider, model, reasoningEffort?}）；空/坏值一律 null（跟随默认模型） */
-function parseSessionModel(raw: unknown): AgentModelRoute | null {
+/**
+ * 会话行里存的模型覆盖：
+ * - `{provider, model, reasoningEffort?}`：指定模型（可带会话强度）；
+ * - `{reasoningEffort}`：继续跟随默认模型，只覆盖本会话思考强度；
+ * - 空/坏值一律 null（模型与强度都跟随默认）。
+ */
+function parseSessionModel(raw: unknown): SessionModelRoute | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
     const provider = typeof parsed.provider === 'string' ? parsed.provider.trim() : '';
     const model = typeof parsed.model === 'string' ? parsed.model.trim() : '';
-    if (!provider || !model) return null;
+    const hasModel = Boolean(provider && model);
     const reasoningEffort = normalizeReasoningEffort(parsed.reasoningEffort);
-    return { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+    if (!hasModel && !reasoningEffort) return null;
+    return {
+      ...(hasModel ? { provider, model } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+    };
   } catch {
     return null;
   }
@@ -366,15 +375,15 @@ export function renameSession(id: string, title: string): void {
 }
 
 /**
- * 本对话指定的模型（null = 跟随控制台默认模型）。
+ * 本对话的模型/思考强度覆盖（null = 模型与强度都跟随控制台默认）。
  * 不写 updated_at：换模型只是运行配置，不该把会话顶到列表最前、也不该触发会话同步。
  */
-export function setSessionModelRoute(id: string, model: AgentModelRoute | null): boolean {
+export function setSessionModelRoute(id: string, model: SessionModelRoute | null): boolean {
+  const hasModel = Boolean(model?.provider && model?.model);
   const reasoningEffort = normalizeReasoningEffort(model?.reasoningEffort);
-  const value = model
+  const value = hasModel || reasoningEffort
     ? JSON.stringify({
-        provider: model.provider,
-        model: model.model,
+        ...(hasModel ? { provider: model!.provider, model: model!.model } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
       })
     : '';
@@ -382,8 +391,8 @@ export function setSessionModelRoute(id: string, model: AgentModelRoute | null):
   return result.changes > 0;
 }
 
-/** 读本对话指定的模型；行不存在或没有覆盖时返回 null */
-export function getSessionModelRoute(id: string): AgentModelRoute | null {
+/** 读本对话的模型/思考强度覆盖；行不存在或没有覆盖时返回 null */
+export function getSessionModelRoute(id: string): SessionModelRoute | null {
   const row = db.prepare(`SELECT model_route FROM assistant_sessions WHERE id = ?`).get(id) as
     | { model_route?: string | null }
     | undefined;

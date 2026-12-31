@@ -52,9 +52,10 @@ import { customerResearchRetryTask, bindCustomerResearchRetry, CustomerResearchE
 import { recordSessionChange, recordSessionDelete } from '../sync/index.js';
 import { collectSessionChatAttachments, deleteChatAttachments } from '../lib/chatAttachments.js';
 import {
+  effectiveDefaultRoute,
   getNativeModelsConfig,
   modelReasoningEffortsForRoute,
-  type AgentModelRoute,
+  type SessionModelRoute,
 } from '../assistant/nativeConfig.js';
 import {
   normalizeReasoningEffort,
@@ -65,22 +66,34 @@ import {
 const TERMINAL = ['completed', 'failed', 'cancelled', 'interrupted'];
 
 /**
- * PATCH 里的 `model` 字段：null = 跟随默认；{provider, model, reasoningEffort?} = 本对话指定。
+ * PATCH 里的 `model` 字段：
+ * - null = 模型与思考强度都跟随默认；
+ * - `{provider, model, reasoningEffort?}` = 本对话指定模型（可带会话强度）；
+ * - `{reasoningEffort}` = 继续跟随默认模型，只覆盖本会话思考强度。
  * 返回 undefined 表示参数非法（400），不要静默当成「没传」——用户会以为切换成功了。
  */
-function sessionModelBody(value: unknown): AgentModelRoute | null | undefined {
+function sessionModelBody(value: unknown): SessionModelRoute | null | undefined {
   if (value === null) return null;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const provider = typeof (value as any).provider === 'string' ? (value as any).provider.trim() : '';
-  const model = typeof (value as any).model === 'string' ? (value as any).model.trim() : '';
-  if (!provider || !model || provider.length > 120 || model.length > 200) return undefined;
+  const source = value as Record<string, unknown>;
+  const hasModelFields = source.provider !== undefined || source.model !== undefined;
+  let provider = '';
+  let model = '';
+  if (hasModelFields) {
+    provider = typeof source.provider === 'string' ? source.provider.trim() : '';
+    model = typeof source.model === 'string' ? source.model.trim() : '';
+    if (!provider || !model || provider.length > 120 || model.length > 200) return undefined;
+  }
   let reasoningEffort: ReasoningEffortLevel | undefined;
-  const rawEffort = (value as any).reasoningEffort;
-  if (rawEffort !== undefined && rawEffort !== null) {
-    reasoningEffort = normalizeReasoningEffort(rawEffort);
+  if (source.reasoningEffort !== undefined && source.reasoningEffort !== null) {
+    reasoningEffort = normalizeReasoningEffort(source.reasoningEffort);
     if (!reasoningEffort) return undefined;
   }
-  return { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+  if (!provider && !reasoningEffort) return undefined;
+  return {
+    ...(provider ? { provider, model } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+  };
 }
 
 /** 起不了轮时给用户的一句人话（按原因查表，界面直接显示） */
@@ -324,25 +337,37 @@ export async function assistantRoutes(app: FastifyInstance) {
       repo.setSessionPinned(id, body.pinned);
       changed = true;
     }
-    // 对话模型：null = 跟随默认；{provider, model} = 本对话指定。只落本机，不触发会话同步。
+    // 对话模型/思考强度：null = 都跟随默认；{provider, model} = 本对话指定模型；{reasoningEffort} = 只覆盖强度。
+    // 只落本机，不触发会话同步。
     if (Object.prototype.hasOwnProperty.call(body, 'model')) {
       const route = sessionModelBody(body.model);
       if (route === undefined) {
-        return reply.code(400).send({ error: '模型参数无效：provider 与 model 都要是非空字符串，reasoningEffort 必须是合法档位名（仅支持中文、字母、数字、点、下划线与短横线）' });
+        return reply.code(400).send({ error: '模型参数无效：provider 与 model 要同时提供非空字符串，或只传 reasoningEffort 覆盖思考强度；reasoningEffort 必须是合法档位名（仅支持中文、字母、数字、点、下划线与短横线）' });
       }
-      let resolved = route;
+      let resolved: SessionModelRoute | null = route;
       if (route) {
+        const cfg = getNativeModelsConfig();
         // 会话级思考强度必须服从当前模型声明的档位：不支持则按模型档位顺序回落，
         // 模型明确不支持任何档位（reasoningEfforts: false）时清掉强度，避免切换模型后残留旧值。
-        const supported = modelReasoningEffortsForRoute(getNativeModelsConfig(), route.provider, route.model);
+        // 只覆盖强度（无 provider/model）时按默认模型的支持集解析，模型仍是「跟随默认」。
+        const supported = route.provider && route.model
+          ? modelReasoningEffortsForRoute(cfg, route.provider, route.model)
+          : (() => {
+              const fallback = effectiveDefaultRoute();
+              return modelReasoningEffortsForRoute(cfg, fallback.provider, fallback.model);
+            })();
         const effort = route.reasoningEffort
           ? resolveModelReasoningEffort(supported, route.reasoningEffort)
           : undefined;
-        resolved = {
-          provider: route.provider,
-          model: route.model,
-          ...(effort ? { reasoningEffort: effort } : {}),
-        };
+        if (route.provider && route.model) {
+          resolved = {
+            provider: route.provider,
+            model: route.model,
+            ...(effort ? { reasoningEffort: effort } : {}),
+          };
+        } else {
+          resolved = effort ? { reasoningEffort: effort } : null;
+        }
       }
       repo.setSessionModelRoute(id, resolved);
     }
