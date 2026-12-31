@@ -354,7 +354,7 @@ export const useChatStore = defineStore('chat', {
     activeSessions(state): ChatSession[] {
       return state.sessions.filter((session) => !session.archived);
     },
-    /** 已归档会话（系统会话不进归档分组） */
+    /** 已归档会话（含闲置后被自动归档的系统会话） */
     archivedSessions(state): ChatSession[] {
       return splitSessions(state.sessions).archived;
     },
