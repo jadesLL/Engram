@@ -122,7 +122,7 @@ test('llmStream (anthropic-messages)：支持 thinking、text 与 tool_use 流�
   assert.equal(result.usage?.outputTokens, 80);
 });
 
-test('llmStream：自定义端点 maxTokens 透传到三种协议请求体，显式 options.maxTokens 优先，未配置回退 8192', async () => {
+test('llmStream：自定义端点 maxTokens 透传到三种协议请求体，显式 options.maxTokens 优先，未配置回退 128K', async () => {
   const bodies: Array<Record<string, any>> = [];
   const fakeFetch: typeof fetch = async (input, init) => {
     bodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, any>);
@@ -168,7 +168,7 @@ test('llmStream：自定义端点 maxTokens 透传到三种协议请求体，显
     messages: [{ role: 'user', content: 'hi' }],
     fetchImpl: fakeFetch,
   });
-  assert.equal(bodies[bodies.length - 1].max_tokens, 8192, '未配置 maxTokens 时默认 8192');
+  assert.equal(bodies[bodies.length - 1].max_tokens, 128_000, '未配置 maxTokens 时默认 128K');
 });
 
 test('webTools：SSRF 防护、HTML 提取与免 Key 公共搜索解析', async () => {

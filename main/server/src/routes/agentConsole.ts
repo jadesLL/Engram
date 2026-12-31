@@ -26,6 +26,7 @@ import { resolveNativeToolRegistry } from '../assistant/nativeTools.js';
 import { DEFAULT_OFFICIAL_INPUT_MODALITIES, normalizeInputModalities } from '../assistant/modelCapabilities.js';
 import { OFFICIAL_PROVIDER_SCOPE, officialKeyRef } from '../lib/agentModelConfig.js';
 import { modelKeyRef } from '../lib/videoModel.js';
+import { MAX_TOKEN_LIMIT, parseTokenLimit } from '../lib/tokenLimits.js';
 import { markAgentProviderDeleted, mirrorAgentModelConfig, recordProviderSyncChange } from '../sync/agentModelSync.js';
 
 /**
@@ -40,13 +41,10 @@ import { markAgentProviderDeleted, mirrorAgentModelConfig, recordProviderSyncCha
 const API_PROTOCOLS: ModelWireApi[] = ['openai-completions', 'openai-responses', 'anthropic-messages'];
 const SERVER_STARTED_AT = Date.now();
 const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-/** 模型级 token 上限（上下文窗口 / 最大输出）：只接受有限正数，空值/非法值视为未设置；上限 10M */
+/** 模型级 token 上限（上下文窗口 / 最大输出）：支持带 K / M 单位的输入（大小写均可）；空值/非法值视为未设置，上限 10M */
 function positiveTokenLimit(value: unknown): number | undefined {
-  const parsed = typeof value === 'number'
-    ? value
-    : (typeof value === 'string' && value.trim() ? Number(value) : Number.NaN);
-  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
-  return Math.min(Math.round(parsed), 10_000_000);
+  const parsed = parseTokenLimit(value);
+  return parsed == null ? undefined : Math.min(parsed, MAX_TOKEN_LIMIT);
 }
 
 let configRevision = 1;
@@ -273,12 +271,22 @@ function pluginsPayload() {
           {
             key: 'contextWindow',
             label: '默认上下文窗口（Token）',
-            hint: '模型目录未单独声明窗口大小时使用，默认 128000。',
-            type: 'number',
+            hint: '模型目录未单独声明窗口大小时使用，默认 1M（1000000）；支持输入 1M / 512K（大小写均可）。',
+            type: 'token',
             value: runtime.contextWindow,
             min: 16000,
             max: 2000000,
-            step: 8000,
+            placeholder: '如 1M / 128K',
+          },
+          {
+            key: 'maxOutputTokens',
+            label: '默认最大输出 Token',
+            hint: '模型或提供商未单独设置输出上限时使用，默认 128K（128000）；支持输入 128K / 1M（大小写均可）。',
+            type: 'token',
+            value: runtime.maxOutputTokens,
+            min: 1,
+            max: MAX_TOKEN_LIMIT,
+            placeholder: '如 128K / 1M',
           },
           {
             key: 'compactionThreshold',
@@ -659,7 +667,14 @@ export async function agentConsoleRoutes(app: FastifyInstance) {
     if (cardKey === 'agent-loop') {
       const patch: Parameters<typeof saveNativeRuntimeSettings>[0] = {};
       if (values.maxSteps !== undefined) patch.maxSteps = Number(values.maxSteps);
-      if (values.contextWindow !== undefined) patch.contextWindow = Number(values.contextWindow);
+      if (values.contextWindow !== undefined) {
+        const parsed = positiveTokenLimit(values.contextWindow);
+        if (parsed != null) patch.contextWindow = parsed;
+      }
+      if (values.maxOutputTokens !== undefined) {
+        const parsed = positiveTokenLimit(values.maxOutputTokens);
+        if (parsed != null) patch.maxOutputTokens = parsed;
+      }
       if (values.compactionThreshold !== undefined) patch.compactionThreshold = Number(values.compactionThreshold);
       if (typeof values.enableDoxent === 'boolean') patch.enableDoxent = values.enableDoxent;
       saveNativeRuntimeSettings(patch);

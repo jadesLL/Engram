@@ -15,6 +15,12 @@ import {
   type SyncedProviderModel,
 } from '../lib/agentModelConfig.js';
 import { modelKeyRef, parseCredentialRefs, VIDEO_MODEL_API, VIDEO_MODEL_ID, VIDEO_PROVIDER_BASE_URL, VIDEO_PROVIDER_DISPLAY_NAME, VIDEO_PROVIDER_ID, VIDEO_PROVIDER_KEY_ENV } from '../lib/videoModel.js';
+import {
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  DEFAULT_MAX_OUTPUT_TOKENS,
+  MAX_TOKEN_LIMIT,
+  parseTokenLimit,
+} from '../lib/tokenLimits.js';
 import { inferVideoSupport, normalizeInputModalities } from './modelCapabilities.js';
 
 /**
@@ -60,7 +66,10 @@ export interface NativeWebSearchConfig {
 
 export interface NativeAgentRuntimeSettings {
   maxSteps: number;
+  /** 模型目录未声明窗口时使用的默认上下文窗口（token） */
   contextWindow: number;
+  /** 模型 / 提供商未声明输出上限时使用的默认最大输出 token */
+  maxOutputTokens: number;
   compactionThreshold: number;
   enableDoxent: boolean;
 }
@@ -94,8 +103,8 @@ export interface ProviderPresetTemplate {
 }
 
 export const DEFAULT_OFFICIAL_MODELS: SyncedOfficialModel[] = [
-  { id: 'deepseek-chat', name: 'DeepSeek Chat', contextWindow: 128000, inputModalities: ['text'] },
-  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', contextWindow: 128000, inputModalities: ['text'] },
+  { id: 'deepseek-chat', name: 'DeepSeek Chat', contextWindow: DEFAULT_CONTEXT_WINDOW_TOKENS, inputModalities: ['text'] },
+  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', contextWindow: DEFAULT_CONTEXT_WINDOW_TOKENS, inputModalities: ['text'] },
 ];
 
 export const PROVIDER_PRESET_TEMPLATES: ProviderPresetTemplate[] = [
@@ -190,10 +199,21 @@ const DEFAULT_SEARCH_CONFIG: NativeWebSearchConfig = {
 
 const DEFAULT_RUNTIME_SETTINGS: NativeAgentRuntimeSettings = {
   maxSteps: 40,
-  contextWindow: 128000,
+  contextWindow: DEFAULT_CONTEXT_WINDOW_TOKENS,
+  maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
   compactionThreshold: 0.75,
   enableDoxent: true,
 };
+
+function normalizeRuntimeContextWindow(value: unknown, fallback: number): number {
+  const parsed = parseTokenLimit(value);
+  return parsed == null ? fallback : Math.min(Math.max(parsed, 16000), 2_000_000);
+}
+
+function normalizeRuntimeMaxOutputTokens(value: unknown, fallback: number): number {
+  const parsed = parseTokenLimit(value);
+  return parsed == null ? fallback : Math.min(parsed, MAX_TOKEN_LIMIT);
+}
 
 const VALID_APIS = new Set<ModelWireApi>(['openai-completions', 'openai-responses', 'anthropic-messages']);
 const VALID_SEARCH_PROVIDERS = new Set<WebSearchProvider>([
@@ -442,15 +462,15 @@ export function getNativeRuntimeSettings(): NativeAgentRuntimeSettings {
     const maxSteps = Number.isFinite(Number(parsed.maxSteps))
       ? Math.min(Math.max(Math.round(Number(parsed.maxSteps)), 5), 120)
       : DEFAULT_RUNTIME_SETTINGS.maxSteps;
-    const contextWindow = Number.isFinite(Number(parsed.contextWindow))
-      ? Math.min(Math.max(Math.round(Number(parsed.contextWindow)), 16000), 2000000)
-      : DEFAULT_RUNTIME_SETTINGS.contextWindow;
+    const contextWindow = normalizeRuntimeContextWindow(parsed.contextWindow, DEFAULT_RUNTIME_SETTINGS.contextWindow);
+    const maxOutputTokens = normalizeRuntimeMaxOutputTokens(parsed.maxOutputTokens, DEFAULT_RUNTIME_SETTINGS.maxOutputTokens);
     const compactionThreshold = Number.isFinite(Number(parsed.compactionThreshold))
       ? Math.min(Math.max(Number(parsed.compactionThreshold), 0.4), 0.92)
       : DEFAULT_RUNTIME_SETTINGS.compactionThreshold;
     return {
       maxSteps,
       contextWindow,
+      maxOutputTokens,
       compactionThreshold,
       enableDoxent: parsed.enableDoxent !== false,
     };
@@ -466,9 +486,8 @@ export function saveNativeRuntimeSettings(patch: Partial<NativeAgentRuntimeSetti
     maxSteps: Number.isFinite(Number(patch.maxSteps))
       ? Math.min(Math.max(Math.round(Number(patch.maxSteps)), 5), 120)
       : current.maxSteps,
-    contextWindow: Number.isFinite(Number(patch.contextWindow))
-      ? Math.min(Math.max(Math.round(Number(patch.contextWindow)), 16000), 2000000)
-      : current.contextWindow,
+    contextWindow: normalizeRuntimeContextWindow(patch.contextWindow, current.contextWindow),
+    maxOutputTokens: normalizeRuntimeMaxOutputTokens(patch.maxOutputTokens, current.maxOutputTokens),
     compactionThreshold: Number.isFinite(Number(patch.compactionThreshold))
       ? Math.min(Math.max(Number(patch.compactionThreshold), 0.4), 0.92)
       : current.compactionThreshold,

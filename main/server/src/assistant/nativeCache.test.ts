@@ -22,7 +22,7 @@ test('resolveAgentContextWindow：模型目录声明的 1M 窗口优先，settin
   assert.equal(resolveAgentContextWindow(1_000_000, undefined), 1_000_000);
   assert.equal(resolveAgentContextWindow(undefined, 128_000), 128_000);
   assert.equal(resolveAgentContextWindow(0, 64_000), 64_000);
-  assert.equal(resolveAgentContextWindow(undefined, undefined), 128_000);
+  assert.equal(resolveAgentContextWindow(undefined, undefined), 1_000_000);
 });
 
 test('buildInitialMessages：有完整转写时逐字原样回放（含 tool_calls / tool 结果 / 精确 userContent），不再 24 条截断', () => {

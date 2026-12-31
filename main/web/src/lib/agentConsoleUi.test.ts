@@ -362,6 +362,30 @@ test('pluginFormDefaults + pluginConfigPayload：schema→表单、表单→提�
   });
 });
 
+test('pluginFormDefaults + pluginConfigPayload：token 字段回显 1M / 128K 并解析带单位输入', () => {
+  const card = {
+    key: 'agent-loop',
+    title: '推理循环与上下文治理',
+    description: '',
+    icon: 'cpu',
+    fields: [
+      { key: 'contextWindow', label: '默认上下文窗口（Token）', type: 'token' as const, value: 1_000_000, min: 16_000, max: 2_000_000 },
+      { key: 'maxOutputTokens', label: '默认最大输出 Token', type: 'token' as const, value: 128_000, min: 1, max: 10_000_000 },
+    ],
+    revisions: { 'agent-loop': 2 },
+  };
+  const form = pluginFormDefaults(card);
+  assert.deepEqual(form, { contextWindow: '1M', maxOutputTokens: '128K' });
+
+  const filled = pluginConfigPayload(card, { contextWindow: '0.5m', maxOutputTokens: '256 k' });
+  assert.deepEqual(filled.values, { contextWindow: 500_000, maxOutputTokens: 256_000 });
+  assert.deepEqual(filled.expectedRevisions, { 'agent-loop': 2 });
+
+  const invalid = pluginConfigPayload(card, { contextWindow: '12KB', maxOutputTokens: '' });
+  assert.equal('contextWindow' in invalid.values, false, '非法 token 输入不能提交');
+  assert.equal('maxOutputTokens' in invalid.values, false, '留空 token 字段不能提交');
+});
+
 test('groupInventory / inventoryStatusLabel：scope 分组与状态词兜底', () => {
   const grouped = groupInventory([
     { entryId: 'a', title: 'A', module: 'a', enabled: true, status: 'active', scope: 'session' },
@@ -450,15 +474,20 @@ test('normalizeModels：自定义模型的 contextWindow 与 maxTokens 在客户
   assert.deepEqual(list[2], { id: 'm3', name: 'M3' });
 });
 
-test('ModelsPanel：自定义提供商模型行可配置上下文窗口与最大输出并在保存/回填时保留', () => {
+test('ModelsPanel：模型行的上下文窗口与最大输出支持 K / M 单位并在保存/回填时保留', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const src = fs.readFileSync(path.resolve(here, '..', 'components', 'agentConsole', 'ModelsPanel.vue'), 'utf8');
   assert.match(src, /v-model="row\.contextWindow"/, '自定义模型行缺少上下文输入框');
   assert.match(src, /v-model="row\.maxTokens"/, '自定义模型行缺少最大输出 token 输入框');
+  assert.match(src, /v-model="officialMaxTokens"/, '官方提供商缺少最大输出 token 输入框');
+  assert.doesNotMatch(src, /type="number"/, 'Token 输入框不能再用 type=number，否则 K / M 后缀会被浏览器拒绝');
   assert.match(src, /aria-label="自定义模型上下文窗口"/);
   assert.match(src, /aria-label="自定义模型最大输出 token"/);
-  assert.match(src, /contextWindow: model\.contextWindow \? String\(model\.contextWindow\) : ''/);
-  assert.match(src, /maxTokens: model\.maxTokens \? String\(model\.maxTokens\) : ''/);
+  assert.match(src, /placeholder="留空用全局默认（1M）"/);
+  assert.match(src, /placeholder="留空默认 128K"/);
+  assert.match(src, /placeholder="如 128K \/ 1M"/);
+  assert.match(src, /contextWindow: model\.contextWindow \? formatTokenLimit\(model\.contextWindow\) : ''/);
+  assert.match(src, /maxTokens: model\.maxTokens \? formatTokenLimit\(model\.maxTokens\) : ''/);
   assert.match(src, /const contextWindow = positiveLimitOf\(row\.contextWindow\);/);
   assert.match(src, /const maxTokens = positiveLimitOf\(row\.maxTokens\);/);
   assert.match(src, /\.\.\.\(contextWindow != null \? \{ contextWindow \} : \{\}\)/);
@@ -466,9 +495,12 @@ test('ModelsPanel：自定义提供商模型行可配置上下文窗口与最大
   // 切换「同步」开关会立即重存模型目录：必须一并带回会话窗口与输出上限，不能因重存被清空
   assert.match(src, /\.\.\.\(model\.contextWindow != null \? \{ contextWindow: model\.contextWindow \} : \{\}\)/);
   assert.match(src, /\.\.\.\(model\.maxTokens != null \? \{ maxTokens: model\.maxTokens \} : \{\}\)/);
-  // Vue 对 type=number 的 v-model 会回写 number，限制解析不能假设一定是 string（否则保存时 .trim() 抛错）
-  assert.match(src, /function positiveLimitOf\(value: string \| number\): number \| null/);
-  assert.match(src, /const text = String\(value \?\? ''\)\.trim\(\);/);
+  // 保存前校验非法单位输入，不能静默丢弃后回退默认值
+  assert.match(src, /function positiveLimitOf\(value: unknown\): number \| null/);
+  assert.match(src, /return parseTokenLimit\(text\);/);
+  assert.match(src, /const issue = tokenLimitError\(value, \{ allowZeroAsEmpty: true \}\);/);
+  assert.match(src, /模型「\$\{label\}」的\$\{fieldLabel\}/);
+  assert.match(src, /const maxTokensIssue = tokenLimitError\(officialMaxTokens\.value, \{ allowZeroAsEmpty: true \}\);/);
 });
 
 test('PluginsPanel：搜索与引擎配置行按钮覆盖全局胶囊圆角，统一使用发丝状态环', () => {

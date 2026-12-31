@@ -15,6 +15,7 @@ import type {
   SelectOption,
 } from './agentConsoleApi';
 import { consoleStateLabel, formatStartedAt } from './agentConsole.ts';
+import { formatTokenLimit, parseTokenLimit } from './tokenLimit.ts';
 
 /**
  * 内置 Agent 控制台的「服务端 JSON → 界面可用状态」纯函数（便于单测）。
@@ -166,7 +167,7 @@ function normalizeOfficial(value: unknown): OfficialProviderPayload | null {
       placeholder: trimmed(baseURL.placeholder),
     },
     models,
-    maxTokens: Math.max(0, Math.trunc(finiteNumber(source.maxTokens, 4096))),
+    maxTokens: Math.max(0, Math.trunc(finiteNumber(source.maxTokens, 0))),
     ...(source.sync === false ? { sync: false } : {}),
     revision: revision(source.revision),
   };
@@ -308,7 +309,7 @@ export function splitModelOptions(modelOptions: SelectOption[], provider: string
 
 /* ── 1.3 插件 ─────────────────────────────────────────── */
 
-const FIELD_TYPES: ReadonlySet<string> = new Set(['number', 'boolean', 'text', 'secret', 'select']);
+const FIELD_TYPES: ReadonlySet<string> = new Set(['number', 'boolean', 'text', 'secret', 'select', 'token']);
 
 function normalizePluginField(value: unknown): PluginFieldPayload | null {
   const source = record(value);
@@ -490,6 +491,8 @@ export function pluginFormDefaults(card: Pick<PluginCardPayload, 'fields'>): Plu
     else if (field.type === 'number') {
       const parsed = optionalNumber(field.value);
       form[field.key] = parsed == null ? '' : String(parsed);
+    } else if (field.type === 'token') {
+      form[field.key] = formatTokenLimit(parseTokenLimit(field.value));
     } else if (field.type === 'secret') form[field.key] = '';
     else form[field.key] = text(field.value);
   }
@@ -521,6 +524,11 @@ export function pluginConfigPayload(
     }
     if (field.type === 'number') {
       const parsed = optionalNumber(raw);
+      if (parsed != null) values[field.key] = parsed;
+      continue;
+    }
+    if (field.type === 'token') {
+      const parsed = parseTokenLimit(raw);
       if (parsed != null) values[field.key] = parsed;
       continue;
     }
