@@ -13,17 +13,16 @@
 - 网页的交互、主题、滚动与 Engram 割裂，手机上更是没法用；
 - DSH 设置里大量条目（外观、字号、快捷键、发送行为……）只服务于 DSH 自己的聊天界面，Engram 不用，却全都被搬进了设置页。
 
-现在改成「Engram 按 DSH 的版式重画一份配置界面」，只复刻影响聊天 Agent 行为的部分：
-模型（提供商 / 密钥 / 模型目录）、插件（内置插件配置 + 实验性插件开关 + 插件清单）、Agent 预设、高级（Session Log、诊断）。
-DSH 仍是唯一配置真源：控制台里改的模型/插件，聊天抽屉下一轮对话直接生效，不存在两套配置。
+现在由 Engram 原生界面直接管理影响内置 Agent 行为的全部配置：
+模型（官方 DeepSeek / 自定义提供商 / 密钥 / 模型目录与上下文/输出预算 / 思考强度）、搜索与工具（联网搜索服务商、推理循环与上下文治理、进程内直连能力清单）、高级（本地 JSONL 运行轨迹日志开关与引擎诊断）。
+SQLite（`assistant/nativeConfig.ts`）是唯一配置真源：控制台里改完保存后，聊天抽屉、就地 AI、自动取标题、视频理解、梦境思考与客户调研在下一轮直接生效，不存在两套配置。
 
 ## 首启默认值（2026-11）
 
-- **只填一个 Key**：没配模型时，聊天抽屉输入区上方直接显示「填入 API Key 就能开始用」——填 DeepSeek 官方 Key 保存即可开聊。保存复用 `PUT /api/agent-console/models/official`（手机端已窄代理，零原生改动），Key 写进 dsh 凭据文件，因此控制台里显示的「密钥已配置」与首启是同一份状态。
+- **只填一个 Key**：没配模型时，聊天抽屉输入区上方直接显示「填入 API Key 就能开始用」——填 DeepSeek 官方 Key 保存即可开聊。保存复用 `PUT /api/agent-console/models/official`（手机端已窄代理，零原生改动），Key 直接写入本机 SQLite（`native_agent_models`），因此控制台里显示的「密钥已配置」与首启是同一份状态。
 - **不打扰**：点卡片右上角「稍后」会在本机 `localStorage` 记一笔 `agentSetupDismissed`，之后不再弹；设置页齿轮入口始终在。
-- **默认模型**：沿用 dsh bundle 默认（`deepseek-official` / `deepseek-flash`，模型目录内声明文本 + 图片），不需要用户先选模型。
-- **默认预设**：用户没在控制台选过、DSH 也没标 `isDefault` 时，按「标准模式」展示（`assistant/agentPresets.ts` 的 `pickDefaultPresetId`）。聊天运行时（SDK）不挂 web preset，preset 只影响控制台 / 网页工作台的新任务。
-- **状态口径**：`GET /api/assistant/status` 新增 `modelConfigured`（旧配置 Key / `DEEPSEEK_API_KEY` / dsh 凭据文件任一命中即为 true），前端只在它为 `false` 时显示首启卡。
+- **默认模型**：默认使用 `deepseek-official` / `deepseek-chat`（默认上下文窗口 1M），不需要用户先选模型即可开聊。
+- **状态口径**：`GET /api/assistant/status` 返回 `modelConfigured`（SQLite `native_agent_models` / `DEEPSEEK_API_KEY` / 兼容旧 `agent_config` Key 任一命中即为 true），前端只在它为 `false` 时显示首启卡。
 
 ## 架构
 
@@ -38,35 +37,32 @@ Engram 原生进程内引擎（assistant/nativeRuntime.ts）
   └─ 聊天 Agent、编辑器就地 AI、自动取标题、视频理解、梦境思考与客户调研共用同一份配置
 ```
 
-- 传输层：`main/server/src/assistant/agentConsoleRpc.ts`（token→cookie 兑换、Host/Origin 围栏、401 重兑换一次、错误归一化、revision 冲突映射 409）；
-- 业务层：`main/server/src/routes/agentConsole.ts`（owner / Agent 令牌 / 同步成员令牌；归一化 DSH 的 settings / credentials / llm / pluginManager / agentPresets 返回）；
-- 前端：`main/web/src/views/AgentConsoleView.vue` + `components/agentConsole/*` + `lib/agentConsoleApi.ts`；设置页入口卡在 `components/settings/AgentConsolePanel.vue`（不再有 iframe）；
-- 原来同源反向代理 `/agent-console/*`（含 WebSocket）与 iframe 路径仍保留在服务端，供诊断/兜底和兼容，但默认界面不再使用。
+- 配置真源：`main/server/src/assistant/nativeConfig.ts`（读写 SQLite `native_agent_models` / `native_agent_search` / `native_agent_runtime`，首次启动无感迁移历史 `$DSH_HOME` / 旧 `agent_config`）；
+- 业务层：`main/server/src/routes/agentConsole.ts`（owner / Agent 令牌 / 同步成员令牌；统一维护乐观锁 `expectedRevision` 与模型/搜索/高级轨迹日志读写）；
+- 轨迹与脱敏：`main/server/src/assistant/traceLog.ts` + `main/server/src/lib/redact.ts`（按日滚动 JSONL 轨迹，自动脱敏密钥/令牌/Cookie，仅落本机 `DATA_DIR/agent/traces/`）；
+- 前端：`main/web/src/views/AgentConsoleView.vue` + `components/agentConsole/*` + `lib/agentConsoleApi.ts`；设置页入口卡在 `components/settings/AgentConsolePanel.vue`。
 
 ## 接口（owner / Agent 令牌 / 同步成员令牌）
 
-> v1.5.1 起：Android 绑定中枢后，手机本机服务用同步成员令牌窄代理 18 条 `/api/agent-console/*`（以及视频配置 / 梦境 / 指南），手机只做配置界面，dsh 进程与 Key 都在中枢。`/agent-console/*` 同源反代仍是 owner-only（新界面不再使用）。
+> v1.5.1 起：Android 绑定中枢后，手机本机服务用同步成员令牌窄代理 `/api/agent-console/*`（以及视频配置 / 梦境 / 指南），手机只做配置界面，原生引擎与 Key 都在中枢。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/agent-console/status` | 控制台状态；默认确保 dsh web 已启动 |
-| POST | `/api/agent-console/restart` / `stop` | 重启 / 停止后台 dsh 控制台 |
+| GET | `/api/agent-console/status` | 原生引擎状态（恒常驻进程内，毫秒级返回 `Engram Native 1.0.0`） |
+| POST | `/api/agent-console/restart` / `stop` | 兼容保留端点（原生引擎无需外部子进程重启，直接返回最新就绪状态） |
 | GET | `/api/agent-console/models` | 归一化模型视图：默认模型、DeepSeek 官方卡、自定义提供商、可添加的声明式提供商、协议列表 |
 | PUT | `/api/agent-console/models/default` | 保存默认模型（provider/model/reasoningEffort，思考强度 low / medium / high，默认 medium，带 expectedRevision） |
 | PUT | `/api/agent-console/models/official` | 保存 DeepSeek 官方 Key / API 地址 / 模型目录 / 最大输出 token |
 | PUT/DELETE | `/api/agent-console/models/providers/:id` | 新增/编辑/删除第三方或自定义提供商（含密钥与按模型 `contextWindow` / `maxTokens` / `reasoningEfforts` / `input`） |
 | POST | `/api/agent-console/models/discover` | 拉取可用模型（网关返回 `context_length` / `context_window` / `max_tokens` 等元数据时一并预填） |
-| GET | `/api/agent-console/plugins` | 插件卡（子智能体/网页搜索/Agent 循环/终端）+ 实验性插件 + 插件清单 |
-| PATCH | `/api/agent-console/plugins/config/:cardKey` | 保存某个内置插件配置卡（web-search 的开关与动态字段在服务端归一化） |
-| PATCH | `/api/agent-console/plugins/toggle` | 实验性插件/插件包开关（setBundleEnabled / setPluginEnabled） |
-| GET | `/api/agent-console/presets` | Agent 预设列表 + 当前默认 |
-| PUT | `/api/agent-console/presets/default` | 设为默认（settings.update `agent-preset-registry`.selectedDefault） |
-| GET | `/api/agent-console/presets/:id` | 读一个预设的 YAML 组合（agentPresets/read） |
-| GET | `/api/agent-console/advanced` | Session Log 开关 + 诊断信息 |
-| PUT | `/api/agent-console/advanced/session-log` | 保存 Session Log 上传开关 |
-| GET | `/api/agent-console/settings/:ns` | 兜底：按 namespace 读原始设置视图（schema+value+revision） |
+| GET | `/api/agent-console/plugins` | 搜索与工具配置卡（联网搜索 / 推理循环与上下文治理）+ 进程内能力清单 |
+| PATCH | `/api/agent-console/plugins/config/:cardKey` | 保存联网搜索或推理循环配置（`web-search` / `agent-loop`） |
+| PATCH | `/api/agent-console/plugins/toggle` | 开关内置能力（`native-web` / `native-doxent`） |
+| GET | `/api/agent-console/advanced` | 本地运行轨迹日志（`sessionLog`）开关 + 引擎诊断信息（含 `traceDir`） |
+| PUT | `/api/agent-console/advanced/session-log` | 持久化开启/关闭本地脱敏 JSONL 运行轨迹日志（带 `expectedRevision` 409 校验，默认关闭且永不上传） |
+| GET | `/api/agent-console/settings/:ns` | 兜底：按 namespace（`web` / `agent-loop`）读原始配置视图（仅 owner） |
 
-所有写接口都带 `expectedRevision`（读视图里返回），DSH 报修改冲突时 BFF 映射为 409，页面刷新后重试。
+写接口支持 `expectedRevision` 乐观锁（读视图里返回），版本落后时服务端返回 409（`revision_conflict`），页面刷新后重试。
 
 **模型的窗口与输出预算**：上下文窗口与最大输出 token 均可按模型单独设置，留空（或填 0）则分别沿用「搜索与工具 → 推理循环与上下文治理」里的「默认上下文窗口」（默认 1M，即 1000000 token）和「默认最大输出 Token」（默认 128K，即 128000 token）；官方 DeepSeek 默认模型目录的上下文窗口同样为 1M。所有 Token 输入框支持纯数字或带 K / M 单位（大小写均可，如 128k、1M、1.5M），保存时换算为整数 token，非法输入会给出提示而不是静默回退默认值；默认上下文窗口的有效范围为 16000–2000000，其余 Token 上限为 10M。窗口、输出上限与每模型思考强度支持集都在 SQLite 真源（`native_agent_models`）、控制台读写接口、前端归一化与 `agent_model_config` 同步/YAML 解析中全程保留；聊天流式请求在 OpenAI Chat、OpenAI Responses、Anthropic Messages 三种协议下分别用它们作为窗口预算与 `max_tokens` / `max_output_tokens` 默认值。
 
@@ -147,47 +143,22 @@ dsh 0.2.x（含 0.2.2）的 SDK 会话不读它。
 - **走哪条管道**：偏好项 `agent_model_config`（JSON 字符串，`version: 1`），归属「设置」分类——设置 → 多端同步 → 同步内容 里关掉「设置」就不再收发；分类开关按设备保存。`video_config` 的开关同样登记进偏好项，两端开着视频理解才一致。
 - **合并口径：并集 + 提供商墓碑 + 本机不同步提供商保护**。本机独有内容保留；同 provider id / 同 Key 引用远端胜；`official` 远端有值才覆盖；`default` 恒为空（不同步，旧载荷里的 default 也会被丢弃）。**删除提供商与取消提供商同步都跨端生效**：在模型面板删除提供商、或取消某提供商（含官方 DeepSeek，墓碑 key 为 `deepseek-official`）的「同步」时，BFF 写 `removedProviders[id]` 墓碑并立即镜像；其它端收到后把该提供商连同它专用的 Key 一起移除（官方配置及其不再引用的 Key 同样移除）。**本机标为 `sync: false` 的提供商不会被远端墓碑删除**（只保留在自己设备并从同步载荷省略）；远端仍列出该提供商或本机重新勾选「同步」后对应墓碑作废并恢复同步。应用远端后只把同步投影（不含本机不同步提供商与对应 Key）写回偏好，并用 digest（`agent_model_sync_digest`）抑制回声——只有「合并结果与远端不同」时才回推一次，收敛即停。取消同步也不改写本机默认模型。注意：群组里未升级的一端仍会按并集把它还持有的提供商推回来，删除语义要各端都更新后才完整。
 - **写入本机的方式**：模型配置保存在原生 SQLite 的 `native_agent_models`（旧 `$DSH_HOME` 文件在首次读取时一次性迁移，兼容路径保留文件级读写单测）。同步回调直接写本机配置，不启动子进程、**不碰本机 `default`**；本机提供商的 `sync: false` 标记随配置保留。写失败不打断同步轮：payload 暂存设置 `agent_model_sync_pending`，下次启动 / 读取 / 保存时重试。
-- **视频侧回退**：视频解析先读本机 dsh 配置，缺 Key（或本机根本没有 dashscope 提供商）时用同步设置里的 `providers.dashscope` + 对应 Key 补上——对端只同步到了配置、dsh 还没重读时视频理解也能直接用。面板按 `status.keySource` 显示「本机控制台已配置 / 来自多端同步（本机未配置）/ 未配置」，只显示来源、不显示 Key。
+- **视频侧回退**：视频解析先读本机 SQLite 原生模型配置，缺 Key（或本机根本没有 dashscope 提供商）时用同步设置里的 `providers.dashscope` + 对应 Key 补上。面板按 `status.keySource` 显示「本机控制台已配置 / 来自多端同步（本机未配置）/ 未配置」，只显示来源、不显示 Key。
 - **手机端**：不参与、也不落模型 Key——Kotlin 侧不加这些 preference key，未知 key 按现有逻辑跳过；手机上看到的是中枢那份配置与状态（窄代理），视频提炼与聊天都在中枢执行。
 - **安全**：任何接口都不回显 Key（沿用 `hasKey` / `keySource`）；同步日志只记偏好项的中文名「内置 Agent 模型配置」、不记值。同步数据里含 Key 明文，只发给同步群组内的设备——群组设备本身互信（能改对方模型指向），与既有同步模型一致。
 
-## DSH 侧用到的 Remote endpoint
+## 原生进程内引擎优势与权限收敛
 
-- 设置：`settings/describe|update|mutate|replace`
-- 凭据：`credentials/describe|set|unset`（密钥只写不读，返回只有 configured/writable）
-- 模型：`llm/listProviders|listConfigurableProviders|discoverModels`、`session/modelCatalog`
-- 插件：`pluginManager/listBundles|listPlugins|setBundleEnabled|setPluginEnabled`、`pluginInventory/list`
-- 预设：`agentPresets/list|read|select`
-- 关键命名空间：`agent-default-model`、`llm-deepseek`、`llm-pi-ai`、`agent-preset-registry`、`subagent`、`agent-loop`、`web`/`web-search-deepseek`/`web-deepseek-api`、`pwsh-sandbox`（Linux 为 `bash-sandbox`）、`session-log-deepseek`
-
-## 运行前提：桌面端必须用「真实 Node」拉 dsh（未变）
-
-桌面端的内嵌 server 跑在 Electron 的纯 Node 模式里（`ELECTRON_RUN_AS_NODE=1`，`process.execPath` 是 Engram.exe）。
-dsh 的 `node-addon-require-builtin` 只认 Electron 43/44/44.7/45 的 V8 指纹，Electron 36 直接被拒绝：
-
-```text
-dsh: host preparation failed: node-addon-require-builtin unsupported:
-Unsupported/no-context (unsupported Electron runtime fingerprint: ...)
-```
-
-于是控制台进程「提前退出（code 1）」，聊天运行时同理（Docker 里 server 本身是真实 Node，不受影响）。
-修复保持在 `server/src/assistant/agentNode.ts`：安装包带 `resources/node/node.exe`，源码模式用系统/便携 Node；
-真实 Node 读不了 asar，所以 `desktop/package.json` 的 `asarUnpack` 含 `server/**`，dsh 入口在
-`app.asar.unpacked/server/node_modules/@deepseek-ai/dsh/lib/bin.js`（`bundledDshExecutable()` 负责映射）。
-原生控制台只改「浏览器这一侧的 UI」，这条运行时约束不变。
+- **零外部子进程与零 Node ABI 耦合**：内置 Agent 直接运行在 Engram 服务进程内（Electron `ELECTRON_RUN_AS_NODE=1` 与 Docker Node 均原生运行），不再携带随包 `resources/node/node.exe`，也不再整棵解包 `server/**`。
+- **两档真实权限模式**：收敛为「允许知识库读写（默认，`danger-full-access`）」与「只读（`read-only`）」（旧版 `workspace-write` 无感映射为读写）；只读模式下直接从工具注册表剥离所有写工具、核名写操作、调研建单与外设命令。
+- **本地结构化运行轨迹（JSONL）**：高级面板提供「记录本地结构化运行轨迹」开关（默认关闭，持久化于 `native_agent_runtime.sessionLogEnabled`）；开启后按日写入 `DATA_DIR/agent/traces/YYYY-MM-DD.jsonl`（单文件 20 MB 自动滚动、默认保留 14 天），记录每轮步数、用量、重试、压缩与工具耗时，所有 API Key / Bearer / Cookie / Engram 令牌均在落盘前统一脱敏，永不上传。
 
 ## 前端落位
 
 - 路由：`/settings/agent-console`（`Home.vue` 的 `isActive('/settings')` 前缀匹配，自动保留 `settings-open` 布局）；
-- 设置页：`AgentConsolePanel.vue` 只留状态条 + 「打开控制台」+ 刷新/重启/停止（桌面端不显示「在新标签打开」，因为 Electron 会把 window.open 交给系统浏览器）；
-- 页面两栏：左侧「模型 / 插件 / Agent 预设 / 高级」，右侧对应面板；浅深主题、窄屏横向 tab；
-- 文案照 DSH 简体中文（插件卡名称、提示语等），配色/字体用 Engram 主题变量。
+- 设置页：`AgentConsolePanel.vue` 提供引擎状态与「打开控制台」入口；
+- 页面两栏：左侧「模型 / 搜索与工具 / 高级」，右侧对应面板；浅深主题、窄屏横向 tab；配色/字体统一使用 Engram 主题变量。
 
 ## 验证
 
-- Docker verify（build+typecheck+test）通过；隔离预览里打开 设置 → Agent 与自动化 →「内置 Agent 控制台」：
-  状态「运行中」、四个分组可切换、模型页能读到 DeepSeek 提供商与模型目录、插件页 4 张配置卡和实验性开关可读写、
-  预设页能切默认；控制台进程重启后页面能自动恢复（BFF 会重新兑换 cookie）。
-- 桌面端另有一条必须单独走的验收（真实 Node 拉 dsh）：用隔离的 `ENGRAM_USER_DATA` / `ENGRAM_LOCAL_PORT`
-  启动真实 Electron 窗口，打开原生控制台，状态栏「运行中」且能保存模型；server 日志有
-  `[agent] dsh 运行时 Node：…resources\\node\\node.exe` 与 `dsh web: …` 启动行。
+- Docker 离线 `verify-feature.sh`（build + typecheck + test）通过，含 `routes/agentConsole.test.ts`、`assistant/traceLog.test.ts` 与 `assistant/goldenEval.test.ts` 8 场景金标准端到端评测。

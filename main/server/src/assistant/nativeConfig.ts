@@ -80,6 +80,8 @@ export interface NativeAgentRuntimeSettings {
   maxOutputTokens: number;
   compactionThreshold: number;
   enableDoxent: boolean;
+  /** 是否将原生 Agent 运行轨迹以脱敏 JSONL 写入本地 DATA_DIR/agent/traces（默认关闭，永不上传） */
+  sessionLogEnabled: boolean;
 }
 
 export interface AgentModelRoute {
@@ -213,6 +215,7 @@ const DEFAULT_RUNTIME_SETTINGS: NativeAgentRuntimeSettings = {
   maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
   compactionThreshold: 0.75,
   enableDoxent: true,
+  sessionLogEnabled: false,
 };
 
 function normalizeRuntimeContextWindow(value: unknown, fallback: number): number {
@@ -492,6 +495,7 @@ export function getNativeRuntimeSettings(): NativeAgentRuntimeSettings {
       maxOutputTokens,
       compactionThreshold,
       enableDoxent: parsed.enableDoxent !== false,
+      sessionLogEnabled: parsed.sessionLogEnabled === true,
     };
   } catch {
     return { ...DEFAULT_RUNTIME_SETTINGS };
@@ -511,6 +515,9 @@ export function saveNativeRuntimeSettings(patch: Partial<NativeAgentRuntimeSetti
       ? Math.min(Math.max(Number(patch.compactionThreshold), 0.4), 0.92)
       : current.compactionThreshold,
     enableDoxent: typeof patch.enableDoxent === 'boolean' ? patch.enableDoxent : current.enableDoxent,
+    sessionLogEnabled: typeof patch.sessionLogEnabled === 'boolean'
+      ? patch.sessionLogEnabled
+      : current.sessionLogEnabled,
   };
   setSetting(NATIVE_RUNTIME_SETTING_KEY, JSON.stringify(next));
   return next;

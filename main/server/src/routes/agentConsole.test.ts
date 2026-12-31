@@ -602,3 +602,56 @@ test('官方模型目录的思考强度支持集：归一化、旧客户端保�
   assert.equal(cleared.statusCode, 200);
   assert.deepEqual(cleared.json().official.models[0].reasoningEfforts, {});
 });
+
+test('高级设置 sessionLog 开关：SQLite 真实持久化、revision 冲突返回 409、非法载荷返回 400 且暴露轨迹目录', async () => {
+  const initial = await app.inject({ method: 'GET', url: '/api/agent-console/advanced', headers: authHeaders() });
+  assert.equal(initial.statusCode, 200);
+  const initBody = initial.json();
+  assert.equal(initBody.sessionLog.enabled, false);
+  assert.equal(typeof initBody.console.traceDir, 'string');
+  assert.match(initBody.console.traceDir, /agent[\\/]traces$/);
+
+  // 非法布尔值返回 400
+  const bad = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/advanced/session-log',
+    headers: authHeaders(),
+    payload: { enabled: 'yes' },
+  });
+  assert.equal(bad.statusCode, 400);
+
+  // 开启并校验持久化与 revision 递增
+  const enabled = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/advanced/session-log',
+    headers: authHeaders(),
+    payload: { enabled: true, expectedRevision: initBody.sessionLog.revision },
+  });
+  assert.equal(enabled.statusCode, 200);
+  const enabledBody = enabled.json();
+  assert.equal(enabledBody.sessionLog.enabled, true);
+  assert.ok(enabledBody.sessionLog.revision > initBody.sessionLog.revision);
+
+  // 用旧 revision 再次写入应触发 409 乐观锁冲突
+  const conflict = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/advanced/session-log',
+    headers: authHeaders(),
+    payload: { enabled: false, expectedRevision: initBody.sessionLog.revision },
+  });
+  assert.equal(conflict.statusCode, 409);
+  assert.equal(conflict.json().code, 'revision_conflict');
+
+  // 重新读取确认仍是开启状态，再正常关闭
+  const reread = await app.inject({ method: 'GET', url: '/api/agent-console/advanced', headers: authHeaders() });
+  assert.equal(reread.json().sessionLog.enabled, true);
+
+  const disabled = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/advanced/session-log',
+    headers: authHeaders(),
+    payload: { enabled: false, expectedRevision: enabledBody.sessionLog.revision },
+  });
+  assert.equal(disabled.statusCode, 200);
+  assert.equal(disabled.json().sessionLog.enabled, false);
+});

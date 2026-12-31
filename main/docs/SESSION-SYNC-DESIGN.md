@@ -37,11 +37,11 @@
 
 ### 2.2 非目标
 
-- **不**同步 `DATA_DIR/dsh/**`（dsh 自己的会话日志）：跨端无意义且体积大。
-- **不**下发模型 Key 与 Agent 配置（维持「各端独立配置」现状，见 `README.md:79` 的表述）。
-  - 2026-11 更新：**模型配置已改为随「设置」分类同步**（提供商 / 官方配置 / 默认模型 / 相关 Key，见 [`AGENT-MODEL-SYNC.md`](./AGENT-MODEL-SYNC.md)）；插件 / Agent 预设 / 权限模式等其它 dsh 设置仍各端独立，手机不持有模型 Key。会话同步口径不受影响。
+- **不**同步本机运行轨迹与完整模型转写（`DATA_DIR/agent/traces/**`、历史 `DATA_DIR/dsh/**`、本机 `assistant_transcripts`）：跨端无意义且体积大。
+- **不**下发除模型配置外的其余本机 Agent 设置。
+  - 2026-11 / 2026-12 更新：**模型配置已改为随「设置」分类同步**（已勾选同步的提供商 / 官方配置 / 相关 Key，见 [`AGENT-MODEL-SYNC.md`](./AGENT-MODEL-SYNC.md)）；默认模型、搜索服务商、权限模式、本地运行轨迹开关等仍各端独立，手机不持有模型 Key。会话同步口径不受影响。
 - **不**做同一会话的实时双端协同（两端同时跑一轮）。这是明确的产品边界，不是技术妥协。
-- **不**改 dsh 运行时（`main/server/src/assistant/dshRuntime.ts`）与提示词构建（`prompts.ts`）。
+- **不**改内置 Agent 运行时内核（现为 `main/server/src/assistant/nativeRuntime.ts`）与提示词构建（`prompts.ts`）。
 - **不**给 Android 做会话镜像（手机继续走「窄代理复用中枢 Agent」，见 §4.2 路径 1）。
 
 ---
@@ -96,15 +96,14 @@
 
 → 结论：**没有任何跨端互斥**。若把消息直接双向复制而不管归属，两端会各自认为自己在跑同一会话。这是本方案的核心设计点（§7）。
 
-### 3.5 续聊为什么不受「dsh 日志不同步」影响
+### 3.5 续聊为什么不受「本机转写/轨迹不同步」影响
 
 | 事实 | 位置 |
 |---|---|
-| 运行时池：一个 Engram 会话一个 dsh 进程；运行时回收/重启后**换新的 dsh 会话 id** | `main/server/src/assistant/dshRuntime.ts:76-84,186` |
-| 原因：SDK 的 `session/prompt` 走 getOrCreate，对已持久化 id 直接抛 `session "…" already exists`（**没有 adopt 分支**） | 同上注释 |
-| 上下文衔接靠 Engram 自己的有界历史：**最近 8 条合并消息 × 每条 1200 字** | `main/server/src/assistant/prompts.ts:68-81` |
+| 原生引擎同端续聊优先回放本地完整转写（`assistant_transcripts`）以最大化前缀缓存命中；跨端接管或无本地转写时自动退回同步过来的消息表合并历史 | `main/server/src/assistant/runner.ts`、`nativeRuntime.ts`、`transcript.ts` |
+| 历史 `dsh_session_id` 与 `assistant_subagents` 仅保留只读兼容展示，不参与原生运行 | `main/server/src/assistant/repository.ts` |
 
-→ 所以只要**消息表**到了对端，接管后就能接着聊；dsh 会话日志缺失不影响正确性，只影响端内的前缀缓存命中率。
+→ 所以只要**消息表**到了对端，接管后就能接着聊；本机转写与轨迹日志缺失不影响正确性，只影响首轮接管时的端内前缀缓存命中率。
 
 ### 3.6 客户端角色矩阵（谁连谁的后端）
 
@@ -248,9 +247,9 @@ CREATE TABLE IF NOT EXISTS assistant_session_tombstones(
      - **D4-b**：立即落权，A 端下一轮自己发现失去归属并取消；风险是 A 端可能已产生半轮输出。
 3. 中枢把 `owner_node_id` 改为 B、bump revision、广播 `session{takeover}`。
 4. A 端收到广播：若本端有活跃 run → **取消**该 run，终态 `cancelled`，`error='归属权已转移到 <B 的设备名>'`；此后本端退化为镜像。
-5. B 端收到广播：`mirrored=0`，输入框解禁；下一轮以**镜像到的消息**重建上下文（`prompts.buildTask` 的有界历史），dsh 侧另起新会话 id（天然如此，无需改造）。
+5. B 端收到广播：`mirrored=0`，输入框解禁；下一轮以**镜像到的消息**自动重建上下文（`runner.collectSessionHistory` + `prompts.buildNativePromptBundle`），原生引擎无需认领远端转写或会话 id。
 
-> 为什么接管后一定能续聊：§3.5。dsh 不需要"认领"远端会话 id。
+> 为什么接管后一定能续聊：§3.5。原生引擎天然支持从同步消息表无缝接续。
 
 ### 7.4 归属端离线时的行为（决策点 D5）
 

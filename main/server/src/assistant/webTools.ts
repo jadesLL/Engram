@@ -1,6 +1,7 @@
 import dns from 'node:dns';
 import net from 'node:net';
 import { Agent as UndiciAgent } from 'undici';
+import { redactSecrets } from '../lib/redact.js';
 import {
   getNativeWebSearchConfig,
   resolveDeepSeekOfficialApiKey,
@@ -837,7 +838,7 @@ export async function executeWebFetch(
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error(`无效的网址：${rawUrl}`);
+    throw new Error(`无效的网址：${redactSecrets(rawUrl)}`);
   }
   await assertSafeUrlTarget(parsed, options.lookupImpl);
 

@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { db } from '../lib/db.js';
+import { formatRedactedError } from '../lib/redact.js';
 import { listTree, readPage, safeJoin } from '../lib/vault.js';
 import { hybridSearch } from '../retrieval/hybrid.js';
 import { GUIDE_VERSION } from '../content/agentGuide.js';
@@ -1317,7 +1318,7 @@ export function resolveNativeToolRegistry(options?: {
         if (error?.name === 'AbortError' || ctx.signal?.aborted) {
           throw error;
         }
-        return { ok: false, text: `工具 ${name} 执行异常：${error?.message ? String(error.message) : String(error)}` };
+        return { ok: false, text: `工具 ${name} 执行异常：${formatRedactedError(error)}` };
       }
     },
   };
