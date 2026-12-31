@@ -169,6 +169,8 @@ export interface InterfaceContext {
    * 排队转正与重试都还原同一份；留空时按消息内容自动命中常驻问题。
    */
   playbook?: string;
+  /** 无人值守后台任务标记（例如梦境思考）：工具层直接剥离 ask_user 等交互工具 */
+  unattended?: boolean;
   researchTaskId?: string;
   /** 服务端创建的规则快照，只送入模型任务文本，不作为用户聊天正文展示。 */
   researchTask?: { taskId: string; [key: string]: unknown };

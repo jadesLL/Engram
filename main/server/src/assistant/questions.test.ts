@@ -197,3 +197,27 @@ test('一次问多个问题：都答完才算 ok，文案逐条给出用户口�
   assert.match(text, /允许联网查询吗？ → 允许/);
   assert.match(text, /用哪个口径写标题？ → 工商全名/);
 });
+
+test('并发会话显式绑定 target：会话 A 提问绝不会串到更晚启动的会话 B，且 AbortSignal 立即解挂', async () => {
+  const runA = seedRunning();
+  const runB = seedRunning();
+
+  // 会话 A 显式绑定自己的 sessionId/runId 发起提问（尽管 runB 更晚启动）
+  const ac = new AbortController();
+  const pendingA = kernel.askUserQuestions({
+    ...ASK,
+    target: runA,
+    signal: ac.signal,
+  });
+
+  assert.equal(repo.listPendingQuestions(runA.sessionId).length, 1, '提问必须落在会话 A');
+  assert.equal(repo.listPendingQuestions(runB.sessionId).length, 0, '绝不能串到更晚启动的会话 B');
+
+  // 取消会话 A 的 AbortSignal 立即解挂并置为 cancelled
+  ac.abort();
+  const outcome = await pendingA;
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.reason, 'cancelled');
+  assert.equal(outcome.questions[0].status, 'cancelled');
+  assert.equal(repo.listPendingQuestions(runA.sessionId).length, 0);
+});

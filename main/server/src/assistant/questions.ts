@@ -150,20 +150,44 @@ function activeQuestionTarget(): { runId: string; sessionId: string } | null {
   return latest ? { runId: latest.id, sessionId: latest.sessionId } : null;
 }
 
-function waitForAnswer(id: string, timeoutMs: number): Promise<QuestionDto> {
+function waitForAnswer(id: string, timeoutMs: number, signal?: AbortSignal): Promise<QuestionDto> {
   const current = getQuestion(id);
   if (!current) return Promise.reject(new AgentQuestionError(`提问不存在: ${id}`, 404));
   if (current.status !== 'pending') return Promise.resolve(current);
+  if (signal?.aborted) {
+    const cancelled = settleQuestion(id, { status: 'cancelled' });
+    if (cancelled) publishQuestion(cancelled);
+    return Promise.resolve(cancelled || getQuestion(id) || current);
+  }
   return new Promise<QuestionDto>((resolve) => {
-    const timer = setTimeout(() => {
+    let done = false;
+    const finish = (question: QuestionDto) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
       waiters.delete(id);
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve(question);
+    };
+    const onAbort = signal
+      ? () => {
+          const cancelled = settleQuestion(id, { status: 'cancelled' });
+          if (cancelled) publishQuestion(cancelled);
+          finish(cancelled || getQuestion(id) || current);
+        }
+      : undefined;
+    const timer = setTimeout(() => {
       const expired = settleQuestion(id, { status: 'expired' });
       if (expired) publishQuestion(expired);
-      resolve(expired || getQuestion(id) || current);
+      finish(expired || getQuestion(id) || current);
     }, timeoutMs);
+    if (signal && onAbort) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
     waiters.set(id, (question) => {
-      clearTimeout(timer);
-      resolve(question);
+      finish(question);
     });
   });
 }
@@ -172,15 +196,19 @@ function waitForAnswer(id: string, timeoutMs: number): Promise<QuestionDto> {
  * 提问并等用户点选（`engram ask` / 内置 Agent 专用；REST POST /api/agent/ask 调用）。
  *
  * 全部问题一起投递、一起等：任一问题超时就把还没答复的那些标成 expired，返回时如实说明。
- * 返回后调用方（CLI 长轮询）把答案输出给 Agent，Agent 据此在同一轮继续。
+ * 进程内原生工具会显式传入当前运行归属 `target` 与 `signal`，避免多会话并发串话和定时句柄泄漏。
  */
 export async function askUserQuestions(input: {
   questions: QuestionInput[];
   timeoutMs?: number;
+  target?: { sessionId: string; runId: string };
+  signal?: AbortSignal;
 }): Promise<AskOutcome> {
   const timeoutMs = clampTimeout(input.timeoutMs);
   const questions = normalizeQuestions(input.questions);
-  const target = activeQuestionTarget();
+  const target = input.target?.sessionId && input.target?.runId
+    ? input.target
+    : activeQuestionTarget();
   if (!target) {
     return { ok: false, reason: 'no_active_run', questions: [], timeoutMs };
   }
@@ -206,7 +234,7 @@ export async function askUserQuestions(input: {
     text: created[0]?.question || '',
   });
 
-  const settled = await Promise.all(created.map((question) => waitForAnswer(question.id, timeoutMs)));
+  const settled = await Promise.all(created.map((question) => waitForAnswer(question.id, timeoutMs, input.signal)));
   const unanswered = settled.filter((question) => question.status !== 'answered');
   return {
     ok: unanswered.length === 0,
