@@ -745,7 +745,7 @@ import {
   READING_FONT_SIZE_MAX,
   READING_FONT_SIZE_MIN,
 } from '../lib/readingPreview';
-import { contentZoomScale, createContentZoomController } from '../lib/contentZoom';
+import { contentZoomState, createContentZoomController } from '../lib/contentZoom';
 import { registerBackHandler } from '../lib/androidBack';
 import { topbarMenuModeFor, topbarWidthFor } from '../lib/topbarFit';
 
@@ -879,8 +879,8 @@ function onTitleEnter(event: KeyboardEvent) {
 watch(title, () => { void nextTick(resizeTitleInput); });
 /* 从阅读态回到编辑、或页面加载完成后，标题 textarea 才真正有高度可量 */
 watch(() => app.readingMode, (reading) => { if (!reading) void nextTick(resizeTitleInput); });
-/* 正文缩放后标题字号随之变化，重新测算 textarea 高度防止裁切 */
-watch(() => app.readingPreferences.fontSize, () => { if (!app.readingMode) void nextTick(resizeTitleInput); });
+/* 内容缩放变化后重新测算标题 textarea 高度，防止多行标题裁切 */
+watch(() => contentZoomState.factor, () => { if (!app.readingMode) void nextTick(resizeTitleInput); });
 const pageType = ref('note');
 /* 页面类型下拉：AppSelect 的 chip 变体（原原生 select 的 .chip-select 样式已内置到组件） */
 const PAGE_KINDS = [
@@ -1282,22 +1282,29 @@ const widthMenuOpen = ref(false);
 const widthLabel = computed(() => formatContentWidthRatio(app.readingPreferences.widthRatio));
 const contentColumnStyle = computed(() => {
   const style: Record<string, string> = {};
+  const z = contentZoomState.factor;
+  const zoomed = Math.abs(z - 1) >= 0.001;
+  if (zoomed) {
+    style['--content-zoom'] = String(z);
+  }
   if (availableWidth.value > 0) {
     /* 窄屏档恒取 100%：手机上一行放不下几个字，再乘 70% 就是「正文显示不全」 */
     const ratio = narrowEditor.value ? 1 : app.readingPreferences.widthRatio;
-    const column = contentColumnWidth(ratio, availableWidth.value);
+    const baseColumn = contentColumnWidth(ratio, availableWidth.value);
+    /* 内容缩放时同步按比例伸缩正文列宽（上限不超过可用区，避免文字横向滚动）：
+       全宽图片与定宽图片都会随 Ctrl + 滚轮一起等比放大和缩小 */
+    const column = zoomed && !narrowEditor.value
+      ? Math.min(availableWidth.value, Math.max(240, Math.round(baseColumn * z)))
+      : baseColumn;
     style['--doc-col'] = `${column}px`;
   }
   /* 手机档「格式」面板：正文左右留白三档 + 字号（默认字号仍走 rem，跟随系统字体大小；
      用户手动调过字号才写死 px，与阅读视图共用同一份偏好） */
-  if (app.readingPreferences.fontSize !== DEFAULT_READING_PREFERENCES.fontSize) {
-    style['--editor-font-size'] = `${app.readingPreferences.fontSize}px`;
-    style['--editor-content-scale'] = String(
-      Math.round(contentZoomScale(app.readingPreferences.fontSize) * 10000) / 10000,
-    );
-  }
   if (narrowEditor.value) {
     style['--editor-mobile-pad'] = `${mobileTextPad.value}px`;
+    if (app.readingPreferences.fontSize !== DEFAULT_READING_PREFERENCES.fontSize) {
+      style['--editor-font-size'] = `${app.readingPreferences.fontSize}px`;
+    }
   }
   return style;
 });
@@ -2232,12 +2239,10 @@ function beforeUnload(e: BeforeUnloadEvent) {
   if (dirty) e.preventDefault();
 }
 
-/* ===== 编辑页与阅读页 Ctrl + 滚轮缩放（共用 readingPreferences.fontSize，不触发全局缩放） ===== */
+/* ===== 编辑页与阅读页 Ctrl + 滚轮等比内容缩放（标题/正文/图片/表格同步缩放，不触发全局缩放） ===== */
 const isContentZoomActive = () => Boolean(page.value && !filePath.value && !pageError.value);
 const contentZoom = createContentZoomController({
   isActive: isContentZoomActive,
-  getFontSize: () => app.readingPreferences.fontSize,
-  setFontSize: (next) => app.updateReadingPreferences({ fontSize: next }),
 });
 
 /* Alt+← 回上一页（与浏览器后退一致）；轨迹为空时不拦截，交回浏览器默认行为。
@@ -2352,7 +2357,7 @@ onUnmounted(() => {
   --editor-max: 100%;
   --doc-col: 720px;
   --doc-pad: 40px;
-  --col-inset: max(24px, calc((100% - var(--doc-col)) / 2 + var(--doc-pad)));
+  --col-inset: max(24px, calc(var(--doc-pad) * var(--content-zoom, 1)));
   /* 悬浮 chrome 的让位高度：顶栏 12+40、状态栏 12+30，各留一点呼吸 */
   --chrome-top: 64px;
   --chrome-bottom: 50px;
@@ -2715,7 +2720,8 @@ button.save-state.dirty:hover { color: var(--accent-text); }
 .page-head {
   flex: none;
   width: 100%;
-  padding: 28px var(--col-inset) 0;
+  padding: 28px var(--doc-pad) 0;
+  zoom: var(--content-zoom, 1);
 }
 .title-input {
   display: block;
@@ -2723,7 +2729,7 @@ button.save-state.dirty:hover { color: var(--accent-text); }
   min-height: 1.2em;
   max-height: 3.6em;
   border: none;
-  font-size: calc(30px * var(--editor-content-scale, 1));
+  font-size: 30px;
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: -0.01em;
@@ -2913,11 +2919,14 @@ button.save-state.dirty:hover { color: var(--accent-text); }
   border-radius: 0;
   background: transparent;
 }
+/* 编辑区内容等比缩放（仅缩放正文画布，保持上方浮动格式工具条为 100% 原始尺寸） */
+.editor-area :deep(.vditor-content) {
+  zoom: var(--content-zoom, 1);
+}
 /* 正文文字列与页头同一内容列：覆盖 vditor JS 写入的居中内联 padding */
 .editor-area :deep(.vditor-reset) {
-  padding-left: var(--col-inset) !important;
-  padding-right: var(--col-inset) !important;
-  font-size: var(--editor-font-size, 16px);
+  padding-left: var(--doc-pad) !important;
+  padding-right: var(--doc-pad) !important;
 }
 
 /* 排版精修（Typora/Obsidian 风可读宽行，三种编辑模式统一）
@@ -2927,7 +2936,7 @@ button.save-state.dirty:hover { color: var(--accent-text); }
 .editor-area :deep(.vditor-ir),
 .editor-area :deep(.vditor-wysiwyg),
 .editor-area :deep(.vditor-sv) {
-  font-size: var(--editor-font-size, 16px);
+  font-size: 1rem;
   line-height: 1.8;
   color: var(--text);
 }
@@ -3299,7 +3308,7 @@ button.save-state.dirty:hover { color: var(--accent-text); }
     /* 「格式」面板调过字号后才写死 px；默认仍用 rem 跟随系统字体大小 */
     font-size: var(--editor-font-size, 1.14rem);
   }
-  .title-input { font-size: calc(26px * var(--editor-content-scale, 1)); }
+  .title-input { font-size: 26px; }
   .meta-date { display: none; }
   .evidence-drawer { width: 100%; border-left: 0; }
   .statusbar { padding: 0 4px 0 10px; gap: 10px; left: 10px; }
