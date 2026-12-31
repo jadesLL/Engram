@@ -610,3 +610,79 @@ test('路径隔离：收集箱接口拒绝 .. 越权读取或删除知识库页�
   });
   assert.equal(bypassFiles.statusCode, 403);
 });
+
+test('查看原文：文本原件返回提取正文，图片原件返回内联内容与 Range，不支持格式给出原因', async () => {
+  await upload([{ filename: '附图笔记.txt', content: Buffer.from('第一行原文\n\n第二行原文') }]);
+  const source = await app.inject({
+    method: 'GET',
+    url: `/api/inbox/source?path=${encodeURIComponent(`${INBOX_DIR_REL}/附图笔记.txt`)}`,
+    headers: auth(),
+  });
+  assert.equal(source.statusCode, 200, source.body);
+  const body = source.json();
+  assert.equal(body.kind, 'text');
+  assert.match(body.text, /第一行原文/);
+  assert.equal(body.chars > 0, true);
+  assert.equal(body.downloadUrl, `/api/inbox/download?path=${encodeURIComponent(`${INBOX_DIR_REL}/附图笔记.txt`)}`);
+
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64'
+  );
+  await upload([{ filename: '原文图.png', content: png }]);
+  const imageSource = await app.inject({
+    method: 'GET',
+    url: `/api/inbox/source?path=${encodeURIComponent(`${INBOX_DIR_REL}/原文图.png`)}`,
+    headers: auth(),
+  });
+  assert.equal(imageSource.statusCode, 200, imageSource.body);
+  assert.equal(imageSource.json().kind, 'image');
+  const content = await app.inject({
+    method: 'GET',
+    url: imageSource.json().url,
+    headers: auth(),
+  });
+  assert.equal(content.statusCode, 200);
+  assert.equal(content.headers['content-type'], 'image/png');
+  assert.match(String(content.headers['content-disposition']), /^inline;/);
+  assert.deepEqual(content.rawPayload, png);
+  const partial = await app.inject({
+    method: 'GET',
+    url: imageSource.json().url,
+    headers: { ...auth(), range: 'bytes=0-15' },
+  });
+  assert.equal(partial.statusCode, 206);
+  assert.equal(partial.headers['content-range'], `bytes 0-15/${png.length}`);
+  assert.deepEqual(partial.rawPayload, png.subarray(0, 16));
+
+  await upload([{ filename: '原文压缩包.zip', content: Buffer.from('zip') }]);
+  const unsupported = await app.inject({
+    method: 'GET',
+    url: `/api/inbox/source?path=${encodeURIComponent(`${INBOX_DIR_REL}/原文压缩包.zip`)}`,
+    headers: auth(),
+  });
+  assert.equal(unsupported.statusCode, 200);
+  assert.equal(unsupported.json().kind, 'unsupported');
+  assert.ok(unsupported.json().note);
+});
+
+test('查看原文：拒绝收集箱之外的路径，缺失文件返回 404', async () => {
+  const outside = await app.inject({
+    method: 'GET',
+    url: `/api/inbox/source?path=${encodeURIComponent('Wiki/概念/机密页.md')}`,
+    headers: auth(),
+  });
+  assert.equal(outside.statusCode, 400);
+  const missing = await app.inject({
+    method: 'GET',
+    url: `/api/inbox/content?path=${encodeURIComponent(`${INBOX_DIR_REL}/不存在.png`)}`,
+    headers: auth(),
+  });
+  assert.equal(missing.statusCode, 404);
+  const derived = await app.inject({
+    method: 'GET',
+    url: `/api/inbox/source?path=${encodeURIComponent(`${INBOX_DIR_REL}/转换结果/不该看.md`)}`,
+    headers: auth(),
+  });
+  assert.equal(derived.statusCode, 400);
+});

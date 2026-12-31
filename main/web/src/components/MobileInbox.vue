@@ -1609,6 +1609,8 @@ async function convertItem(item: InboxItem | null): Promise<void> {
             : '已交给中枢转换',
       );
       expectConversion();
+      // 提炼已交给内置 Agent：直接打开对应会话，让用户看到「收集箱提炼」任务卡与后续结果卡
+      await openSession(result.queued[0].sessionId);
     } else if (result.skipped.length) {
       const reason = result.skipped[0].reason;
       setHint('error', '无法转换：' + reason);
