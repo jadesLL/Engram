@@ -62,6 +62,9 @@ test('2026-12-31 视觉收口：左栏真 1px 边框、开关白圆钮令牌、�
   assert.match(mainCss, /\.switch-control input:checked \+ span::after \{[^}]*background:\s*var\(--switch-thumb-on\)/, '开关开启圆钮仍在消费深色下变暗的 --on-accent');
   assert.match(css, /\.segmented \{[^}]*background:\s*var\(--bg-tertiary\)/, '分段控件缺少轨道灰底');
   assert.match(css, /\.settings-native \.setting-control \{[^}]*width:\s*340px/, '统一右列控件宽度不再是 340px');
+  // 用户反馈（2026-12-31）：「知识库数据 + 存储位置」上下两块圆角蓝块叠成阶梯缺口，且行尾「已登录」变蓝
+  assert.match(css, /\.settings-nav-domain\.is-expanded \.settings-nav-item\.active \{[^}]*background:\s*transparent/, '展开父项又铺了底色：会与当前子项的蓝底胶囊叠成两块');
+  assert.match(css, /\.settings-nav-item\.active \.settings-nav-meta \{[^}]*color:\s*var\(--text-faint\)/, '行尾状态「已登录/浅色」应保留中性弱灰，不能随选中变蓝');
 });
 
 test('手机端开关行保持两列行内布局、列表摘要写内容而非「N 个分组」', () => {
