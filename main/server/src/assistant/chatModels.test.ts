@@ -128,3 +128,21 @@ test('每个模型暴露自己的思考强度支持集；默认强度按默认�
   );
   assert.equal(onlyHighDefault.default?.reasoningEffort, 'high');
 });
+
+test('chatModelOptions 携带全局记忆 preference，运行时 runner 用全局记忆而不是单会话 model', async () => {
+  const payload = chatModelOptions(
+    config({ official: { models: [{ id: 'a' }] } }),
+    { provider: 'deepseek-official', model: 'a' },
+    { provider: 'deepseek-official', model: 'a', reasoningEffort: 'low' }
+  );
+  assert.deepEqual(payload.preference, { provider: 'deepseek-official', model: 'a', reasoningEffort: 'low' });
+  assert.deepEqual(chatModelOptions(config(), null).preference, {});
+
+  const { readFileSync } = await import('node:fs');
+  const runnerSource = readFileSync(new URL('./runner.ts', import.meta.url), 'utf8');
+  assert.match(
+    runnerSource,
+    /sessionRow\?\.systemKey \? null : chatModelPreferenceRoute\(getChatModelPreference\(\)\)/,
+    '用户会话运行时必须读全局记忆偏好（系统会话才走控制台默认），不能再用 session.model_route 导致换会话就变',
+  );
+});

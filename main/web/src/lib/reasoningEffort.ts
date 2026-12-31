@@ -29,31 +29,36 @@ export function effectiveReasoningEffort(value: unknown): ReasoningEffort {
   return normalizeReasoningEffort(value) ?? DEFAULT_REASONING_EFFORT;
 }
 
+/**
+ * 档位完整标签：统一「中文档位名（原始档位名）」，避免 low/medium/high 没括号而 xhigh/max 有括号的不一致。
+ * 自定义档位名没有单独的英文原值可附时原样显示（如「超强思考」）。
+ */
 export function reasoningEffortLabel(level: ReasoningEffort): string {
+  const original = level.trim();
   switch (level.trim().toLowerCase()) {
     case 'low':
-      return '低（更快）';
+      return `低（${original}）`;
     case 'medium':
-      return '中（均衡，默认）';
+      return `中（${original}）`;
     case 'high':
-      return '高（更深入）';
+      return `高（${original}）`;
     case 'minimal':
-      return '极低（minimal）';
+      return `极低（${original}）`;
     case 'xhigh':
-      return '超高（xhigh）';
+      return `超高（${original}）`;
     case 'max':
-      return '最高（max）';
+      return `最高（${original}）`;
     case 'off':
     case 'disabled':
-      return `关闭思考（${level}）`;
+      return `关闭思考（${original}）`;
     case 'none':
-      return '不思考（none）';
+      return `不思考（${original}）`;
     default:
       return level;
   }
 }
 
-/** 紧凑选择器 / 通知用短标签：标准三档沿用「低 / 中 / 高」，其他自定义名称按模型声明原样展示 */
+/** 通知/提示里的紧凑短标签：标准三档用「低 / 中 / 高」，下拉与设置项请用带括号的 reasoningEffortLabel */
 export function reasoningEffortShortLabel(level: ReasoningEffort): string {
   switch (level.trim().toLowerCase()) {
     case 'low':

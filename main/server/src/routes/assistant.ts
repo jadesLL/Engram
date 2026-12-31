@@ -17,7 +17,12 @@ import {
 import { cancelJob } from '../jobs.js';
 import { flushInboxConversationBySession } from '../pipeline/inboxConversation.js';
 import { agentRuntimeStatus } from '../assistant/nativeRuntime.js';
-import { chatModelsPayload } from '../assistant/chatModels.js';
+import {
+  chatModelsPayload,
+  getChatModelPreference,
+  saveChatModelPreference,
+  type ChatModelPreference,
+} from '../assistant/chatModels.js';
 import { AgentQuestionError, answerAgentQuestion } from '../assistant/questions.js';
 import {
   agentModelConfigured,
@@ -96,6 +101,32 @@ function sessionModelBody(value: unknown): SessionModelRoute | null | undefined 
   };
 }
 
+/** PUT chat-preference 的请求体：可只改模型、只改强度或两个一起；{} = 清掉记忆回控制台默认 */
+function chatModelPreferenceBody(value: unknown): ChatModelPreference | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const body = value as Record<string, unknown>;
+  const hasProvider = body.provider !== undefined && body.provider !== null;
+  const hasModel = body.model !== undefined && body.model !== null;
+  if (hasProvider !== hasModel) return undefined;
+  let provider = '';
+  let model = '';
+  if (hasProvider) {
+    if (typeof body.provider !== 'string' || typeof body.model !== 'string') return undefined;
+    provider = body.provider.trim();
+    model = body.model.trim();
+    if (!provider || !model || provider.length > 120 || model.length > 200) return undefined;
+  }
+  let reasoningEffort: ReasoningEffortLevel | undefined;
+  if (body.reasoningEffort !== undefined && body.reasoningEffort !== null && body.reasoningEffort !== '') {
+    reasoningEffort = normalizeReasoningEffort(body.reasoningEffort);
+    if (!reasoningEffort) return undefined;
+  }
+  return {
+    ...(provider ? { provider, model } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+  };
+}
+
 /** 起不了轮时给用户的一句人话（按原因查表，界面直接显示） */
 const DREAM_REASON_TEXT: Record<string, string> = {
   disabled: '梦境思考没有启用',
@@ -157,6 +188,20 @@ export async function assistantRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/assistant/models', async () => chatModelsPayload());
+
+  /**
+   * 对话输入区全局记住的模型 / 思考强度（存本机 SQLite，换会话、新对话、重启都不变）。
+   * 手机（Android 成员）经窄代理写到中枢 SQLite，因为实际对话轮次跑在中枢上。
+   */
+  app.put('/api/assistant/chat-preference', async (req, reply) => {
+    const pref = chatModelPreferenceBody(req.body);
+    if (pref === undefined) {
+      return reply.code(400).send({
+        error: '偏好参数无效：provider 与 model 要一起提供非空字符串，reasoningEffort 必须是合法档位名（仅支持中文、字母、数字、点、下划线与短横线）',
+      });
+    }
+    return { ok: true, preference: saveChatModelPreference(pref) };
+  });
 
   app.get('/api/assistant/console', { preHandler: requireAuth }, async () => nativeConsoleState());
 
@@ -370,6 +415,21 @@ export async function assistantRoutes(app: FastifyInstance) {
         }
       }
       repo.setSessionModelRoute(id, resolved);
+      // 兼容仍走 PATCH model 的旧客户端：把会话级选择同步进全局记忆，保证旧端改模型/强度后同样会记住
+      if (route === null) {
+        saveChatModelPreference({});
+      } else if (resolved?.provider && resolved?.model) {
+        saveChatModelPreference({
+          provider: resolved.provider,
+          model: resolved.model,
+          ...(resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {}),
+        });
+      } else if (resolved?.reasoningEffort) {
+        saveChatModelPreference({
+          ...getChatModelPreference(),
+          reasoningEffort: resolved.reasoningEffort,
+        });
+      }
     }
     // 改名/归档都是会话内容变化：对账只补推「中枢没有的会话」，不通知一次就永远到不了别端
     if (changed) recordSessionChange(id);

@@ -30,12 +30,14 @@ test('normalizeReasoningEffort / effectiveReasoningEffort：保留自定义档�
   assert.equal(effectiveReasoningEffort('bogus'), 'bogus');
 });
 
-test('reasoningEffortLabel：标准档位有中文说明，自定义名称原样显示', () => {
-  assert.match(reasoningEffortLabel('low'), /^低/);
-  assert.match(reasoningEffortLabel('medium'), /^中.*默认/);
-  assert.match(reasoningEffortLabel('high'), /^高/);
-  assert.match(reasoningEffortLabel('max'), /^最高/);
-  assert.match(reasoningEffortLabel('off'), /^关闭思考/);
+test('reasoningEffortLabel：所有标准档位统一「中文（原始档位名）」，自定义名称原样显示', () => {
+  assert.equal(reasoningEffortLabel('low'), '低（low）');
+  assert.equal(reasoningEffortLabel('medium'), '中（medium）');
+  assert.equal(reasoningEffortLabel('high'), '高（high）');
+  assert.equal(reasoningEffortLabel('minimal'), '极低（minimal）');
+  assert.equal(reasoningEffortLabel('xhigh'), '超高（xhigh）');
+  assert.equal(reasoningEffortLabel('max'), '最高（max）');
+  assert.equal(reasoningEffortLabel('off'), '关闭思考（off）');
   assert.equal(reasoningEffortLabel('超强思考'), '超强思考');
   assert.equal(reasoningEffortShortLabel('low'), '低');
   assert.equal(reasoningEffortShortLabel('medium'), '中');

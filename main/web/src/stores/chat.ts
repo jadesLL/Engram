@@ -15,7 +15,12 @@ import {
 import { buildAnswer, parseQuestion, pendingQuestions as pickPendingQuestions, type ChatQuestion } from '../lib/chatQuestions';
 import { loadRuntimeCapabilities } from '../lib/capabilities';
 import { notify } from '../lib/notify';
-import type { ReasoningEffort } from '../lib/reasoningEffort';
+import {
+  normalizeChatModelPreference,
+  normalizeChatModelsPayload,
+  type ChatModelRoute,
+  type ChatModelsPayload,
+} from '../lib/chatModel';
 
 /**
  * 内置 Agent（聊天抽屉）的前端状态：会话列表 + 快照 + SSE 增量。
@@ -71,14 +76,7 @@ export interface ChatContext {
 }
 
 export type TitleSource = 'default' | 'auto' | 'user';
-
-/** 本对话的模型/思考强度覆盖（只存本机会话行，不参与多端同步）；只带 reasoningEffort 时仍跟随默认模型 */
-export interface ChatModelRoute {
-  provider?: string;
-  model?: string;
-  /** 会话级思考强度；缺省 = 跟随设置里的默认思考强度 */
-  reasoningEffort?: ReasoningEffort;
-}
+export type { ChatModelRoute } from '../lib/chatModel';
 
 export interface ChatSession {
   id: string;
@@ -278,6 +276,11 @@ export const useChatStore = defineStore('chat', {
     autoArchiveDays: DEFAULT_AUTO_ARCHIVE_DAYS,
     /** 当前服务端是否支持归档（旧中枢不带 sessionPolicy/archived）：不支持时不渲染死控件 */
     autoArchiveSupported: false,
+    /** 对话输入区模型 / 思考强度目录（含全局记住的 preference），抽屉与 AI 首页共用同一份 */
+    chatModels: null as ChatModelsPayload | null,
+    chatModelsLoading: false,
+    chatModelsLoadedAt: 0,
+    savingModelPreference: false,
     /** 后台会话跑完但还没看：会话列表里标「新回复」 */
     unread: {} as Record<string, boolean>,
     /**
@@ -453,13 +456,72 @@ export const useChatStore = defineStore('chat', {
         this.snapshot.session = { ...this.snapshot.session, ...data.session };
       }
     },
-    /** 本对话切换模型：null = 跟随控制台默认模型。只写本机会话行，不参与同步 */
+    /** 本对话切换模型（兼容旧调用）：null = 跟随控制台默认模型。只写本机会话行，不参与同步 */
     async setSessionModel(id: string, model: ChatModelRoute | null) {
       const { data } = await api.patch(`/api/assistant/sessions/${encodeURIComponent(id)}`, { model });
       if (data?.session) this.mergeSession(data.session);
       if (this.snapshot?.session.id === id && data?.session) {
         this.snapshot.session = { ...this.snapshot.session, ...data.session };
       }
+    },
+    /**
+     * 模型目录：首次能看到选择器时自动加载一次，60 秒内复用；展开下拉时传 force 强制刷新。
+     * 目录里带有服务端记住的全局 `preference`（用户上次选过的模型 / 思考强度）。
+     */
+    async loadChatModels(force = false): Promise<void> {
+      if (this.chatModelsLoading) return;
+      if (!force && this.chatModels && Date.now() - this.chatModelsLoadedAt < 60_000) return;
+      this.chatModelsLoading = true;
+      try {
+        const { data } = await api.get('/api/assistant/models');
+        this.chatModels = normalizeChatModelsPayload(data);
+        this.chatModelsLoadedAt = Date.now();
+      } catch {
+        // 旧服务端 / 临时失败：保留已有目录，不影响发消息
+      } finally {
+        this.chatModelsLoading = false;
+      }
+    },
+    /**
+     * 保存全局记住的模型 / 思考强度（`PUT /api/assistant/chat-preference`）：
+     * 换会话、新建对话、重启软件都保持这次选择；失败回滚本地 state 并抛出给调用方弹错。
+     */
+    async saveChatModelPreference(next: ChatModelRoute): Promise<ChatModelRoute> {
+      const cleaned = normalizeChatModelPreference(next);
+      const previous = this.chatModels?.preference ?? {};
+      if (this.chatModels) this.chatModels = { ...this.chatModels, preference: cleaned };
+      this.savingModelPreference = true;
+      try {
+        const { data } = await api.put('/api/assistant/chat-preference', {
+          ...(cleaned.provider && cleaned.model ? { provider: cleaned.provider, model: cleaned.model } : {}),
+          ...(cleaned.reasoningEffort ? { reasoningEffort: cleaned.reasoningEffort } : {}),
+        });
+        const saved = normalizeChatModelPreference(data?.preference ?? cleaned);
+        if (this.chatModels) this.chatModels = { ...this.chatModels, preference: saved };
+        return saved;
+      } catch (error) {
+        if (this.chatModels) this.chatModels = { ...this.chatModels, preference: previous };
+        throw error;
+      } finally {
+        this.savingModelPreference = false;
+      }
+    },
+    /** 选模型：记住模型，保已经选过的思考强度 */
+    async chooseChatModel(route: { provider: string; model: string }): Promise<ChatModelRoute> {
+      const pref = this.chatModels?.preference;
+      return this.saveChatModelPreference({
+        provider: route.provider,
+        model: route.model,
+        ...(pref?.reasoningEffort ? { reasoningEffort: pref.reasoningEffort } : {}),
+      });
+    },
+    /** 选思考强度：记住档位，已经选过的模型也保留 */
+    async chooseChatEffort(level: string): Promise<ChatModelRoute> {
+      const pref = this.chatModels?.preference;
+      return this.saveChatModelPreference({
+        ...(pref?.provider && pref?.model ? { provider: pref.provider, model: pref.model } : {}),
+        reasoningEffort: level,
+      });
     },
     /**
      * 置顶 / 取消置顶：只改整理字段，不动 updated_at（不会把会话顶成「最近活动」）。

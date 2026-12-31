@@ -59,11 +59,11 @@ test('Home 与 EditorView 共用 lib/agentOpen 的入口', () => {
   assert.match(editor, /@open-agent="openAgentFromHome"/, 'EditorView 没有把看板的 open-agent 接到入口');
 });
 
-test('AI 首页提问框能选本对话模型，并与会话落库口径一致', () => {
+test('AI 首页提问框能选模型，选择写进全局持久记忆，每次提问新建对话也保持', () => {
   assert.match(homeAi, /<AppSelect\b/, '提问框没有模型下拉');
   assert.match(homeAi, /homeModelOptions/, '模型下拉没有接目录选项');
   assert.match(homeAi, /loadChatModels/, '模型目录没有按需加载');
-  assert.match(homeAi, /chat\.setSessionModel\(/, '选模型没有写回当前会话');
+  assert.match(homeAi, /chat\.chooseChatModel\(/, '选模型没有写全局持久偏好');
   assert.match(
     homeAi,
     /await startNewConversation\(\)[\s\S]{0,200}chat\.send\(/,
@@ -74,21 +74,15 @@ test('AI 首页提问框能选本对话模型，并与会话落库口径一致',
   assert.match(homeAi, /capabilities\.value\.features\.agentConsole/, '模型下拉没有按能力位显隐');
 });
 
-test('AI 首页提问框能选本对话思考强度，未建会话时暂存进 pendingModel 并在首次提问落库', () => {
+test('AI 首页提问框能选思考强度，写入全局持久记忆（不需要 pendingModel 随会话落库）', () => {
   assert.match(homeAi, /aria-label="本对话思考强度"/, '缺少思考强度下拉');
   assert.match(homeAi, /homeEffortOptions/, '强度下拉没有接当前模型支持档位');
-  assert.match(homeAi, /chatEffortSelectOptions\(/, '强度下拉没有复用聊天抽屉的选项口径');
-  assert.match(homeAi, /chatEffortSelectValue\(/, '下拉当前值没有区分「跟随默认」与显式覆盖');
-  assert.match(homeAi, /chatModelEffortOverride\(/, '切换模型时没有按会话覆盖强度取舍');
+  assert.match(homeAi, /chatEffortSelectOptions\(/, '强度下拉没有复用统一的选项口径');
+  assert.match(homeAi, /chatEffortSelectValue\(/, '强度下拉当前值直接显示记住的档位');
   assert.match(homeAi, /async function onHomeEffortChange\(value: string\)/, '缺少强度切换处理函数');
-  assert.match(homeAi, /pendingModel\.value = nextRoute/, '未建会话时选择的强度没有暂存');
-  assert.match(homeAi, /reasoningEffort: nextEffort/, '切换强度没有写入会话路由');
-  assert.match(homeAi, /已恢复跟随默认思考强度/, '缺少恢复跟随默认强度的提示');
+  assert.match(homeAi, /chat\.chooseChatEffort\(nextEffort\)/, '切换强度没有写入全局持久偏好');
+  assert.doesNotMatch(homeAi, /pendingModel/, '全局记忆后不应再用 pendingModel 暂存导致跨会话丢失');
+  assert.match(homeAi, /async function onHomeModelChange\(value: string\)/, '缺少模型切换处理函数');
   assert.match(homeAi, /watch\([\s\S]{0,80}modelPickerVisible[\s\S]{0,120}loadChatModels\(\)/, '显示强度控件前没有自动加载模型档位目录');
   assert.match(homeAi, /engram:agent-models-changed/, '设置页改默认模型/强度后首页没有收到刷新通知');
-  assert.match(
-    homeAi,
-    /const route = pendingModel\.value;[\s\S]{0,80}const session = await chat\.createSession\(\);[\s\S]{0,120}await chat\.setSessionModel\(session\.id, route\)/,
-    '新建会话前没有先捕获待写模型/思考强度（createSession 触发 watch 会清空 pendingModel）',
-  );
 });
