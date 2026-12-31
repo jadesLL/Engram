@@ -106,19 +106,36 @@ export interface LlmStepResult {
   usage?: UsageStep;
 }
 
-function normalizeReasoningEffort(raw?: string): 'low' | 'medium' | 'high' | undefined {
-  const value = (raw || '').trim().toLowerCase();
-  if (!value || value === 'none' || value === 'off' || value === 'default') return undefined;
-  if (value === 'minimal' || value === 'low') return 'low';
-  if (value === 'medium') return 'medium';
-  if (value === 'high' || value === 'xhigh' || value === 'max') return 'high';
-  return undefined;
+/** 模型实际发送的思考参数值：优先用模型档位映射出的发送值，旧调用方回退到 reasoningEffort */
+function reasoningWireValue(endpoint: ResolvedAgentEndpoint): string | undefined {
+  const raw = endpoint.reasoningEffortValue ?? endpoint.reasoningEffort;
+  return typeof raw === 'string' ? raw.trim() : undefined;
 }
 
-function anthropicThinkingBudget(effort: 'low' | 'medium' | 'high', maxTokens: number): number | null {
+function anthropicThinkingBudget(effort: string, maxTokens: number): number | null {
   if (maxTokens < 2048) return null;
-  const desired = effort === 'low' ? 2048 : effort === 'medium' ? 4096 : 8192;
+  const value = effort.trim().toLowerCase();
+  const numeric = /^\d+$/.test(value) ? Number(value) : NaN;
+  const desired = Number.isFinite(numeric) && numeric > 0
+    ? numeric
+    : value === 'minimal' || value === 'low'
+      ? 2048
+      : value === 'medium'
+        ? 4096
+        : value === 'high' || value === 'xhigh' || value === 'max'
+          ? 8192
+          : NaN;
+  if (!Number.isFinite(desired)) return null;
   return Math.max(1024, Math.min(desired, maxTokens - 1024));
+}
+
+function anthropicThinkingBody(effort: string, maxTokens: number): Record<string, unknown> | null {
+  const value = effort.trim().toLowerCase();
+  if (!value || value === 'off' || value === 'none' || value === 'disabled') {
+    return { type: 'disabled' };
+  }
+  const budget = anthropicThinkingBudget(effort, maxTokens);
+  return budget === null ? null : { type: 'enabled', budget_tokens: budget };
 }
 
 const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 90_000;
@@ -370,7 +387,7 @@ async function runOpenAiCompletions(options: LlmStreamOptions, attempt: AttemptC
   if (typeof options.temperature === 'number' && supportsOpenAiTemperature(endpoint.model)) {
     body.temperature = options.temperature;
   }
-  const effort = normalizeReasoningEffort(endpoint.reasoningEffort);
+  const effort = reasoningWireValue(endpoint);
   if (effort) {
     body.reasoning_effort = effort;
   }
@@ -703,12 +720,10 @@ function buildAnthropicRequestBody(
     stream: true,
   };
   if (enableThinking) {
-    const effort = normalizeReasoningEffort(endpoint.reasoningEffort);
-    if (effort) {
-      const budget = anthropicThinkingBudget(effort, maxTokens);
-      if (budget !== null) {
-        body.thinking = { type: 'enabled', budget_tokens: budget };
-      }
+    const effort = reasoningWireValue(endpoint);
+    if (effort !== undefined) {
+      const thinking = anthropicThinkingBody(effort, maxTokens);
+      if (thinking) body.thinking = thinking;
     }
   }
   if (system) {
@@ -1066,7 +1081,7 @@ async function runOpenAiResponses(options: LlmStreamOptions, attempt: AttemptCon
     stream: true,
     ...(instructions ? { instructions } : {}),
   };
-  const effort = normalizeReasoningEffort(endpoint.reasoningEffort);
+  const effort = reasoningWireValue(endpoint);
   if (effort) {
     body.reasoning = { effort };
   }

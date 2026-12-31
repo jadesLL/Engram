@@ -263,7 +263,7 @@ export function parseDshProviders(patchText: string): DshProvider[] {
                       continue;
                     }
                     if (indentOf(mapLine) <= modelIndent) break;
-                    const pair = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(mapLine.trim());
+                    const pair = /^([^:]+):\s*(.*)$/.exec(mapLine.trim());
                     if (pair) mapping[pair[1]] = unquoteScalar(pair[2]);
                     cursor += 1;
                   }

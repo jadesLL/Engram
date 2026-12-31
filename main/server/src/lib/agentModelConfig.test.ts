@@ -259,7 +259,7 @@ test('模型的 reasoningEfforts 支持集在归一化、合并与 YAML 写回�
   const normalized = normalizeAgentModelConfig({
     version: 1,
     official: {
-      models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', reasoningEfforts: { low: 'low', high: 'high' } }],
+      models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', reasoningEfforts: { '快速': 'low', high: 'max' } }],
     },
     providers: {
       gateway: {
@@ -270,7 +270,8 @@ test('模型的 reasoningEfforts 支持集在归一化、合并与 YAML 写回�
         models: [
           { id: 'only-high', name: '仅高档', reasoningEfforts: { high: 'max' } },
           { id: 'no-thinking', name: '无档位', reasoningEfforts: false },
-          { id: 'zcode-levels', name: '数组档位', reasoningEfforts: ['low', 'high'] },
+          { id: 'zcode-levels', name: '数组档位', reasoningEfforts: ['low', 'xhigh'] },
+          { id: 'custom-levels', name: '自定义档位', reasoningEfforts: { '超强思考': 'max', '关闭': '' } },
         ],
       },
     },
@@ -278,36 +279,42 @@ test('模型的 reasoningEfforts 支持集在归一化、合并与 YAML 写回�
     keys: { GATEWAY_API_KEY: 'sk-gw' },
   }) as SyncedAgentModelConfig;
   assert.ok(normalized);
-  assert.deepEqual(normalized.official.models?.[0].reasoningEfforts, { low: 'low', high: 'high' });
+  assert.deepEqual(normalized.official.models?.[0].reasoningEfforts, { '快速': 'low', high: 'max' });
   assert.deepEqual(normalized.providers.gateway.models.map((model) => model.reasoningEfforts), [
-    { high: 'high' },
+    { high: 'max' },
     {},
-    { low: 'low', high: 'high' },
+    { low: 'low', xhigh: 'xhigh' },
+    { '超强思考': 'max', '关闭': '' },
   ]);
 
   const merged = mergeAgentModelConfig(normalized, normalized);
-  assert.deepEqual(merged.official.models?.[0].reasoningEfforts, { low: 'low', high: 'high' });
+  assert.deepEqual(merged.official.models?.[0].reasoningEfforts, { '快速': 'low', high: 'max' });
   assert.deepEqual(merged.providers.gateway.models.map((model) => model.reasoningEfforts), [
-    { high: 'high' },
+    { high: 'max' },
     {},
-    { low: 'low', high: 'high' },
+    { low: 'low', xhigh: 'xhigh' },
+    { '超强思考': 'max', '关闭': '' },
   ]);
 
   const nextPatch = applyAgentModelConfigToPatch('', normalized);
   assert.match(nextPatch, /reasoningEfforts:/);
   assert.match(nextPatch, /reasoningEfforts: false/);
-  assert.match(nextPatch, /\s+high: high/);
+  assert.match(nextPatch, /\s+high: max/);
+  assert.match(nextPatch, /\s+快速: low/);
+  assert.match(nextPatch, /\s+超强思考: max/);
+  assert.match(nextPatch, /\s+关闭: ''/);
 
   const target = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-agent-model-reasoning-efforts-'));
   try {
     fs.mkdirSync(path.dirname(patchPath(target)), { recursive: true });
     fs.writeFileSync(patchPath(target), nextPatch, 'utf8');
     const parsed = readAgentModelConfig(target);
-    assert.deepEqual(parsed.official.models?.[0].reasoningEfforts, { low: 'low', high: 'high' });
+    assert.deepEqual(parsed.official.models?.[0].reasoningEfforts, { '快速': 'low', high: 'max' });
     assert.deepEqual(parsed.providers.gateway.models.map((model) => model.reasoningEfforts), [
-      { high: 'high' },
+      { high: 'max' },
       {},
-      { low: 'low', high: 'high' },
+      { low: 'low', xhigh: 'xhigh' },
+      { '超强思考': 'max', '关闭': '' },
     ]);
   } finally {
     fs.rmSync(target, { recursive: true, force: true });
@@ -402,6 +409,12 @@ test('digest / stableStringify：对象 key 顺序不影响指纹，内容变化
   };
   assert.equal(stableStringify(local), stableStringify(reordered));
   assert.equal(agentModelConfigDigest(local), agentModelConfigDigest(reordered));
+  // 思考强度档位映射是有序映射：档位顺序变化必须改变稳定序列化与指纹，不能被 key 排序吞掉
+  const orderedLevels = stableStringify({ models: [{ reasoningEfforts: { low: 'low', high: 'max' } }] });
+  const reversedLevels = stableStringify({ models: [{ reasoningEfforts: { high: 'max', low: 'low' } }] });
+  assert.match(orderedLevels, /"reasoningEfforts":\{"low":"low","high":"max"\}/);
+  assert.match(reversedLevels, /"reasoningEfforts":\{"high":"max","low":"low"\}/);
+  assert.notEqual(orderedLevels, reversedLevels);
   const changed = mergeAgentModelConfig(local, remoteConfig());
   assert.notEqual(agentModelConfigDigest(local), agentModelConfigDigest(changed));
 });

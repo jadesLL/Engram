@@ -36,8 +36,9 @@ test('normalizeModels：空响应/脏响应给安全默认值，且默认只读'
     providerOptions: [],
     modelOptions: [],
   });
-  assert.equal(normalizeModels({ default: { reasoningEffort: 'XHIGH' } }).default.reasoningEffort, 'high');
-  assert.equal(normalizeModels({ default: { reasoningEffort: 'bogus' } }).default.reasoningEffort, 'medium');
+  assert.equal(normalizeModels({ default: { reasoningEffort: 'XHIGH' } }).default.reasoningEffort, 'XHIGH');
+  assert.equal(normalizeModels({ default: { reasoningEffort: 'bogus' } }).default.reasoningEffort, 'bogus');
+  assert.equal(normalizeModels({ default: { reasoningEffort: 'bad key' } }).default.reasoningEffort, 'medium');
   assert.equal(empty.official, null);
   assert.deepEqual(empty.customProviders, []);
   assert.deepEqual(empty.declaredProviders, []);
@@ -481,7 +482,7 @@ test('normalizeModels：模型的 reasoningEfforts 支持集经客户端归一�
     official: {
       providerId: 'deepseek-official',
       models: [
-        { id: 'm1', reasoningEfforts: { low: 'low', high: 'max' } },
+        { id: 'm1', reasoningEfforts: { '快速': 'low', high: 'max', '关闭': '' } },
         { id: 'm2', reasoningEfforts: false },
         { id: 'm3' },
       ],
@@ -489,15 +490,15 @@ test('normalizeModels：模型的 reasoningEfforts 支持集经客户端归一�
     customProviders: [{
       id: 'gw',
       models: [
-        { id: 'c1', reasoningEfforts: ['minimal', 'high'] },
+        { id: 'c1', reasoningEfforts: ['minimal', 'xhigh'] },
         { id: 'c2', reasoningEfforts: {} },
       ],
     }],
   });
-  assert.deepEqual(models.official?.models[0].reasoningEfforts, { low: 'low', high: 'high' });
+  assert.deepEqual(models.official?.models[0].reasoningEfforts, { '快速': 'low', high: 'max', '关闭': '' });
   assert.deepEqual(models.official?.models[1].reasoningEfforts, {});
   assert.equal('reasoningEfforts' in (models.official?.models[2] ?? {}), false, '缺省保持未声明以兼容全部三档');
-  assert.deepEqual(models.customProviders[0].models[0].reasoningEfforts, { low: 'low', high: 'high' });
+  assert.deepEqual(models.customProviders[0].models[0].reasoningEfforts, { minimal: 'minimal', xhigh: 'xhigh' });
   assert.deepEqual(models.customProviders[0].models[1].reasoningEfforts, {});
 });
 
@@ -581,29 +582,39 @@ test('normalizeModels：提供商级同步开关缺省/true 视为同步，只�
   assert.equal(models.customProviders[1]?.sync, false);
 });
 
-test('ModelsPanel：默认模型卡片提供低/中/高思考强度并与保存、脏检测和回显打通', () => {
+test('ModelsPanel：每模型思考强度支持自定义档位名/发送值、增删排序，并与默认下拉、保存和回显打通', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const panel = fs.readFileSync(path.resolve(here, '..', 'components', 'agentConsole', 'ModelsPanel.vue'), 'utf8');
   assert.match(panel, /label="思考强度"/, '默认模型卡片缺少思考强度字段');
-  assert.match(panel, /hint="低更快、中均衡（默认）、高更深入；只列出当前模型勾选支持的档位"/, '缺少思考强度说明');
+  assert.match(panel, /hint="档位名与发送值由每个模型自行配置；这里只列出当前模型声明的档位，从低到高排列"/, '缺少思考强度说明');
   assert.match(panel, /v-model="defaultEffort"/, '思考强度没有绑定下拉值');
   assert.match(panel, /aria-label="思考强度"/, '思考强度下拉缺少无障碍名称');
   assert.match(panel, /:options="reasoningEffortOptions"/, '思考强度没有按模型支持集生成选项');
-  assert.match(panel, /REASONING_EFFORT_OPTIONS/, '没有使用低/中/高共享选项');
   assert.match(panel, /from '\.\.\/\.\.\/lib\/reasoningEffort'/, '没有从共享 helper 引入思考强度选项');
-  assert.match(panel, /const reasoningEffortOptions = computed\(\(\) =>[\s\S]{0,180}selectedDefaultReasoningEfforts\.value\.includes\(option\.value\)/, '思考强度选项没有按当前模型支持档位过滤');
+  assert.match(panel, /reasoningEffortLabel\(level\)/, '默认下拉没有使用档位名显示函数');
+  assert.match(panel, /const reasoningEffortOptions = computed<SelectOption\[\]>\(\(\) =>[\s\S]{0,160}selectedDefaultReasoningEfforts\.value\.map/, '思考强度选项没有按当前模型声明顺序生成');
   assert.match(panel, /const selectedDefaultReasoningEfforts = computed<ReasoningEffort\[\]>/, '缺少当前默认模型支持档位的计算');
   assert.match(panel, /resolveModelReasoningEffort\(selectedDefaultReasoningEfforts\.value, defaultEffort\.value\)/, '切换模型后没有按支持集回落思考强度');
-  assert.match(panel, /defaultEffort\.value !== normalizeReasoningEffort\(data\.value\.default\.reasoningEffort\)/, '改思考强度未计入可保存状态');
+  assert.match(panel, /defaultEffort\.value !== effectiveReasoningEffort\(data\.value\.default\.reasoningEffort\)/, '改思考强度未计入可保存状态');
   assert.match(panel, /reasoningEffort: defaultEffort\.value/, '保存默认模型时没有提交当前思考强度');
-  assert.match(panel, /defaultEffort\.value = normalizeReasoningEffort\(payload\.default\.reasoningEffort\)/, 'payload 变化时没有回填思考强度');
+  assert.match(panel, /defaultEffort\.value = effectiveReasoningEffort\(payload\.default\.reasoningEffort\)/, 'payload 变化时没有回填思考强度');
   assert.match(panel, /只有改动了提供商、模型或思考强度才可保存/, '保存提示没有覆盖思考强度');
-  assert.match(panel, /function supportsReasoningEffort\(efforts: ModelReasoningEfforts \| undefined, level: ReasoningEffort\): boolean/, '缺少模型档位勾选状态判定');
-  assert.match(panel, /function toggleReasoningEffort\(/, '缺少模型档位勾选处理');
-  assert.match(panel, /modelReasoningEffortsFromLevels\(\[\.\.\.current\]\)/, '勾选档位后没有写回模型支持集');
-  assert.ok((panel.match(/支持思考强度/g) || []).length >= 2, '官方与自定义模型行都应提供支持思考强度勾选');
-  assert.equal((panel.match(/v-for="option in REASONING_EFFORT_OPTIONS"/g) || []).length, 2, '官方与自定义模型行都应遍历思考强度档位');
-  assert.match(panel, /row\.reasoningEfforts !== undefined \? \{ reasoningEfforts: row\.reasoningEfforts \} : \{\}/, '保存模型时没有携带 reasoningEfforts 支持集');
+  assert.match(panel, /function reasoningEffortRows\(efforts: ModelReasoningEfforts \| undefined\): ReasoningEffortRow\[\]/, '缺少模型档位行回填');
+  assert.match(panel, /function serializeReasoningLevels\(rows: readonly ReasoningEffortRow\[\]\): ModelReasoningEfforts/, '缺少模型档位行序列化');
+  assert.match(panel, /modelReasoningEffortsFromEntries\(rows\.map/, '保存时没有按档位名/发送值映射生成 reasoningEfforts');
+  assert.match(panel, /function reasoningLevelsIssue\(/, '缺少模型档位校验');
+  assert.ok((panel.match(/\+ 添加档位/g) || []).length >= 2, '官方与自定义模型行都应能添加档位');
+  assert.equal((panel.match(/v-for="\(item, index\) in row\.reasoningLevels"/g) || []).length, 2, '官方与自定义模型行都应渲染动态档位行');
+  assert.equal((panel.match(/v-model="item\.level"/g) || []).length, 2, '官方与自定义模型行都应编辑档位名');
+  assert.equal((panel.match(/v-model="item\.value"/g) || []).length, 2, '官方与自定义模型行都应编辑发送值');
+  assert.equal((panel.match(/placeholder="档位名，如 low \/ max"/g) || []).length, 2);
+  assert.equal((panel.match(/aria-label="思考强度发送值"/g) || []).length, 2);
+  assert.ok((panel.match(/aria-label="上移思考强度档位"/g) || []).length >= 2, '缺少档位上移操作');
+  assert.ok((panel.match(/aria-label="下移思考强度档位"/g) || []).length >= 2, '缺少档位下移操作');
+  assert.ok((panel.match(/aria-label="删除思考强度档位"/g) || []).length >= 2, '缺少档位删除操作');
+  assert.equal((panel.match(/reasoningEfforts: serializeReasoningLevels\(row\.reasoningLevels\)/g) || []).length, 2, '保存模型时没有携带档位映射');
+  assert.ok((panel.match(/reasoningLevels: reasoningEffortRows\(model\.reasoningEfforts\)/g) || []).length >= 2, '回填模型时没有保留已有档位映射');
+  assert.doesNotMatch(panel, /toggleReasoningEffort|REASONING_EFFORT_OPTIONS/, '不应再使用固定三档勾选');
   assert.match(panel, /model\.reasoningEfforts !== undefined \? \{ reasoningEfforts: \{ \.\.\.model\.reasoningEfforts \} \} : \{\}/, '重存同步开关/打开编辑时没有保留已有 reasoningEfforts');
 });
 

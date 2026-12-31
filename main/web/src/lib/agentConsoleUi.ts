@@ -16,7 +16,10 @@ import type {
 } from './agentConsoleApi';
 import { consoleStateLabel, formatStartedAt } from './agentConsole.ts';
 import { formatTokenLimit, parseTokenLimit } from './tokenLimit.ts';
-import { normalizeModelReasoningEfforts, normalizeReasoningEffort } from './reasoningEffort.ts';
+import {
+  effectiveReasoningEffort,
+  normalizeModelReasoningEfforts,
+} from './reasoningEffort.ts';
 
 /**
  * 内置 Agent 控制台的「服务端 JSON → 界面可用状态」纯函数（便于单测）。
@@ -242,7 +245,7 @@ export function normalizeModels(raw: unknown): ModelsPayload {
   const defaultSource = record(source.default);
   const provider = trimmed(defaultSource.provider);
   const model = trimmed(defaultSource.model);
-  const reasoningEffort = normalizeReasoningEffort(defaultSource.reasoningEffort);
+  const reasoningEffort = effectiveReasoningEffort(defaultSource.reasoningEffort);
   const official = normalizeOfficial(source.official);
   const providerOptions = prioritizeOfficialProviderOptions(
     withCurrentOption(options(defaultSource.providerOptions), provider),

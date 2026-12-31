@@ -52,7 +52,7 @@ Engram 原生进程内引擎（assistant/nativeRuntime.ts）
 | GET | `/api/agent-console/status` | 控制台状态；默认确保 dsh web 已启动 |
 | POST | `/api/agent-console/restart` / `stop` | 重启 / 停止后台 dsh 控制台 |
 | GET | `/api/agent-console/models` | 归一化模型视图：默认模型、DeepSeek 官方卡、自定义提供商、可添加的声明式提供商、协议列表 |
-| PUT | `/api/agent-console/models/default` | 保存默认模型（provider/model/reasoningEffort，思考强度 low / medium / high，默认 medium，带 expectedRevision） |
+| PUT | `/api/agent-console/models/default` | 保存默认模型（provider/model/reasoningEffort，reasoningEffort 为当前模型声明的档位名，默认 medium，带 expectedRevision） |
 | PUT | `/api/agent-console/models/official` | 保存 DeepSeek 官方 Key / API 地址 / 模型目录 / 最大输出 token |
 | PUT/DELETE | `/api/agent-console/models/providers/:id` | 新增/编辑/删除第三方或自定义提供商（含密钥与按模型 `contextWindow` / `maxTokens` / `reasoningEfforts` / `input`） |
 | POST | `/api/agent-console/models/discover` | 拉取可用模型（网关返回 `context_length` / `context_window` / `max_tokens` 等元数据时一并预填） |
@@ -68,9 +68,11 @@ Engram 原生进程内引擎（assistant/nativeRuntime.ts）
 
 所有写接口都带 `expectedRevision`（读视图里返回），DSH 报修改冲突时 BFF 映射为 409，页面刷新后重试。
 
-**模型的窗口与输出预算**：上下文窗口与最大输出 token 均可按模型单独设置，留空（或填 0）则分别沿用「搜索与工具 → 推理循环与上下文治理」里的「默认上下文窗口」（默认 1M，即 1000000 token）和「默认最大输出 Token」（默认 128K，即 128000 token）；官方 DeepSeek 默认模型目录的上下文窗口同样为 1M。所有 Token 输入框支持纯数字或带 K / M 单位（大小写均可，如 128k、1M、1.5M），保存时换算为整数 token，非法输入会给出提示而不是静默回退默认值；默认上下文窗口的有效范围为 16000–2000000，其余 Token 上限为 10M。窗口、输出上限与每模型思考强度支持集都在 SQLite 真源（`native_agent_models`）、控制台读写接口、前端归一化与 `agent_model_config` 同步/YAML 解析中全程保留；聊天流式请求在 OpenAI Chat、OpenAI Responses、Anthropic Messages 三种协议下分别用它们作为窗口预算与 `max_tokens` / `max_output_tokens` 默认值。
+**模型的窗口与输出预算**：上下文窗口与最大输出 token 均可按模型单独设置，留空（或填 0）则分别沿用「搜索与工具 → 推理循环与上下文治理」里的「默认上下文窗口」（默认 1M，即 1000000 token）和「默认最大输出 Token」（默认 128K，即 128000 token）；官方 DeepSeek 默认模型目录的上下文窗口同样为 1M。所有 Token 输入框支持纯数字或带 K / M 单位（大小写均可，如 128k、1M、1.5M），保存时换算为整数 token，非法输入会给出提示而不是静默回退默认值；默认上下文窗口的有效范围为 16000–2000000，其余 Token 上限为 10M。窗口、输出上限与每模型思考强度档位映射都在 SQLite 真源（`native_agent_models`）、控制台读写接口、前端归一化与 `agent_model_config` 同步/YAML 解析中全程保留；聊天流式请求在 OpenAI Chat、OpenAI Responses、Anthropic Messages 三种协议下分别用它们作为窗口预算与 `max_tokens` / `max_output_tokens` 默认值。
 
-**思考强度**：内置 Agent 控制台「默认模型 → 思考强度」提供「低 / 中 / 高」三档（对应 `low` / `medium` / `high`，默认「中」）；旧版值 `minimal` → `low`、`xhigh` / `max` → `high`，缺省、`none` / `off` 或非法值统一按「中」生效。读视图始终返回归一化后的三档之一，保存默认模型时写入 SQLite 真源的 `default.reasoningEffort`（默认模型本身仍不随同步下发）。每个官方 / 自定义模型还可勾选自己的支持档位：配置字段 `reasoningEfforts` 沿用 DSH 形状（`{ low: 'low', medium: 'medium', high: 'high' }` 的子集，也兼容 ZCode 风格的档位数组与 `false`）；缺省沿用全部三档，显式空对象 / `false` 表示该模型不发送思考强度。默认模型的思考强度下拉只列出当前模型支持的档位；切换模型、保存默认模型与解析任一模型端点时，都会按支持集回落（优先目标档位，否则取不超过目标的最高支持档；若支持档都更高则取最低档），不支持任何档位时请求不携带思考强度字段。模型请求的映射由流式客户端按协议完成：OpenAI Chat 用 `reasoning_effort`、OpenAI Responses 用 `reasoning.effort`、Anthropic Messages 用 extended thinking 预算；兼容网关不支持对应字段时会自动降级重发。
+**思考强度**：每个官方 / 自定义模型都可以在模型行里添加、删除、上移 / 下移思考强度档位。每行由「档位名 → 发送值」组成：档位名是该模型对外的逻辑名称（可自定义，如 `minimal` / `low` / `high` / `xhigh` / `max` / 中文名称），发送值是选中该档位后实际发给模型 API 的参数值（例如档位名 `超高` → 发送值 `max`）；发送值留空表示该档位不发送思考参数，档位列表为空表示该模型不支持思考强度。档位按从低到高排列并保留用户声明顺序；档位名仅支持中文、字母、数字、点、下划线与短横线，最长 40 字，发送值最长 200 字。配置字段 `reasoningEfforts` 形状与 DSH 一致（有序对象 `{ 档位名: 发送值 }`），兼容 ZCode 风格的档位数组和 DSH `false` 空集写法；旧配置未声明该字段时默认 `low / medium / high`，显式空对象 / `false` 表示不发送思考强度。
+
+内置 Agent 控制台「默认模型 → 思考强度」只列出当前默认模型声明的档位名（按声明顺序，标准名称带中文说明，自定义名称原样显示），默认 `medium`；保存默认模型时把档位名写入 `default.reasoningEffort`（默认模型本身仍不随同步下发）。切换模型、保存默认模型与解析任一模型端点时都会从当前模型的档位里回落到受支持档位：目标档位存在就用它；期望档与模型档位都是已知名称时取不超过目标的最高档（都更高则取最低档）；否则取模型声明的第一档。模型端点同时携带选中的档位名 `reasoningEffort` 与该档位映射出的真实发送值 `reasoningEffortValue`，模型不支持任何档位时不携带这两项。流式客户端用真实发送值构造协议字段：OpenAI Chat 写入 `reasoning_effort`，OpenAI Responses 写入 `reasoning.effort`；Anthropic Messages 把发送值换算成 extended thinking 预算（数字按 token 预算，`minimal` / `low` → 2048、`medium` → 4096、`high` / `xhigh` / `max` → 8192），发送值留空或为 `off` / `none` / `disabled` 时发送 `thinking: { type: 'disabled' }`，未知字符串则不发送思考字段。兼容网关不支持对应字段或思考参数时会自动降级重发。
 
 ## 手机端（Android）：经中枢窄代理远程配置（v1.5.1）
 

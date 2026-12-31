@@ -176,7 +176,7 @@ test('原生控制台状态常驻就绪且可直接读写模型与联网搜索�
   assert.equal(deleted.json().default.provider, 'deepseek-official');
 });
 
-test('默认模型思考强度：未配置默认中，低/中/高可保存并透传到模型端点', async () => {
+test('默认模型思考强度：未配置默认中，档位回落到当前模型支持集并透传到模型端点', async () => {
   const { resolveNativeModelEndpoint } = await import('../assistant/nativeConfig.js');
   const initial = await app.inject({ method: 'GET', url: '/api/agent-console/models', headers: authHeaders() });
   assert.equal(initial.statusCode, 200);
@@ -188,8 +188,8 @@ test('默认模型思考强度：未配置默认中，低/中/高可保存并透
     ['low', 'low'],
     ['XHIGH', 'high'],
     ['minimal', 'low'],
-    ['none', 'medium'],
-    ['bogus', 'medium'],
+    ['none', 'low'],
+    ['bogus', 'low'],
     ['', 'medium'],
   ] as const) {
     const saved = await app.inject({
@@ -234,23 +234,34 @@ test('每模型思考强度：读写归一化、默认档位按支持集回落�
       baseURL: 'https://effort.example/v1',
       apiKey: 'sk-effort-test',
       models: [
-        { id: 'only-high', name: '仅高档', contextWindow: 128000, maxTokens: 8192, reasoningEfforts: { high: 'high' }, input: ['text'] },
+        { id: 'only-high', name: '仅高档', contextWindow: 128000, maxTokens: 8192, reasoningEfforts: { high: 'max' }, input: ['text'] },
         { id: 'no-thinking', name: '无档位', reasoningEfforts: false, input: ['text'] },
-        { id: 'alias-levels', name: '别名档位', reasoningEfforts: { minimal: 'low', xhigh: 'max' }, input: ['text'] },
+        { id: 'custom-levels', name: '自定义档位', reasoningEfforts: { '快速': 'low', '超强思考': 'max', '关闭': '' }, input: ['text'] },
+        { id: 'zcode-levels', name: '数组档位', reasoningEfforts: ['minimal', 'xhigh'], input: ['text'] },
       ],
     },
   });
   assert.equal(added.statusCode, 200);
   const provider = added.json().customProviders.find((p: any) => p.id === 'effort-support-test');
-  assert.deepEqual(provider.models.find((m: any) => m.id === 'only-high').reasoningEfforts, { high: 'high' });
+  assert.deepEqual(provider.models.find((m: any) => m.id === 'only-high').reasoningEfforts, { high: 'max' });
   assert.deepEqual(provider.models.find((m: any) => m.id === 'no-thinking').reasoningEfforts, {}, 'DSH false 读回显式空集合');
   assert.deepEqual(
-    provider.models.find((m: any) => m.id === 'alias-levels').reasoningEfforts,
-    { low: 'low', high: 'high' },
-    '旧版 minimal / xhigh 别名归一化到低 / 高',
+    provider.models.find((m: any) => m.id === 'custom-levels').reasoningEfforts,
+    { '快速': 'low', '超强思考': 'max', '关闭': '' },
+    '任意档位名、发送值与顺序完整保留',
+  );
+  assert.deepEqual(
+    Object.keys(provider.models.find((m: any) => m.id === 'custom-levels').reasoningEfforts),
+    ['快速', '超强思考', '关闭'],
+    '保存后读回的档位声明顺序也不能被排序',
+  );
+  assert.deepEqual(
+    provider.models.find((m: any) => m.id === 'zcode-levels').reasoningEfforts,
+    { minimal: 'minimal', xhigh: 'xhigh' },
+    'ZCode 数组兼容，保留原名称与顺序',
   );
 
-  // 仅支持高：请求中默认「中」时保存为高，端点也解析为高
+  // 仅支持 high（发送 max）：请求中默认「中」时选中 high，端点必须把 max 真正发给模型
   const onlyHigh = await app.inject({
     method: 'PUT',
     url: '/api/agent-console/models/default',
@@ -260,6 +271,7 @@ test('每模型思考强度：读写归一化、默认档位按支持集回落�
   assert.equal(onlyHigh.json().default.reasoningEffort, 'high');
   assert.equal(resolveNativeModelEndpoint()?.model, 'only-high');
   assert.equal(resolveNativeModelEndpoint()?.reasoningEffort, 'high');
+  assert.equal(resolveNativeModelEndpoint()?.reasoningEffortValue, 'max', '端点携带映射后的实际发送值');
 
   // 显式空支持集：不向该模型发送思考强度参数
   await app.inject({
@@ -271,16 +283,40 @@ test('每模型思考强度：读写归一化、默认档位按支持集回落�
   const noThinkingEndpoint = resolveNativeModelEndpoint();
   assert.equal(noThinkingEndpoint?.model, 'no-thinking');
   assert.equal(noThinkingEndpoint?.reasoningEffort, undefined, '模型不支持任何档位时端点不携带思考强度');
+  assert.equal(noThinkingEndpoint?.reasoningEffortValue, undefined);
 
-  // 仅支持低/高、期望中：回落到低（不超过期望的最高支持档）
-  const aliasLevels = await app.inject({
+  // 自定义中文档位：选中后保留原档位名，端点映射成模型 API 的真实参数值
+  const customLevels = await app.inject({
     method: 'PUT',
     url: '/api/agent-console/models/default',
     headers: authHeaders(),
-    payload: { provider: 'effort-support-test', model: 'alias-levels', reasoningEffort: 'medium' },
+    payload: { provider: 'effort-support-test', model: 'custom-levels', reasoningEffort: '超强思考' },
   });
-  assert.equal(aliasLevels.json().default.reasoningEffort, 'low');
-  assert.equal(resolveNativeModelEndpoint()?.reasoningEffort, 'low');
+  assert.equal(customLevels.json().default.reasoningEffort, '超强思考');
+  assert.equal(resolveNativeModelEndpoint()?.reasoningEffort, '超强思考');
+  assert.equal(resolveNativeModelEndpoint()?.reasoningEffortValue, 'max');
+
+  // 发送值留空的档位：端点仍知道选中的档位，但发送值为空（请求层不发送参数）
+  const customOff = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/default',
+    headers: authHeaders(),
+    payload: { provider: 'effort-support-test', model: 'custom-levels', reasoningEffort: '关闭' },
+  });
+  assert.equal(customOff.json().default.reasoningEffort, '关闭');
+  assert.equal(resolveNativeModelEndpoint()?.reasoningEffort, '关闭');
+  assert.equal(resolveNativeModelEndpoint()?.reasoningEffortValue, '');
+
+  // 数组档位模型：期望中档时按已知档位名回落到 minimal
+  const zcodeLevels = await app.inject({
+    method: 'PUT',
+    url: '/api/agent-console/models/default',
+    headers: authHeaders(),
+    payload: { provider: 'effort-support-test', model: 'zcode-levels', reasoningEffort: 'medium' },
+  });
+  assert.equal(zcodeLevels.json().default.reasoningEffort, 'minimal');
+  assert.equal(resolveNativeModelEndpoint()?.reasoningEffort, 'minimal');
+  assert.equal(resolveNativeModelEndpoint()?.reasoningEffortValue, 'minimal');
 
   // 旧客户端省略 reasoningEfforts：已有同 id 模型的档位配置保留
   const legacySave = await app.inject({
@@ -298,7 +334,7 @@ test('每模型思考强度：读写归一化、默认档位按支持集回落�
   const legacyModel = legacySave.json().customProviders
     .find((p: any) => p.id === 'effort-support-test')
     .models.find((m: any) => m.id === 'only-high');
-  assert.deepEqual(legacyModel.reasoningEfforts, { high: 'high' }, '旧客户端省略字段不能清掉已配置的档位');
+  assert.deepEqual(legacyModel.reasoningEfforts, { high: 'max' }, '旧客户端省略字段不能清掉已配置的档位');
 
   // 显式传空对象：清除该模型的支持档位
   const cleared = await app.inject({
@@ -548,7 +584,16 @@ test('官方模型目录的思考强度支持集：归一化、旧客户端保�
     payload: { models: updatedModels },
   });
   assert.equal(updated.statusCode, 200);
-  assert.deepEqual(updated.json().official.models[0].reasoningEfforts, { low: 'low', high: 'high' });
+  assert.deepEqual(
+    updated.json().official.models[0].reasoningEfforts,
+    { minimal: 'low', xhigh: 'max' },
+    '官方模型同样保留任意档位名、发送值与声明顺序',
+  );
+  assert.deepEqual(
+    Object.keys(updated.json().official.models[0].reasoningEfforts),
+    ['minimal', 'xhigh'],
+    '官方模型保存后读回的档位声明顺序必须保留',
+  );
 
   const strippedModels = updated.json().official.models.map((model: any) => {
     const rest = { ...model };
@@ -564,7 +609,7 @@ test('官方模型目录的思考强度支持集：归一化、旧客户端保�
   assert.equal(legacy.statusCode, 200);
   assert.deepEqual(
     legacy.json().official.models[0].reasoningEfforts,
-    { low: 'low', high: 'high' },
+    { minimal: 'low', xhigh: 'max' },
     '省略 reasoningEfforts 时保留模型原有支持档位',
   );
 
