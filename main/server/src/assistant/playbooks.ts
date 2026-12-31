@@ -12,6 +12,7 @@
 /** 界面上的常驻推荐项原文（与 web/src/lib/chatSuggestions.ts 保持一致） */
 export const WEEKLY_TASKS_QUESTION = '下周的工作任务有哪些';
 import { CUSTOMER_RESEARCH_BRIDGE } from '../content/customerResearch.js';
+import { renderSurfaceText, type AgentSurface } from '../content/renderSurface.js';
 
 /** 一句话问「下周」的信号词 */
 const NEXT_WEEK = /(下周|下一周|下星期|下个星期|下礼拜|下个礼拜)/;
@@ -59,8 +60,8 @@ export interface Playbook {
   id: string;
   /** 命中判定：自己按需要的信号词认，拿到的原文不做规范化 */
   match: (message: string) => boolean;
-  /** 生成随任务下发的作业手册文本 */
-  build: (now: Date) => string;
+  /** 生成随任务下发的作业手册文本（默认 cli 保持外部兼容；内置原生引擎传 'native'） */
+  build: (now: Date, surface?: AgentSurface) => string;
 }
 
 /** 认定「这条消息就是在问下周要干的活」 */
@@ -93,15 +94,15 @@ function taskScanSteps(): string[] {
 }
 
 /** 下周工作任务：作业手册（今天 + 时间窗 + 翻库次序 + 收口格式） */
-function weeklyTasksPlaybook(now: Date): string {
-  return [
+function weeklyTasksPlaybook(now: Date, surface: AgentSurface = 'cli'): string {
+  return renderSurfaceText([
     '【常驻问题：下周的工作任务有哪些】',
     ...taskWindowLines(now),
     '按下面的次序从知识库里提炼，只写读到的内容，不要凭印象补：',
     ...taskScanSteps(),
     '5. 输出：先用一句话概览（几条、集中在哪）；再分「客户与项目」「团队与例行」「时间待定或逾期」三节，每条写成 `- [ ] 事项 —— 责任人/时间（依据：原始资料/xxx.md 或《页面标题》）`；最后写「资料缺口」：哪些环节库里没有记录、要你自己补。',
     '6. 每条都要能指回原文，指不回去的不要列；没有依据就直说库里没写，不要编。',
-  ].join('\n');
+  ].join('\n'), surface);
 }
 
 /** 任务看板：界面按显式 id 指定（同一个问题在聊天里走常驻手册，看板走这份带机器可读清单的） */
@@ -126,8 +127,8 @@ function boardJsonLines(): string[] {
 }
 
 /** 任务看板：作业手册（取数口径与常驻问题共用，只多一段机器可读清单的约定） */
-function taskBoardPlaybook(now: Date): string {
-  return [
+function taskBoardPlaybook(now: Date, surface: AgentSurface = 'cli'): string {
+  return renderSurfaceText([
     '【任务看板：下周的工作任务】',
     ...taskWindowLines(now),
     '按下面的次序从知识库里提炼，只写读到的内容，不要凭印象补：',
@@ -135,13 +136,19 @@ function taskBoardPlaybook(now: Date): string {
     '5. 正文照常写成给人看的三节（客户与项目 / 团队与例行 / 时间待定或逾期），每条注明依据。',
     ...boardJsonLines(),
     '7. 每条都要能指回原文，指不回去的不要列；没有依据就直说库里没写，不要编。',
-  ].join('\n');
+  ].join('\n'), surface);
 }
 
 /** 常驻问题注册表：顺序即匹配顺序（一条消息只套第一份命中的手册） */
 export const PLAYBOOKS: Playbook[] = [
-  { id: 'customer-research', match: message => message.length < 180 && /(调研|调查|洞察|分析).*(客户|公司|企业)|(客户|公司|企业).*(调研|调查|洞察)/.test(message) && !/(不要|不用|无需).{0,4}(调研|调查)/.test(message),
-    build: () => `${CUSTOMER_RESEARCH_BRIDGE}\n若任务正文已给 taskId 和流程快照，直接使用该任务，不再 begin。` },
+  {
+    id: 'customer-research',
+    match: message => message.length < 180 && /(调研|调查|洞察|分析).*(客户|公司|企业)|(客户|公司|企业).*(调研|调查|洞察)/.test(message) && !/(不要|不用|无需).{0,4}(调研|调查)/.test(message),
+    build: (_now, surface = 'cli') => renderSurfaceText(
+      `${CUSTOMER_RESEARCH_BRIDGE}\n若任务正文已给 taskId 和流程快照，直接使用该任务，不再 begin。`,
+      surface,
+    ),
+  },
   { id: 'weekly-tasks', match: isWeeklyTasksQuestion, build: weeklyTasksPlaybook },
 ];
 
@@ -155,13 +162,13 @@ export const DREAM_PLAYBOOK = 'dream-cycle';
  * （问了只会白等到超时），公司全名核验改成登记后留给用户下次答复。
  * 待办信号由任务正文带进来（见 dreamCycle.buildDreamMessage），这里只写做法与收口口径。
  */
-function dreamCyclePlaybook(now: Date): string {
-  return [
+function dreamCyclePlaybook(now: Date, surface: AgentSurface = 'cli'): string {
+  return renderSurfaceText([
     '【梦境思考：自动整理 + 纠错（无人值守后台作业）】',
     `今天是 ${formatDay(startOfDay(now))}。这一轮由 Engram 按计划自动发起，用户不在场；请自己做完，不要停下来等待提问。`,
     '',
     '一、提炼未整理的原始资料（逐份串行）',
-    '1. 待提炼清单：`engram files list --pending`（返回里没标「已提炼」的就是要整理的）。任务末尾的「本轮待办信号」已给出一份样例，以命令的实时结果为准。',
+    `1. 待提炼清单：\`engram files list --pending\`（返回里没标「已提炼」的就是要整理的）。任务末尾的「本轮待办信号」已给出一份样例，以${surface === 'native' ? '工具实时查询' : '命令的实时'}结果为准。`,
     '2. 一次只处理一份：读一份（`engram files read <路径>`；图片或无文字层的扫描件用 `engram files raw <路径> --out <临时文件>` 落成文件后用自己的图片工具识别）→ 按 `engram guide` 的作业流程与页面契约提炼 → `engram pages write` 提交成功后，再读下一份。不要批量读完统一写页。',
     '3. 提取状态还没完成的文件先跳过（服务端会自动提取，下一轮再处理）；单份失败记下原因继续下一份，不要卡住整批。',
     '4. 证据引文必须逐字来自原文；新建概念/实体页遵守两来源门禁；已有页面增量更新不受限；资料里查不到又必须有说法的，按证据取最可信的写法并在正文标注「待核实」，不要编造。',
@@ -178,7 +185,7 @@ function dreamCyclePlaybook(now: Date): string {
     '三、收尾',
     '8. 一轮时间有限（通常 10~30 分钟）：按「先做最该做的」排序，做不完的把剩余清单写进小结。',
     '9. 最后一段正文写成给用户看的小结（不要复述逐条日志、不要贴工具输出）：本次处理了几份资料、新建/更新了哪些页面、纠错改了什么、哪些遗留要用户自己补。写短，一眼看完。',
-  ].join('\n');
+  ].join('\n'), surface);
 }
 
 /** 按 id 取手册（界面/调度器显式指定：任务看板、梦境思考都不靠关键词命中）；未知 id 返回 null */

@@ -112,7 +112,7 @@ function clipSummary(text: string, limit = 4000): string {
 export function buildDreamMessage(audit: DreamAudit, now: Date = new Date()): string {
   const lines = [
     `【梦境思考】自动整理与纠错（${stamp(now)}）`,
-    `本轮待办信号：${dreamAuditSummary(audit)}。以 \`engram files list --pending\` 的实时结果为准。`,
+    `本轮待办信号：${dreamAuditSummary(audit)}。请以 \`files_list(pending=true)\` 的实时查询结果为准。`,
   ];
   if (audit.pendingSamples.length) {
     const more = audit.pendingFiles > audit.pendingSamples.length ? ` 等 ${audit.pendingFiles} 份` : '';

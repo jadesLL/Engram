@@ -112,3 +112,52 @@ test('上下文随轮次存下来：转正时按原样还原', () => {
 
   assert.deepEqual(repo.runContext(run.id), { route: '/files', currentFile: { path: 'a.md' } });
 });
+
+test('跨会话全局排队：跳过已有 running 轮次的会话，按先来后到选出空闲会话的队首', () => {
+  const busy = seedRunning();
+  repo.queueRun({ sessionId: busy.sessionId, message: '忙会话里的排队消息', context: {} });
+
+  const idleA = repo.createSession('空闲会话 A');
+  const queuedA = repo.queueRun({ sessionId: idleA.id, message: 'A 先排队', context: {} });
+
+  const idleB = repo.createSession('空闲会话 B');
+  const queuedB = repo.queueRun({ sessionId: idleB.id, message: 'B 后排队', context: {} });
+
+  assert.equal(repo.nextQueuedRunAcrossSessions()?.id, queuedA.run.id);
+  assert.equal(repo.nextQueuedRunAcrossSessions(idleA.id)?.id, queuedB.run.id);
+
+  repo.promoteQueuedRun(queuedA.run.id);
+  assert.equal(repo.nextQueuedRunAcrossSessions()?.id, queuedB.run.id);
+});
+
+test('StreamChunkFlusher 与原子 appendMessageChunk：合并高频 token 写盘并保证边界强刷零丢失', async () => {
+  const { StreamChunkFlusher } = await import('./runner.js');
+  const session = repo.createSession('流式缓冲测试');
+  const msg = repo.insertMessage({ sessionId: session.id, role: 'assistant', content: '' });
+
+  let writeCount = 0;
+  const flusher = new StreamChunkFlusher({
+    intervalMs: 500,
+    maxBufferedChars: 2048,
+    writeChunk: (id, chunk) => {
+      writeCount += 1;
+      repo.appendMessageChunk(id, chunk);
+    },
+  });
+
+  for (let i = 0; i < 100; i += 1) {
+    flusher.append(msg.id, `字${i},`);
+  }
+  assert.equal(writeCount, 0, '未达阈值与时间窗前应暂存在内存，不逐 token 写 SQLite');
+
+  flusher.flush();
+  assert.equal(writeCount, 1, '边界强刷一次落盘，将 100 次增量压为 1 次原子 UPDATE');
+  const expected = Array.from({ length: 100 }, (_, i) => `字${i},`).join('');
+  assert.equal(repo.getMessage(msg.id)?.content, expected);
+
+  // 再次追加后 dispose 同样零丢失
+  flusher.append(msg.id, '收尾');
+  flusher.dispose();
+  assert.equal(writeCount, 2);
+  assert.equal(repo.getMessage(msg.id)?.content, `${expected}收尾`);
+});
