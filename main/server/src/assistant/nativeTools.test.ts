@@ -293,3 +293,145 @@ test('只读模式（read-only）从工具层彻底剥离全部写入、状态�
     setAgentConfig({ permissionMode: 'danger-full-access' });
   }
 });
+
+test('Zod 声明式工具校验：拦截缺必填、错类型、非法枚举，兼容可选字段传 null', async () => {
+  const missingRef = await execTool('pages_read', {});
+  assert.equal(missingRef.ok, false);
+  assert.match(missingRef.text, /工具参数校验失败/);
+  assert.match(missingRef.text, /ref 必填/);
+
+  const badType = await execTool('files_list', { limit: 'not-a-number' as any });
+  assert.equal(badType.ok, false);
+  assert.match(badType.text, /工具参数校验失败/);
+  assert.match(badType.text, /limit/);
+
+  const badEnum = await execTool('names_answer', { id: 'chk-1', decision: 'maybe' });
+  assert.equal(badEnum.ok, false);
+  assert.match(badEnum.text, /allow \/ deny/);
+
+  // 可选字段显式传 null 时优雅兼容为 undefined
+  const nullOpt = await execTool('files_list', { prefix: null as any, limit: null as any });
+  assert.equal(nullOpt.ok, true, nullOpt.text);
+});
+
+test('单工具超时保护与读写分批并行调度：只读并发、写屏障串行、结果严格保序', async () => {
+  const { z } = await import('zod');
+  const { defineNativeTool } = await import('./toolSchema.js');
+  const { executeToolBatch } = await import('./nativeRuntime.js');
+
+  let abortedByTimeout = false;
+  const slowTool = defineNativeTool({
+    name: 'test_slow_read',
+    description: '模拟超时只读工具',
+    schema: z.object({}),
+    timeoutMs: 40,
+    execute: async (_args, ctx) => new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: true, text: 'late' }), 500);
+      ctx.signal?.addEventListener('abort', () => {
+        abortedByTimeout = true;
+        clearTimeout(timer);
+      }, { once: true });
+    }),
+  });
+  const timeoutRegistry = nativeTools.resolveNativeToolRegistry({ extraSpecs: [slowTool] });
+  const timedOut = await timeoutRegistry.execute('test_slow_read', '{}', {});
+  assert.equal(timedOut.ok, false);
+  assert.match(timedOut.text, /执行超时/);
+  assert.equal(abortedByTimeout, true, '超时必须中止子 AbortSignal');
+
+  // 读写分批并发调度验证：[read1, read2, read3, write1, read4]
+  let activeReads = 0;
+  let maxObservedReads = 0;
+  const timeline: string[] = [];
+  const fakeRead = defineNativeTool({
+    name: 'test_fast_read',
+    description: '并发只读工具',
+    schema: z.object({ id: z.string(), delayMs: z.number().int() }),
+    execute: async (args) => {
+      activeReads += 1;
+      maxObservedReads = Math.max(maxObservedReads, activeReads);
+      timeline.push(`start:${args.id}`);
+      await new Promise((r) => setTimeout(r, args.delayMs));
+      activeReads -= 1;
+      timeline.push(`end:${args.id}`);
+      return { ok: true, text: `res:${args.id}` };
+    },
+  });
+  const fakeWrite = defineNativeTool({
+    name: 'test_serial_write',
+    description: '写屏障工具',
+    write: true,
+    schema: z.object({ id: z.string() }),
+    execute: async (args) => {
+      assert.equal(activeReads, 0, '写工具执行时前面并行只读工具必须已全部结束');
+      timeline.push(`write:${args.id}`);
+      return { ok: true, text: `wrote:${args.id}` };
+    },
+  });
+
+  const batchRegistry = nativeTools.resolveNativeToolRegistry({ extraSpecs: [fakeRead, fakeWrite] });
+  assert.equal(batchRegistry.isParallelSafe('test_fast_read'), true);
+  assert.equal(batchRegistry.isParallelSafe('test_serial_write'), false);
+  assert.equal(batchRegistry.isParallelSafe('pages_read'), true);
+  assert.equal(batchRegistry.isParallelSafe('pages_write'), false);
+  assert.equal(batchRegistry.isParallelSafe('ask_user'), false);
+
+  const batch = await executeToolBatch({
+    calls: [
+      { id: 'c1', name: 'test_fast_read', arguments: JSON.stringify({ id: 'r1', delayMs: 50 }) },
+      { id: 'c2', name: 'test_fast_read', arguments: JSON.stringify({ id: 'r2', delayMs: 10 }) },
+      { id: 'c3', name: 'test_fast_read', arguments: JSON.stringify({ id: 'r3', delayMs: 30 }) },
+      { id: 'c4', name: 'test_serial_write', arguments: JSON.stringify({ id: 'w1' }) },
+      { id: 'c5', name: 'test_fast_read', arguments: JSON.stringify({ id: 'r4', delayMs: 5 }) },
+    ],
+    registry: batchRegistry,
+    ctx: {},
+  });
+
+  assert.ok(maxObservedReads >= 2, `相邻只读工具应真实并行，实测峰值并发=${maxObservedReads}`);
+  assert.deepEqual(
+    batch.map((item) => [item.call.id, item.outcome.text]),
+    [
+      ['c1', 'res:r1'],
+      ['c2', 'res:r2'],
+      ['c3', 'res:r3'],
+      ['c4', 'wrote:w1'],
+      ['c5', 'res:r4'],
+    ],
+    '返回顺序必须严格对齐原始 toolCalls，不因并行耗时差异乱序',
+  );
+  assert.ok(timeline.indexOf('end:r1') < timeline.indexOf('write:w1'));
+  assert.ok(timeline.indexOf('write:w1') < timeline.indexOf('start:r4'));
+});
+
+test('双模渲染：原生 get_guide / list_skills / read_skill 零 engram CLI 残留且不包含外部 CLI 手册', async () => {
+  const guideRes = await execTool('get_guide');
+  assert.equal(guideRes.ok, true);
+  assert.equal(/\bengram\s+(?:pages|files|inbox|names|research|search|status|guide|skill|chat|ask)\b/.test(guideRes.text), false);
+  assert.match(guideRes.text, /pages_write/);
+  assert.match(guideRes.text, /files_list/);
+  assert.equal(guideRes.text.includes('Engram 不内置任何 AI'), false);
+
+  const skillsRes = await execTool('list_skills');
+  assert.equal(skillsRes.ok, true);
+  const skillsData = JSON.parse(skillsRes.text);
+  const skillNames = skillsData.skills.map((s: any) => s.name);
+  assert.equal(skillNames.includes('engram'), false, '内置 Agent 不应看到外部 CLI 登录手册 skill');
+  assert.ok(skillNames.includes('kb-ingest-discipline'));
+  assert.ok(skillNames.includes('customer-research'));
+
+  for (const name of skillNames) {
+    const res = await execTool('read_skill', { name });
+    assert.equal(res.ok, true, `read_skill(${name}) 应成功`);
+    assert.equal(
+      /\bengram\s+(?:pages|files|inbox|names|research|search|status|guide|skill|chat|ask)\b/.test(res.text),
+      false,
+      `原生模式技能 ${name} 不应残留 engram CLI 语法`,
+    );
+  }
+
+  // 兼容旧别名 engram-customer-research
+  const aliasRes = await execTool('read_skill', { name: 'engram-customer-research' });
+  assert.equal(aliasRes.ok, true);
+  assert.match(aliasRes.text, /research_begin/);
+});

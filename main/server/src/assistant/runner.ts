@@ -24,6 +24,7 @@ import {
   latestRunningToolCall,
   markSubagentsBackground,
   nextQueuedRun,
+  nextQueuedRunAcrossSessions,
   promoteQueuedRun,
   queueRun,
   runContext,
@@ -45,16 +46,114 @@ import { loadSessionTranscript, saveSessionTranscript } from './transcript.js';
 
 /**
  * 一轮对话的编排：落库 + 实时逐字流式事件透传 + 终态收口。
- * 单飞：同一会话同时只允许一轮运行；不同会话可并行运行。
- * 运行中又发来的消息落库为 `queued`，当前轮收口后自动转正接力执行。
+ * 单飞：同一会话同时只允许一轮运行；不同会话可受控并行运行（受全局并发上限保护）。
+ * 运行中或达到全局并发上限时发来的消息落库为 `queued`，空出槽位后自动转正接力执行。
  */
 
 interface ActiveRun {
+  sessionId: string;
   turn: AgentTurn;
+  flush: () => void;
   finish: (outcome: { ok: boolean; error?: string; pump?: boolean }) => Promise<void>;
 }
 
 const running = new Map<string, ActiveRun>();
+
+const DEFAULT_MAX_CONCURRENT_RUNS = 4;
+const DEFAULT_FLUSH_INTERVAL_MS = 250;
+const DEFAULT_FLUSH_MAX_CHARS = 2048;
+
+/** 全局同时在跑的 Agent 轮次上限（默认 4，可通过 AGENT_MAX_CONCURRENT_RUNS 在 1–16 间调整） */
+export function maxConcurrentRuns(): number {
+  const raw = Number(process.env.AGENT_MAX_CONCURRENT_RUNS);
+  if (!Number.isFinite(raw) || raw < 1) return DEFAULT_MAX_CONCURRENT_RUNS;
+  return Math.min(16, Math.floor(raw));
+}
+
+export function activeRunCount(): number {
+  return running.size;
+}
+
+/**
+ * 流式增量内存缓冲与节流批刷器：
+ *  - 高频 token delta 先合并进内存缓冲，按时间窗（默认 250ms）或字符阈值（默认 2048 字）批量原子写入 SQLite；
+ *  - 在任何结构性边界（段结束、工具调用、快照拉取、自动命名、终态收口）立即强刷，确保零丢失且消除逐 token 写放大。
+ */
+export class StreamChunkFlusher {
+  private readonly buffers = new Map<string, string>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly writeChunk: (messageId: string, chunk: string) => void;
+  private readonly intervalMs: number;
+  private readonly maxBufferedChars: number;
+  private bufferedChars = 0;
+
+  constructor(options?: {
+    writeChunk?: (messageId: string, chunk: string) => void;
+    intervalMs?: number;
+    maxBufferedChars?: number;
+  }) {
+    this.writeChunk = options?.writeChunk ?? appendMessageChunk;
+    this.intervalMs = Math.max(0, options?.intervalMs ?? DEFAULT_FLUSH_INTERVAL_MS);
+    this.maxBufferedChars = Math.max(1, options?.maxBufferedChars ?? DEFAULT_FLUSH_MAX_CHARS);
+  }
+
+  append(messageId: string, text: string): void {
+    if (!messageId || !text) return;
+    const prev = this.buffers.get(messageId) || '';
+    this.buffers.set(messageId, prev + text);
+    this.bufferedChars += text.length;
+    if (this.bufferedChars >= this.maxBufferedChars || this.intervalMs === 0) {
+      this.flush();
+      return;
+    }
+    if (!this.timer) {
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        this.flush();
+      }, this.intervalMs);
+      this.timer.unref?.();
+    }
+  }
+
+  flush(messageId?: string): void {
+    if (messageId) {
+      const pending = this.buffers.get(messageId);
+      if (!pending) return;
+      this.buffers.delete(messageId);
+      this.bufferedChars = Math.max(0, this.bufferedChars - pending.length);
+      this.writeChunk(messageId, pending);
+      if (this.buffers.size === 0 && this.timer) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+      return;
+    }
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (!this.buffers.size) return;
+    const snapshotEntries = [...this.buffers.entries()];
+    this.buffers.clear();
+    this.bufferedChars = 0;
+    for (const [id, chunk] of snapshotEntries) {
+      if (chunk) this.writeChunk(id, chunk);
+    }
+  }
+
+  dispose(): void {
+    this.flush();
+  }
+}
+
+/** 立刻将指定会话（或全部活跃运行）的流式增量内存缓冲刷进 SQLite，保证快照/重连零丢失 */
+export function flushSessionBuffers(sessionId?: string): void {
+  for (const active of running.values()) {
+    if (!sessionId || active.sessionId === sessionId) {
+      active.flush();
+    }
+  }
+}
 
 export class RunConflictError extends Error {
   status = 409;
@@ -82,21 +181,9 @@ function briefError(error: string | undefined): string {
 
 function publishSnapshot(sessionId: string, runId: string): void {
   if (!hasRunSubscribers(runId)) return;
+  flushSessionBuffers(sessionId);
   const snap = snapshot(sessionId);
   if (snap) publishRun(runId, 'snapshot', snap);
-}
-
-/** 串行事件落库队列，确保流式 chunk / 工具卡 / 快照严格按发生顺序写入 SQLite */
-class ContentQueue {
-  private chain: Promise<void> = Promise.resolve();
-
-  push(task: () => void | Promise<void>): void {
-    this.chain = this.chain.then(task).catch(() => {});
-  }
-
-  drain(): Promise<void> {
-    return this.chain;
-  }
 }
 
 async function autoNameSession(sessionId: string): Promise<boolean> {
@@ -147,7 +234,9 @@ export function submitMessage(input: {
 }): { run: RunDto; queued: boolean } {
   requireSession(input.sessionId);
   unarchiveSession(input.sessionId);
-  if (runningRunForSession(input.sessionId)) return enqueue(input);
+  if (runningRunForSession(input.sessionId) || running.size >= maxConcurrentRuns()) {
+    return enqueue(input);
+  }
   try {
     return { run: startRun(input), queued: false };
   } catch (error) {
@@ -204,6 +293,9 @@ export function startRun(input: {
   if (runningRunForSession(input.sessionId)) {
     throw new RunConflictError('该会话已有正在进行的回复，等它结束或先停止');
   }
+  if (running.size >= maxConcurrentRuns()) {
+    throw new RunConflictError(`当前已有 ${running.size} 路并发任务在运行，已自动进入排队等待`);
+  }
 
   if (session.titleSource === 'default') {
     setSessionTitleIfAuto(input.sessionId, heuristicTitle(input.message));
@@ -256,7 +348,8 @@ function beginRun(input: {
   let openSegmentId = '';
   let openReasoningId = '';
   let namingTask: Promise<boolean> | null = null;
-  const queue = new ContentQueue();
+  let settled = false;
+  const flusher = new StreamChunkFlusher();
 
   const unattended = Boolean(input.context?.unattended || input.context?.playbook === DREAM_PLAYBOOK);
 
@@ -273,15 +366,28 @@ function beginRun(input: {
     model: getSession(input.sessionId)?.model ?? null,
     onTranscript: (messages) => saveSessionTranscript(input.sessionId, messages),
     onEvent: (event) => {
-      const current = getRun(run.id);
-      if (!current || ['completed', 'failed', 'cancelled'].includes(current.status)) return;
+      if (settled) return;
       switch (event.kind) {
         case 'status':
           publishRun(run.id, 'status', { text: event.text });
           break;
         case 'reasoning-start': {
-          queue.push(() => {
-            openSegmentId = '';
+          flusher.flush();
+          openSegmentId = '';
+          const message = insertMessage({
+            sessionId: input.sessionId,
+            runId: run.id,
+            role: 'assistant',
+            content: '',
+            metadata: { kind: 'reasoning' },
+          });
+          openReasoningId = message.id;
+          publishSnapshot(input.sessionId, run.id);
+          break;
+        }
+        case 'reasoning-delta': {
+          if (!openReasoningId) {
+            flusher.flush();
             const message = insertMessage({
               sessionId: input.sessionId,
               runId: run.id,
@@ -290,90 +396,68 @@ function beginRun(input: {
               metadata: { kind: 'reasoning' },
             });
             openReasoningId = message.id;
-            publishSnapshot(input.sessionId, run.id);
-          });
-          break;
-        }
-        case 'reasoning-delta': {
-          queue.push(() => {
-            if (!openReasoningId) {
-              const message = insertMessage({
-                sessionId: input.sessionId,
-                runId: run.id,
-                role: 'assistant',
-                content: '',
-                metadata: { kind: 'reasoning' },
-              });
-              openReasoningId = message.id;
-            }
-            appendMessageChunk(openReasoningId, event.text);
-            publishRun(run.id, 'delta', { messageId: openReasoningId, kind: 'reasoning', text: event.text });
-          });
+          }
+          flusher.append(openReasoningId, event.text);
+          publishRun(run.id, 'delta', { messageId: openReasoningId, kind: 'reasoning', text: event.text });
           break;
         }
         case 'reasoning-end': {
-          queue.push(() => {
-            if (openReasoningId) {
-              updateMessageMetadata(openReasoningId, { kind: 'reasoning', ms: event.ms });
-              openReasoningId = '';
-              publishSnapshot(input.sessionId, run.id);
-            }
-          });
+          if (openReasoningId) {
+            flusher.flush(openReasoningId);
+            updateMessageMetadata(openReasoningId, { kind: 'reasoning', ms: event.ms });
+            openReasoningId = '';
+            publishSnapshot(input.sessionId, run.id);
+          }
           break;
         }
         case 'text-delta': {
-          queue.push(() => {
-            if (!openSegmentId) {
-              const message = insertMessage({
-                sessionId: input.sessionId,
-                runId: run.id,
-                role: 'assistant',
-                content: '',
-              });
-              openSegmentId = message.id;
-              updateRun(run.id, { assistantMessageId: message.id });
-              publishSnapshot(input.sessionId, run.id);
-            }
-            appendMessageChunk(openSegmentId, event.text);
-            publishRun(run.id, 'delta', { messageId: openSegmentId, text: event.text });
-          });
+          if (!openSegmentId) {
+            flusher.flush();
+            const message = insertMessage({
+              sessionId: input.sessionId,
+              runId: run.id,
+              role: 'assistant',
+              content: '',
+            });
+            openSegmentId = message.id;
+            updateRun(run.id, { assistantMessageId: message.id });
+            publishSnapshot(input.sessionId, run.id);
+          }
+          flusher.append(openSegmentId, event.text);
+          publishRun(run.id, 'delta', { messageId: openSegmentId, text: event.text });
           break;
         }
         case 'text-end': {
-          queue.push(() => {
-            publishSnapshot(input.sessionId, run.id);
-          });
+          flusher.flush();
+          publishSnapshot(input.sessionId, run.id);
           break;
         }
         case 'tool-call': {
-          queue.push(() => {
-            openSegmentId = '';
-            openReasoningId = '';
-            const call = insertToolCall({ runId: run.id, name: event.name, args: event.args });
-            if (event.callId) toolCallRows.set(event.callId, call.id);
-            publishSnapshot(input.sessionId, run.id);
-          });
+          flusher.flush();
+          openSegmentId = '';
+          openReasoningId = '';
+          const call = insertToolCall({ runId: run.id, name: event.name, args: event.args });
+          if (event.callId) toolCallRows.set(event.callId, call.id);
+          publishSnapshot(input.sessionId, run.id);
           break;
         }
         case 'tool-result': {
-          queue.push(() => {
-            const rowId = (event.callId && toolCallRows.get(event.callId)) || latestRunningToolCall(run.id)?.id;
-            if (rowId) {
-              finishToolCallById(rowId, { ok: event.ok, text: event.text });
-              if (event.callId) toolCallRows.delete(event.callId);
-            }
-            publishSnapshot(input.sessionId, run.id);
-          });
+          flusher.flush();
+          const rowId = (event.callId && toolCallRows.get(event.callId)) || latestRunningToolCall(run.id)?.id;
+          if (rowId) {
+            finishToolCallById(rowId, { ok: event.ok, text: event.text });
+            if (event.callId) toolCallRows.delete(event.callId);
+          }
+          publishSnapshot(input.sessionId, run.id);
           break;
         }
         case 'usage': {
-          queue.push(() => {
-            accumulateRunUsage(run.id, 'main', event.usage);
-            publishSnapshot(input.sessionId, run.id);
-          });
+          accumulateRunUsage(run.id, 'main', event.usage);
+          publishSnapshot(input.sessionId, run.id);
           break;
         }
         case 'turn-end':
+          flusher.flush();
           turnReason = event.reason;
           namingTask = autoNameSession(input.sessionId).catch(() => false);
           break;
@@ -383,15 +467,13 @@ function beginRun(input: {
     },
   });
 
-  let settled = false;
-
   async function finish(outcome: { ok: boolean; error?: string; pump?: boolean }): Promise<void> {
     if (settled) return;
     settled = true;
+    flusher.dispose();
     running.delete(run.id);
     const { ok, error } = outcome;
     const cancelled = !ok && error === '已取消';
-    await queue.drain();
 
     if (cancelled) {
       stopSubagentsForRun(run.id, '已停止');
@@ -465,6 +547,7 @@ function beginRun(input: {
     else updateRun(run.id, { status: 'failed', error });
 
     if (outcome.pump !== false) pumpQueue(input.sessionId);
+    pumpGlobalQueue(outcome.pump === false ? input.sessionId : undefined);
     publishSnapshot(input.sessionId, run.id);
     if (ok || cancelled) publishRun(run.id, 'completed', {});
     else publishRun(run.id, 'error', { message: error || '运行失败' });
@@ -476,7 +559,7 @@ function beginRun(input: {
     }
   }
 
-  running.set(run.id, { turn, finish });
+  running.set(run.id, { sessionId: input.sessionId, turn, flush: () => flusher.flush(), finish });
   void turn.done
     .then((outcome) => finish(outcome))
     .catch((error) => {
@@ -487,6 +570,7 @@ function beginRun(input: {
 }
 
 function pumpQueue(sessionId: string): void {
+  if (running.size >= maxConcurrentRuns()) return;
   if (runningRunForSession(sessionId)) return;
   for (let guard = 0; guard < 20; guard += 1) {
     const queued = nextQueuedRun(sessionId);
@@ -506,6 +590,29 @@ function pumpQueue(sessionId: string): void {
       userMessageId: message.id,
     });
     return;
+  }
+}
+
+/** 全局并发槽位空闲时，按 FIFO 唤醒被全局并发上限排队的其他会话轮次 */
+function pumpGlobalQueue(excludeSessionId?: string): void {
+  for (let guard = 0; guard < 20; guard += 1) {
+    if (running.size >= maxConcurrentRuns()) return;
+    const queued = nextQueuedRunAcrossSessions(excludeSessionId);
+    if (!queued) return;
+    const message = getMessage(queued.userMessageId);
+    if (!message) {
+      updateRun(queued.id, { status: 'interrupted', error: '排队消息已不存在' });
+      continue;
+    }
+    const promoted = promoteQueuedRun(queued.id);
+    if (!promoted) continue;
+    beginRun({
+      sessionId: queued.sessionId,
+      message: message.content,
+      context: runContext(queued.id) as InterfaceContext,
+      run: promoted,
+      userMessageId: message.id,
+    });
   }
 }
 

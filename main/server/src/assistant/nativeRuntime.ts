@@ -9,6 +9,7 @@ import {
   type LlmContentBlock,
   type LlmMessage,
   type LlmStepResult,
+  type LlmToolCall,
 } from './llmStream.js';
 import {
   getNativeRuntimeSettings,
@@ -17,7 +18,12 @@ import {
   resolveNativeModelEndpoint,
   type AgentModelRoute,
 } from './nativeConfig.js';
-import { resolveNativeToolRegistry } from './nativeTools.js';
+import {
+  resolveNativeToolRegistry,
+  type NativeToolContext,
+  type NativeToolRegistry,
+  type NativeToolResult,
+} from './nativeTools.js';
 import { agentPermissionMode, agentWorkspaceDir, getAgentConfig } from './config.js';
 import type { UsageStep } from './usage.js';
 
@@ -445,18 +451,11 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           continue;
         }
 
-        // 逐个执行工具调用（串行保持顺序清晰与证据写入确定性）
-        for (const call of result.toolCalls) {
-          if (controller.signal.aborted) {
-            return { ok: false, error: '已取消' };
-          }
-          emitSafe(options.onEvent, {
-            kind: 'tool-call',
-            callId: call.id,
-            name: call.name,
-            args: call.arguments,
-          });
-          const outcome = await registry.execute(call.name, call.arguments, {
+        // 同批次连续只读工具并发执行，遇写工具或交互工具形成串行屏障；严格按原始顺序回填上下文
+        const batchResults = await executeToolBatch({
+          calls: result.toolCalls,
+          registry,
+          ctx: {
             signal: controller.signal,
             supportsImage: endpoint.supportsImage,
             endpoint,
@@ -464,13 +463,10 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
             runId: options.runId,
             unattended: options.unattended,
             onStatus: (text) => emitSafe(options.onEvent, { kind: 'status', text }),
-          });
-          emitSafe(options.onEvent, {
-            kind: 'tool-result',
-            callId: call.id,
-            ok: outcome.ok,
-            text: outcome.text,
-          });
+          },
+          onEvent: options.onEvent,
+        });
+        for (const { call, outcome } of batchResults) {
           messages.push({
             role: 'tool',
             toolCallId: call.id,
@@ -512,6 +508,103 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
       }
     },
   };
+}
+
+const MAX_PARALLEL_READ_TOOLS = 4;
+
+/**
+ * 保序的读写分批工具调度器：
+ *  - 连续的纯只读工具（`registry.isParallelSafe(name) === true`）以有界并发（默认最多 4 路）并行执行；
+ *  - 一旦遇到写工具、交互提问或非并行安全工具即形成屏障，等前面只读段全部完成后严格串行执行；
+ *  - 返回结果数组与原始 `calls` 顺序严格 1:1 对齐，保证写回模型上下文的 tool_call_id 顺序确定。
+ */
+export async function executeToolBatch(input: {
+  calls: LlmToolCall[];
+  registry: Pick<NativeToolRegistry, 'isParallelSafe' | 'execute'>;
+  ctx: NativeToolContext;
+  onEvent?: (event: AgentEvent) => void;
+  maxConcurrency?: number;
+}): Promise<Array<{ call: LlmToolCall; outcome: NativeToolResult }>> {
+  const { calls, registry, ctx, onEvent } = input;
+  const maxConcurrency = Math.max(1, Math.min(8, Math.floor(input.maxConcurrency ?? MAX_PARALLEL_READ_TOOLS)));
+  const results = new Array<{ call: LlmToolCall; outcome: NativeToolResult }>(calls.length);
+
+  let cursor = 0;
+  while (cursor < calls.length) {
+    if (ctx.signal?.aborted) {
+      const abortErr = new Error('已取消');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+
+    const first = calls[cursor];
+    if (!registry.isParallelSafe(first.name)) {
+      if (onEvent) {
+        emitSafe(onEvent, { kind: 'tool-call', callId: first.id, name: first.name, args: first.arguments });
+      }
+      const outcome = await registry.execute(first.name, first.arguments, ctx);
+      if (onEvent) {
+        emitSafe(onEvent, { kind: 'tool-result', callId: first.id, ok: outcome.ok, text: outcome.text });
+      }
+      results[cursor] = { call: first, outcome };
+      cursor += 1;
+      continue;
+    }
+
+    // 收集连续可并行只读工具段
+    let end = cursor;
+    while (end < calls.length && registry.isParallelSafe(calls[end].name)) {
+      end += 1;
+    }
+
+    const segmentStart = cursor;
+    const segmentLen = end - segmentStart;
+    if (segmentLen === 1) {
+      if (onEvent) {
+        emitSafe(onEvent, { kind: 'tool-call', callId: first.id, name: first.name, args: first.arguments });
+      }
+      const outcome = await registry.execute(first.name, first.arguments, ctx);
+      if (onEvent) {
+        emitSafe(onEvent, { kind: 'tool-result', callId: first.id, ok: outcome.ok, text: outcome.text });
+      }
+      results[segmentStart] = { call: first, outcome };
+      cursor = end;
+      continue;
+    }
+
+    // 先按原始顺序发出整段 tool-call，确保前端卡片顺序稳定，再并发执行并实时回传 tool-result
+    if (onEvent) {
+      for (let i = segmentStart; i < end; i += 1) {
+        const c = calls[i];
+        emitSafe(onEvent, { kind: 'tool-call', callId: c.id, name: c.name, args: c.arguments });
+      }
+    }
+
+    let nextIdx = segmentStart;
+    const workerCount = Math.min(maxConcurrency, segmentLen);
+    const workers = Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        if (ctx.signal?.aborted) {
+          const abortErr = new Error('已取消');
+          abortErr.name = 'AbortError';
+          throw abortErr;
+        }
+        const idx = nextIdx;
+        if (idx >= end) return;
+        nextIdx += 1;
+        const call = calls[idx];
+        const outcome = await registry.execute(call.name, call.arguments, ctx);
+        if (onEvent) {
+          emitSafe(onEvent, { kind: 'tool-result', callId: call.id, ok: outcome.ok, text: outcome.text });
+        }
+        results[idx] = { call, outcome };
+      }
+    });
+    await Promise.all(workers);
+    cursor = end;
+  }
+
+  return results;
 }
 
 /** 停机时中止所有活跃原生运行 */
