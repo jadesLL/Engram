@@ -91,6 +91,10 @@ test('自定义地址：openai-completions / openai-responses / anthropic-messag
   // baseUrl 已经带 /v1 时不重复拼
   const anthropicV1 = titleRequest({ apiKey: 'k', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-x', api: 'anthropic-messages' }, 'p');
   assert.equal(anthropicV1?.url, 'https://api.anthropic.com/v1/messages');
+
+  // 推理模型不传 temperature，避免部分网关 400
+  const reasoner = titleRequest({ apiKey: 'k', baseUrl: 'https://api.deepseek.com', model: 'deepseek-reasoner', api: 'openai-completions' }, 'p');
+  assert.equal('temperature' in (reasoner?.body || {}), false);
 });
 
 test('模型命名：拿到标题就归一化返回，失败一律返回 null', async () => {

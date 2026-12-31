@@ -1,6 +1,19 @@
 import type { ResolvedAgentEndpoint } from './nativeConfig.js';
 import type { UsageStep } from './usage.js';
 import { DEFAULT_MAX_OUTPUT_TOKENS } from '../lib/tokenLimits.js';
+import {
+  anthropicMessagesUrl,
+  classifyHttpError,
+  classifyRuntimeStreamError,
+  classifySseErrorEvent,
+  joinApiUrl,
+  LlmStreamError,
+  sleepWithAbort,
+  supportsOpenAiTemperature,
+  type LlmErrorCode,
+} from '../lib/llmWire.js';
+
+export { LlmStreamError, type LlmErrorCode };
 
 /**
  * 纯 TypeScript 零依赖多协议流式 LLM 客户端（支持工具调用、思考流、多模态图片、AbortSignal）。
@@ -42,7 +55,7 @@ export type LlmMessage =
       toolCallId: string;
       toolName: string;
       content: string;
-      images?: Array<{ mimeType: string; dataBase64: string }>;
+      images?: Array<{ mimeType: string; dataBase64: string; path?: string }>;
       isError?: boolean;
     };
 
@@ -50,6 +63,14 @@ export interface LlmToolDefinition {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+}
+
+export interface LlmRetryInfo {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  code: LlmErrorCode;
+  reason: string;
 }
 
 export interface LlmStreamOptions {
@@ -62,6 +83,15 @@ export interface LlmStreamOptions {
   cacheKey?: string;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  /** 首包响应头超时毫秒（默认 90s，给慢速推理模型留足首字思考时间） */
+  firstByteTimeoutMs?: number;
+  /** 流式帧间空闲超时毫秒（默认 60s，防止连接假死无限挂起） */
+  idleTimeoutMs?: number;
+  /** 遇到 429 / 5xx / 网络抖动 / 首包超时且尚未向前端输出内容时的最大重试次数（默认 3） */
+  maxRetries?: number;
+  /** 退避基准毫秒（默认 1000ms，测试可设极小值） */
+  retryBaseDelayMs?: number;
+  onRetry?: (info: LlmRetryInfo) => void;
   onTextDelta?: (delta: string) => void;
   onReasoningDelta?: (delta: string) => void;
 }
@@ -91,13 +121,36 @@ function anthropicThinkingBudget(effort: 'low' | 'medium' | 'high', maxTokens: n
   return Math.max(1024, Math.min(desired, maxTokens - 1024));
 }
 
-function joinUrl(base: string, suffix: string): string {
-  return `${base.replace(/\/+$/, '')}${suffix}`;
+const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 90_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
+const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
+
+interface AttemptContext {
+  signal: AbortSignal;
+  firstByteTimeoutMs: number;
+  idleTimeoutMs: number;
+  markIdleTimedOut: (label: string) => void;
+  isPartialEmitted: () => boolean;
 }
 
-function anthropicMessagesUrl(base: string): string {
-  const trimmed = base.replace(/\/+$/, '');
-  return /\/v\d+$/.test(trimmed) ? `${trimmed}/messages` : `${trimmed}/v1/messages`;
+async function fetchWithFirstByteTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  attempt: AttemptContext,
+): Promise<Response> {
+  const timeoutMs = attempt.firstByteTimeoutMs;
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+        attempt.markIdleTimedOut(`模型接口首包响应超时（${Math.max(1, Math.round(timeoutMs / 1000))} 秒未返回响应）`);
+      }, timeoutMs)
+    : null;
+  try {
+    return await fetchImpl(url, { ...init, signal: attempt.signal });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /** 判断当前 OpenAI 端点是否适合发送 `prompt_cache_key`（避免给不支持该字段的第三方兼容网关增加无谓 400 往返） */
@@ -112,10 +165,11 @@ export function shouldSendOpenAiCacheKey(endpoint: ResolvedAgentEndpoint): boole
   }
 }
 
-/** 健壮的 SSE 帧解析器：兼容 LF / CRLF、多行 data、可选空格与 [DONE] */
+/** 健壮的 SSE 帧解析器：兼容 LF / CRLF、多行 data、可选空格与 [DONE]，带每帧空闲超时保护 */
 async function readSseEvents(
   body: ReadableStream<Uint8Array>,
   onEvent: (event: string, data: string) => void,
+  attempt: AttemptContext,
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -139,9 +193,43 @@ async function readSseEvents(
     onEvent(eventName, dataLines.join('\n'));
   };
 
+  type ChunkReadResult = Awaited<ReturnType<typeof reader.read>>;
+  const readNextChunk = async (): Promise<ChunkReadResult> => {
+    const idleMs = attempt.idleTimeoutMs;
+    if (idleMs <= 0) return reader.read();
+    return new Promise<ChunkReadResult>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const label = `模型流式响应空闲超时（连续 ${Math.max(1, Math.round(idleMs / 1000))} 秒未收到新数据）`;
+        attempt.markIdleTimedOut(label);
+        void reader.cancel().catch(() => {});
+        reject(new LlmStreamError('idle_timeout', label, {
+          retryable: !attempt.isPartialEmitted(),
+          partialEmitted: attempt.isPartialEmitted(),
+        }));
+      }, idleMs);
+      reader.read().then(
+        (res) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(res);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
+  };
+
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readNextChunk();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const parts = buffer.split(/\r?\n\r?\n/);
@@ -157,23 +245,6 @@ async function readSseEvents(
       /* ignore */
     }
   }
-}
-
-function extractHttpError(status: number, bodyText: string): string {
-  const trimmed = bodyText.trim();
-  if (trimmed) {
-    try {
-      const parsed = JSON.parse(trimmed) as any;
-      const msg = parsed?.error?.message || parsed?.message || parsed?.detail;
-      if (typeof msg === 'string' && msg.trim()) {
-        return `模型接口返回 HTTP ${status}：${msg.trim()}`;
-      }
-    } catch {
-      /* 非 JSON 原文 */
-    }
-    return `模型接口返回 HTTP ${status}：${trimmed.slice(0, 300)}`;
-  }
-  return `模型接口返回 HTTP ${status}`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -283,10 +354,10 @@ function normalizeOpenAiUsage(raw: any): UsageStep | undefined {
   };
 }
 
-async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepResult> {
-  const { endpoint, messages, tools, signal } = options;
+async function runOpenAiCompletions(options: LlmStreamOptions, attempt: AttemptContext): Promise<LlmStepResult> {
+  const { endpoint, messages, tools } = options;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const url = joinUrl(endpoint.baseUrl, '/chat/completions');
+  const url = joinApiUrl(endpoint.baseUrl, '/chat/completions');
   const maxTokens = options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
 
   const body: Record<string, unknown> = {
@@ -296,7 +367,7 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
     stream: true,
     stream_options: { include_usage: true },
   };
-  if (typeof options.temperature === 'number' && !/reasoner|r1|o1|o3|o4/i.test(endpoint.model)) {
+  if (typeof options.temperature === 'number' && supportsOpenAiTemperature(endpoint.model)) {
     body.temperature = options.temperature;
   }
   const effort = normalizeReasoningEffort(endpoint.reasoningEffort);
@@ -318,15 +389,19 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
     body.tool_choice = 'auto';
   }
 
-  let response = await fetchImpl(url, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${endpoint.apiKey}`,
+  let response = await fetchWithFirstByteTimeout(
+    fetchImpl,
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${endpoint.apiKey}`,
+      },
+      body: JSON.stringify(body),
     },
-    body: JSON.stringify(body),
-    signal,
-  });
+    attempt,
+  );
 
   // 部分兼容网关不支持 stream_options / prompt_cache_key / reasoning_effort，遇到 400 时自动剔除对应字段重发
   let retryBudget = 3;
@@ -346,23 +421,27 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
       stripped = true;
     }
     if (!stripped) {
-      throw new Error(extractHttpError(response.status, errText));
+      throw classifyHttpError(response.status, errText, response.headers, attempt.isPartialEmitted());
     }
     retryBudget -= 1;
-    response = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${endpoint.apiKey}`,
+    response = await fetchWithFirstByteTimeout(
+      fetchImpl,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${endpoint.apiKey}`,
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-      signal,
-    });
+      attempt,
+    );
   }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    throw new Error(extractHttpError(response.status, errText));
+    throw classifyHttpError(response.status, errText, response.headers, attempt.isPartialEmitted());
   }
 
   const contentType = response.headers.get('content-type') || '';
@@ -401,57 +480,61 @@ async function runOpenAiCompletions(options: LlmStreamOptions): Promise<LlmStepR
   let usage: UsageStep | undefined;
   const toolAccumulator = new Map<number, { id: string; name: string; arguments: string }>();
 
-  await readSseEvents(response.body, (_event, rawData) => {
-    const trimmed = rawData.trim();
-    if (!trimmed || trimmed === '[DONE]') return;
-    let chunk: any;
-    try {
-      chunk = JSON.parse(trimmed);
-    } catch {
-      return;
-    }
-    if (chunk?.error) {
-      const msg = typeof chunk.error === 'string'
-        ? chunk.error
-        : chunk.error?.message || chunk.error?.type || '未知错误';
-      throw new Error(`模型接口流式错误：${msg}`);
-    }
-    if (chunk?.usage) {
-      const parsed = normalizeOpenAiUsage(chunk.usage);
-      if (parsed) usage = parsed;
-    }
-    const choice = chunk?.choices?.[0];
-    if (!choice) return;
-    if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
-      finishReason = choice.finish_reason;
-    }
-    const delta = choice.delta || {};
-    const rChunk = typeof delta.reasoning_content === 'string'
-      ? delta.reasoning_content
-      : typeof delta.reasoning === 'string' ? delta.reasoning : '';
-    if (rChunk) {
-      reasoning += rChunk;
-      options.onReasoningDelta?.(rChunk);
-    }
-    if (typeof delta.content === 'string' && delta.content) {
-      text += delta.content;
-      options.onTextDelta?.(delta.content);
-    }
-    if (Array.isArray(delta.tool_calls)) {
-      for (const part of delta.tool_calls) {
-        const index = typeof part?.index === 'number' ? part.index : toolAccumulator.size;
-        const slot = toolAccumulator.get(index) || { id: '', name: '', arguments: '' };
-        if (typeof part?.id === 'string' && part.id) slot.id = part.id;
-        if (typeof part?.function?.name === 'string' && part.function.name) {
-          slot.name += part.function.name;
-        }
-        if (typeof part?.function?.arguments === 'string' && part.function.arguments) {
-          slot.arguments += part.function.arguments;
-        }
-        toolAccumulator.set(index, slot);
+  await readSseEvents(
+    response.body,
+    (_event, rawData) => {
+      const trimmed = rawData.trim();
+      if (!trimmed || trimmed === '[DONE]') return;
+      let chunk: any;
+      try {
+        chunk = JSON.parse(trimmed);
+      } catch {
+        return;
       }
-    }
-  });
+      if (chunk?.error) {
+        const msg = typeof chunk.error === 'string'
+          ? chunk.error
+          : chunk.error?.message || chunk.error?.type || '未知错误';
+        throw classifySseErrorEvent(msg, attempt.isPartialEmitted());
+      }
+      if (chunk?.usage) {
+        const parsed = normalizeOpenAiUsage(chunk.usage);
+        if (parsed) usage = parsed;
+      }
+      const choice = chunk?.choices?.[0];
+      if (!choice) return;
+      if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
+        finishReason = choice.finish_reason;
+      }
+      const delta = choice.delta || {};
+      const rChunk = typeof delta.reasoning_content === 'string'
+        ? delta.reasoning_content
+        : typeof delta.reasoning === 'string' ? delta.reasoning : '';
+      if (rChunk) {
+        reasoning += rChunk;
+        options.onReasoningDelta?.(rChunk);
+      }
+      if (typeof delta.content === 'string' && delta.content) {
+        text += delta.content;
+        options.onTextDelta?.(delta.content);
+      }
+      if (Array.isArray(delta.tool_calls)) {
+        for (const part of delta.tool_calls) {
+          const index = typeof part?.index === 'number' ? part.index : toolAccumulator.size;
+          const slot = toolAccumulator.get(index) || { id: '', name: '', arguments: '' };
+          if (typeof part?.id === 'string' && part.id) slot.id = part.id;
+          if (typeof part?.function?.name === 'string' && part.function.name) {
+            slot.name += part.function.name;
+          }
+          if (typeof part?.function?.arguments === 'string' && part.function.arguments) {
+            slot.arguments += part.function.arguments;
+          }
+          toolAccumulator.set(index, slot);
+        }
+      }
+    },
+    attempt,
+  );
 
   const toolCalls = [...toolAccumulator.entries()]
     .sort((a, b) => a[0] - b[0])
@@ -644,8 +727,8 @@ function buildAnthropicRequestBody(
   return body;
 }
 
-async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepResult> {
-  const { endpoint, messages, signal } = options;
+async function runAnthropicMessages(options: LlmStreamOptions, attempt: AttemptContext): Promise<LlmStepResult> {
+  const { endpoint, messages } = options;
   const fetchImpl = options.fetchImpl ?? fetch;
   const url = anthropicMessagesUrl(endpoint.baseUrl);
   const { system, anthropicMessages } = toAnthropicPayload(messages);
@@ -659,12 +742,16 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
   let enableCacheControl = true;
   let enableThinking = true;
   let body = buildAnthropicRequestBody(options, system, anthropicMessages, enableCacheControl, enableThinking);
-  let response = await fetchImpl(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal,
-  });
+  let response = await fetchWithFirstByteTimeout(
+    fetchImpl,
+    url,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    },
+    attempt,
+  );
 
   // 第三方 Anthropic 兼容代理不认 cache_control 或 thinking 参数时自动降级重发
   let retryBudget = 2;
@@ -680,21 +767,25 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
       stripped = true;
     }
     if (!stripped) {
-      throw new Error(extractHttpError(response.status, errText));
+      throw classifyHttpError(response.status, errText, response.headers, attempt.isPartialEmitted());
     }
     retryBudget -= 1;
     body = buildAnthropicRequestBody(options, system, anthropicMessages, enableCacheControl, enableThinking);
-    response = await fetchImpl(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal,
-    });
+    response = await fetchWithFirstByteTimeout(
+      fetchImpl,
+      url,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      },
+      attempt,
+    );
   }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    throw new Error(extractHttpError(response.status, errText));
+    throw classifyHttpError(response.status, errText, response.headers, attempt.isPartialEmitted());
   }
 
   const contentType = response.headers.get('content-type') || '';
@@ -702,7 +793,7 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
     const json: any = await response.json();
     if (json?.type === 'error' || json?.error) {
       const msg = json?.error?.message || json?.message || '未知错误';
-      throw new Error(`模型接口返回错误：${msg}`);
+      throw classifySseErrorEvent(msg, attempt.isPartialEmitted());
     }
     let text = '';
     let reasoning = '';
@@ -772,64 +863,68 @@ async function runAnthropicMessages(options: LlmStreamOptions): Promise<LlmStepR
   const blocks = new Map<number, { type: string; id: string; name: string; inputJson: string }>();
 
   if (response.body) {
-    await readSseEvents(response.body, (eventName, rawData) => {
-      const trimmed = rawData.trim();
-      if (!trimmed || trimmed === '[DONE]') return;
-      let data: any;
-      try {
-        data = JSON.parse(trimmed);
-      } catch {
-        return;
-      }
-      if (eventName === 'error' || data.type === 'error') {
-        const msg = data?.error?.message || data?.message || data?.error?.type || '未知错误';
-        throw new Error(`模型接口流式错误：${msg}`);
-      }
-      if (data.type === 'message_start' && data.message?.usage) {
-        const u = data.message.usage;
-        sawUsage = true;
-        if (typeof u.input_tokens === 'number') inputTokens = u.input_tokens;
-        if (typeof u.output_tokens === 'number') outputTokens = u.output_tokens;
-        if (typeof u.cache_read_input_tokens === 'number') cacheReadTokens = u.cache_read_input_tokens;
-        if (typeof u.cache_creation_input_tokens === 'number') cacheWriteTokens = u.cache_creation_input_tokens;
-      } else if (data.type === 'message_delta') {
-        if (typeof data.delta?.stop_reason === 'string') finishReason = data.delta.stop_reason;
-        if (typeof data.usage?.output_tokens === 'number') {
+    await readSseEvents(
+      response.body,
+      (eventName, rawData) => {
+        const trimmed = rawData.trim();
+        if (!trimmed || trimmed === '[DONE]') return;
+        let data: any;
+        try {
+          data = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        if (eventName === 'error' || data.type === 'error') {
+          const msg = data?.error?.message || data?.message || data?.error?.type || '未知错误';
+          throw classifySseErrorEvent(msg, attempt.isPartialEmitted());
+        }
+        if (data.type === 'message_start' && data.message?.usage) {
+          const u = data.message.usage;
           sawUsage = true;
-          outputTokens = data.usage.output_tokens;
+          if (typeof u.input_tokens === 'number') inputTokens = u.input_tokens;
+          if (typeof u.output_tokens === 'number') outputTokens = u.output_tokens;
+          if (typeof u.cache_read_input_tokens === 'number') cacheReadTokens = u.cache_read_input_tokens;
+          if (typeof u.cache_creation_input_tokens === 'number') cacheWriteTokens = u.cache_creation_input_tokens;
+        } else if (data.type === 'message_delta') {
+          if (typeof data.delta?.stop_reason === 'string') finishReason = data.delta.stop_reason;
+          if (typeof data.usage?.output_tokens === 'number') {
+            sawUsage = true;
+            outputTokens = data.usage.output_tokens;
+          }
+        } else if (data.type === 'content_block_start') {
+          const index = Number(data.index ?? blocks.size);
+          const cb = data.content_block || {};
+          if (cb.type === 'redacted_thinking' && typeof cb.data === 'string' && cb.data) {
+            redactedThinking.push(cb.data);
+          }
+          if (cb.type === 'thinking' && typeof cb.signature === 'string' && cb.signature) {
+            reasoningSignature += cb.signature;
+          }
+          blocks.set(index, {
+            type: String(cb.type || 'text'),
+            id: String(cb.id || `call_${index + 1}`),
+            name: String(cb.name || ''),
+            inputJson: '',
+          });
+        } else if (data.type === 'content_block_delta') {
+          const index = Number(data.index ?? 0);
+          const slot = blocks.get(index);
+          const d = data.delta || {};
+          if (d.type === 'text_delta' && typeof d.text === 'string') {
+            text += d.text;
+            options.onTextDelta?.(d.text);
+          } else if (d.type === 'thinking_delta' && typeof d.thinking === 'string') {
+            reasoning += d.thinking;
+            options.onReasoningDelta?.(d.thinking);
+          } else if (d.type === 'signature_delta' && typeof d.signature === 'string') {
+            reasoningSignature += d.signature;
+          } else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string' && slot) {
+            slot.inputJson += d.partial_json;
+          }
         }
-      } else if (data.type === 'content_block_start') {
-        const index = Number(data.index ?? blocks.size);
-        const cb = data.content_block || {};
-        if (cb.type === 'redacted_thinking' && typeof cb.data === 'string' && cb.data) {
-          redactedThinking.push(cb.data);
-        }
-        if (cb.type === 'thinking' && typeof cb.signature === 'string' && cb.signature) {
-          reasoningSignature += cb.signature;
-        }
-        blocks.set(index, {
-          type: String(cb.type || 'text'),
-          id: String(cb.id || `call_${index + 1}`),
-          name: String(cb.name || ''),
-          inputJson: '',
-        });
-      } else if (data.type === 'content_block_delta') {
-        const index = Number(data.index ?? 0);
-        const slot = blocks.get(index);
-        const d = data.delta || {};
-        if (d.type === 'text_delta' && typeof d.text === 'string') {
-          text += d.text;
-          options.onTextDelta?.(d.text);
-        } else if (d.type === 'thinking_delta' && typeof d.thinking === 'string') {
-          reasoning += d.thinking;
-          options.onReasoningDelta?.(d.thinking);
-        } else if (d.type === 'signature_delta' && typeof d.signature === 'string') {
-          reasoningSignature += d.signature;
-        } else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string' && slot) {
-          slot.inputJson += d.partial_json;
-        }
-      }
-    });
+      },
+      attempt,
+    );
   }
 
   const toolCalls: LlmToolCall[] = [...blocks.entries()]
@@ -958,10 +1053,10 @@ function normalizeResponsesUsage(u: any): UsageStep | undefined {
   };
 }
 
-async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepResult> {
-  const { endpoint, messages, tools, signal } = options;
+async function runOpenAiResponses(options: LlmStreamOptions, attempt: AttemptContext): Promise<LlmStepResult> {
+  const { endpoint, messages, tools } = options;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const url = joinUrl(endpoint.baseUrl, '/responses');
+  const url = joinApiUrl(endpoint.baseUrl, '/responses');
   const { instructions, input } = toResponsesInput(messages);
 
   const body: Record<string, unknown> = {
@@ -987,15 +1082,19 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
     }));
   }
 
-  let response = await fetchImpl(url, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${endpoint.apiKey}`,
+  let response = await fetchWithFirstByteTimeout(
+    fetchImpl,
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${endpoint.apiKey}`,
+      },
+      body: JSON.stringify(body),
     },
-    body: JSON.stringify(body),
-    signal,
-  });
+    attempt,
+  );
 
   let retryBudget = 2;
   while (!response.ok && response.status === 400 && retryBudget > 0) {
@@ -1010,23 +1109,27 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
       stripped = true;
     }
     if (!stripped) {
-      throw new Error(extractHttpError(response.status, errText));
+      throw classifyHttpError(response.status, errText, response.headers, attempt.isPartialEmitted());
     }
     retryBudget -= 1;
-    response = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${endpoint.apiKey}`,
+    response = await fetchWithFirstByteTimeout(
+      fetchImpl,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${endpoint.apiKey}`,
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-      signal,
-    });
+      attempt,
+    );
   }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    throw new Error(extractHttpError(response.status, errText));
+    throw classifyHttpError(response.status, errText, response.headers, attempt.isPartialEmitted());
   }
 
   const contentType = response.headers.get('content-type') || '';
@@ -1034,7 +1137,7 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
     const json: any = await response.json();
     if (json?.status === 'failed' || json?.error) {
       const msg = json?.error?.message || json?.message || '未知错误';
-      throw new Error(`模型接口返回错误：${msg}`);
+      throw classifySseErrorEvent(msg, attempt.isPartialEmitted());
     }
     let text = typeof json?.output_text === 'string' ? json.output_text : '';
     let reasoning = '';
@@ -1081,68 +1184,72 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
   const calls = new Map<string, { id: string; name: string; arguments: string }>();
 
   if (response.body) {
-    await readSseEvents(response.body, (eventName, rawData) => {
-      const trimmed = rawData.trim();
-      if (!trimmed || trimmed === '[DONE]') return;
-      let data: any;
-      try {
-        data = JSON.parse(trimmed);
-      } catch {
-        return;
-      }
-      if (eventName === 'error' || data.type === 'error' || data.type === 'response.failed') {
-        const msg = data?.response?.error?.message || data?.error?.message || data?.message || '未知错误';
-        throw new Error(`模型接口流式错误：${msg}`);
-      }
-      if (data.type === 'response.output_text.delta' && typeof data.delta === 'string') {
-        text += data.delta;
-        options.onTextDelta?.(data.delta);
-      } else if (data.type === 'response.reasoning_summary_text.delta' && typeof data.delta === 'string') {
-        reasoning += data.delta;
-        options.onReasoningDelta?.(data.delta);
-      } else if (data.type === 'response.output_item.added' && data.item?.type === 'function_call') {
-        const key = String(data.item.id || data.item.call_id || calls.size);
-        calls.set(key, {
-          id: String(data.item.call_id || data.item.id || `call_${calls.size + 1}`),
-          name: String(data.item.name || ''),
-          arguments: typeof data.item.arguments === 'string' ? data.item.arguments : '',
-        });
-      } else if (data.type === 'response.function_call_arguments.delta' && typeof data.delta === 'string') {
-        const key = String(data.item_id || '');
-        const slot = calls.get(key);
-        if (slot) slot.arguments += data.delta;
-      } else if (data.type === 'response.function_call_arguments.done' && typeof data.arguments === 'string') {
-        const key = String(data.item_id || '');
-        const slot = calls.get(key);
-        if (slot && data.arguments) slot.arguments = data.arguments;
-      } else if (data.type === 'response.output_item.done' && data.item?.type === 'function_call') {
-        const key = String(data.item.id || data.item.call_id || calls.size);
-        const existing = calls.get(key);
-        const args = typeof data.item.arguments === 'string' ? data.item.arguments : '';
-        if (existing) {
-          if (!existing.name && data.item.name) existing.name = String(data.item.name);
-          if (args) existing.arguments = args;
-        } else {
+    await readSseEvents(
+      response.body,
+      (eventName, rawData) => {
+        const trimmed = rawData.trim();
+        if (!trimmed || trimmed === '[DONE]') return;
+        let data: any;
+        try {
+          data = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        if (eventName === 'error' || data.type === 'error' || data.type === 'response.failed') {
+          const msg = data?.response?.error?.message || data?.error?.message || data?.message || '未知错误';
+          throw classifySseErrorEvent(msg, attempt.isPartialEmitted());
+        }
+        if (data.type === 'response.output_text.delta' && typeof data.delta === 'string') {
+          text += data.delta;
+          options.onTextDelta?.(data.delta);
+        } else if (data.type === 'response.reasoning_summary_text.delta' && typeof data.delta === 'string') {
+          reasoning += data.delta;
+          options.onReasoningDelta?.(data.delta);
+        } else if (data.type === 'response.output_item.added' && data.item?.type === 'function_call') {
+          const key = String(data.item.id || data.item.call_id || calls.size);
           calls.set(key, {
             id: String(data.item.call_id || data.item.id || `call_${calls.size + 1}`),
             name: String(data.item.name || ''),
-            arguments: args,
+            arguments: typeof data.item.arguments === 'string' ? data.item.arguments : '',
           });
-        }
-      } else if (data.type === 'response.incomplete') {
-        const resp = data.response || {};
-        finishReason = String(resp.incomplete_details?.reason || 'length');
-        const parsedUsage = normalizeResponsesUsage(resp.usage);
-        if (parsedUsage) usage = parsedUsage;
-      } else if (data.type === 'response.completed') {
-        const resp = data.response || {};
-        if (resp.status === 'incomplete') {
+        } else if (data.type === 'response.function_call_arguments.delta' && typeof data.delta === 'string') {
+          const key = String(data.item_id || '');
+          const slot = calls.get(key);
+          if (slot) slot.arguments += data.delta;
+        } else if (data.type === 'response.function_call_arguments.done' && typeof data.arguments === 'string') {
+          const key = String(data.item_id || '');
+          const slot = calls.get(key);
+          if (slot && data.arguments) slot.arguments = data.arguments;
+        } else if (data.type === 'response.output_item.done' && data.item?.type === 'function_call') {
+          const key = String(data.item.id || data.item.call_id || calls.size);
+          const existing = calls.get(key);
+          const args = typeof data.item.arguments === 'string' ? data.item.arguments : '';
+          if (existing) {
+            if (!existing.name && data.item.name) existing.name = String(data.item.name);
+            if (args) existing.arguments = args;
+          } else {
+            calls.set(key, {
+              id: String(data.item.call_id || data.item.id || `call_${calls.size + 1}`),
+              name: String(data.item.name || ''),
+              arguments: args,
+            });
+          }
+        } else if (data.type === 'response.incomplete') {
+          const resp = data.response || {};
           finishReason = String(resp.incomplete_details?.reason || 'length');
+          const parsedUsage = normalizeResponsesUsage(resp.usage);
+          if (parsedUsage) usage = parsedUsage;
+        } else if (data.type === 'response.completed') {
+          const resp = data.response || {};
+          if (resp.status === 'incomplete') {
+            finishReason = String(resp.incomplete_details?.reason || 'length');
+          }
+          const parsedUsage = normalizeResponsesUsage(resp.usage);
+          if (parsedUsage) usage = parsedUsage;
         }
-        const parsedUsage = normalizeResponsesUsage(resp.usage);
-        if (parsedUsage) usage = parsedUsage;
-      }
-    });
+      },
+      attempt,
+    );
   }
 
   const toolCalls = [...calls.values()]
@@ -1152,13 +1259,94 @@ async function runOpenAiResponses(options: LlmStreamOptions): Promise<LlmStepRes
   return { text, reasoning, toolCalls, finishReason, usage };
 }
 
-/** 统一入口：按 endpoint.api 分派对应流式协议 */
+/** 统一入口：按 endpoint.api 分派对应流式协议，内置瞬时错误指数退避重试与双阶段超时保护 */
 export async function streamLlmStep(options: LlmStreamOptions): Promise<LlmStepResult> {
-  if (options.endpoint.api === 'anthropic-messages') {
-    return runAnthropicMessages(options);
+  const maxRetries = Math.max(0, Math.round(options.maxRetries ?? DEFAULT_MAX_RETRIES));
+  const baseDelayMs = Math.max(1, Math.round(options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS));
+  const firstByteTimeoutMs = options.firstByteTimeoutMs ?? DEFAULT_FIRST_BYTE_TIMEOUT_MS;
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+
+  for (let attemptIndex = 0; ; attemptIndex += 1) {
+    if (options.signal?.aborted) {
+      throw new LlmStreamError('aborted', '已取消', { retryable: false });
+    }
+
+    const attemptController = new AbortController();
+    let idleTimedOut = false;
+    let timeoutLabel = '';
+    let partialEmitted = false;
+
+    const onUserAbort = () => attemptController.abort();
+    options.signal?.addEventListener('abort', onUserAbort, { once: true });
+
+    const attempt: AttemptContext = {
+      signal: attemptController.signal,
+      firstByteTimeoutMs,
+      idleTimeoutMs,
+      markIdleTimedOut: (label: string) => {
+        idleTimedOut = true;
+        timeoutLabel = label;
+        attemptController.abort();
+      },
+      isPartialEmitted: () => partialEmitted,
+    };
+
+    const wrappedOptions: LlmStreamOptions = {
+      ...options,
+      signal: attemptController.signal,
+      onTextDelta: options.onTextDelta
+        ? (delta) => {
+            if (delta) partialEmitted = true;
+            options.onTextDelta?.(delta);
+          }
+        : undefined,
+      onReasoningDelta: options.onReasoningDelta
+        ? (delta) => {
+            if (delta) partialEmitted = true;
+            options.onReasoningDelta?.(delta);
+          }
+        : undefined,
+    };
+
+    try {
+      if (options.endpoint.api === 'anthropic-messages') {
+        return await runAnthropicMessages(wrappedOptions, attempt);
+      }
+      if (options.endpoint.api === 'openai-responses') {
+        return await runOpenAiResponses(wrappedOptions, attempt);
+      }
+      return await runOpenAiCompletions(wrappedOptions, attempt);
+    } catch (error) {
+      const classified = classifyRuntimeStreamError(error, {
+        userAborted: Boolean(options.signal?.aborted),
+        idleTimedOut,
+        partialEmitted,
+        timeoutLabel,
+      });
+
+      const canRetry =
+        classified.retryable
+        && !classified.partialEmitted
+        && attemptIndex < maxRetries
+        && !options.signal?.aborted;
+
+      if (!canRetry) {
+        throw classified;
+      }
+
+      const jitter = 0.85 + Math.random() * 0.3;
+      const expDelay = Math.min(15_000, Math.round(baseDelayMs * (2 ** attemptIndex) * jitter));
+      const delayMs = classified.retryAfterMs ?? expDelay;
+      options.onRetry?.({
+        attempt: attemptIndex + 1,
+        maxRetries,
+        delayMs,
+        code: classified.code,
+        reason: classified.message,
+      });
+      await sleepWithAbort(delayMs, options.signal);
+    } finally {
+      options.signal?.removeEventListener('abort', onUserAbort);
+    }
   }
-  if (options.endpoint.api === 'openai-responses') {
-    return runOpenAiResponses(options);
-  }
-  return runOpenAiCompletions(options);
 }

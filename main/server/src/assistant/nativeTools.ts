@@ -78,7 +78,7 @@ const execFileAsync = promisify(execFile);
 export interface NativeToolResult {
   ok: boolean;
   text: string;
-  images?: Array<{ mimeType: string; dataBase64: string }>;
+  images?: Array<{ mimeType: string; dataBase64: string; path?: string }>;
 }
 
 export interface NativeToolContext {
@@ -189,7 +189,13 @@ function imageMimeOf(rel: string): string | null {
   return IMAGE_MIME[ext] || null;
 }
 
-function readImagePayload(abs: string, mimeType: string, label: string, supportsImage?: boolean): NativeToolResult {
+function readImagePayload(
+  abs: string,
+  mimeType: string,
+  label: string,
+  supportsImage?: boolean,
+  vaultRelPath?: string,
+): NativeToolResult {
   const stat = fs.statSync(abs);
   if (stat.size > MAX_INLINE_IMAGE_BYTES) {
     return {
@@ -207,7 +213,7 @@ function readImagePayload(abs: string, mimeType: string, label: string, supports
   return {
     ok: true,
     text: `已加载图片：${label}（${mimeType}，${Math.round(stat.size / 1024)} KB）。请直接查看附带的图像内容。`,
-    images: [{ mimeType, dataBase64 }],
+    images: [{ mimeType, dataBase64, ...(vaultRelPath ? { path: vaultRelPath } : {}) }],
   };
 }
 
@@ -717,7 +723,7 @@ function buildAllTools(): NativeToolSpec[] {
           return { ok: false, text: `文件不存在：${rel}` };
         }
         const imgMime = imageMimeOf(rel);
-        if (imgMime) return readImagePayload(abs, imgMime, rel, ctx.supportsImage);
+        if (imgMime) return readImagePayload(abs, imgMime, rel, ctx.supportsImage, rel);
         if (rel.toLowerCase().endsWith('.md') || rel.toLowerCase().endsWith('.txt')) {
           return { ok: true, text: clipText(fs.readFileSync(abs, 'utf8')) };
         }
@@ -901,7 +907,7 @@ function buildAllTools(): NativeToolSpec[] {
           return { ok: false, text: `文件不存在：${rel}` };
         }
         const imgMime = imageMimeOf(rel);
-        if (imgMime) return readImagePayload(abs, imgMime, rel, ctx.supportsImage);
+        if (imgMime) return readImagePayload(abs, imgMime, rel, ctx.supportsImage, rel);
         try {
           const { convertCapability, extractInboxText } = await import('../pipeline/inboxConvert.js');
           if (convertCapability(rel) === 'video') {

@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { safeJoin } from '../lib/vault.js';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/tokenLimits.js';
-import { compactMessagesIfNeeded, estimateTextTokens } from './contextCompaction.js';
+import { compactMessagesIfNeeded, estimateMessagesTokens, estimateTextTokens } from './contextCompaction.js';
 import {
+  LlmStreamError,
   streamLlmStep,
   type LlmContentBlock,
   type LlmMessage,
+  type LlmStepResult,
 } from './llmStream.js';
 import {
   getNativeRuntimeSettings,
@@ -245,9 +247,17 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
     }
   };
 
+  const retryLabelOf = (code: string): string => {
+    if (code === 'rate_limit') return '接口限流';
+    if (code === 'server_error') return '模型服务繁忙';
+    if (code === 'idle_timeout') return '响应超时';
+    return '网络抖动';
+  };
+
   const done = (async (): Promise<{ ok: boolean; error?: string }> => {
     let messages = buildInitialMessages(options, endpoint.supportsImage);
     let stopReason = 'stop';
+    let calibrationFactor = 1;
     const persistTranscript = (): void => {
       if (!options.onTranscript) return;
       try {
@@ -265,13 +275,16 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
 
         emitSafe(options.onEvent, { kind: 'status', text: step === 1 ? '思考中' : `第 ${step} 步` });
 
-        // 长任务按需上下文压缩
+        // 长任务按需上下文压缩（引入上一步真实 usage 校准系数 + 输出预留）
         const compacted = await compactMessagesIfNeeded({
           messages,
           endpoint,
           contextWindow,
           thresholdRatio: settings.compactionThreshold,
           reserveTokens: toolsReserveTokens,
+          outputReserveTokens: maxOutputTokens,
+          calibrationFactor,
+          onUsage: (usage) => emitSafe(options.onEvent, { kind: 'usage', usage }),
           signal: controller.signal,
         });
         if (compacted.compacted) {
@@ -281,43 +294,105 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           emitSafe(options.onEvent, { kind: 'status', text: '已自动整理较早上下文' });
         }
 
-        let reasoningStarted = false;
-        let reasoningStartAt = 0;
-        let textStarted = false;
+        let result!: LlmStepResult;
+        let overflowRetried = false;
+        let rawEstimatedPrompt = 0;
 
-        const result = await streamLlmStep({
-          endpoint,
-          messages,
-          tools: registry.definitions,
-          maxTokens: maxOutputTokens,
-          cacheKey: `engram:${options.key}`,
-          signal: controller.signal,
-          onReasoningDelta: (delta) => {
-            if (!reasoningStarted) {
-              reasoningStarted = true;
-              reasoningStartAt = Date.now();
-              emitSafe(options.onEvent, { kind: 'reasoning-start' });
-            }
-            emitSafe(options.onEvent, { kind: 'reasoning-delta', text: delta });
-          },
-          onTextDelta: (delta) => {
+        for (;;) {
+          let reasoningStarted = false;
+          let reasoningStartAt = 0;
+          let textStarted = false;
+          rawEstimatedPrompt = estimateMessagesTokens(messages) + toolsReserveTokens;
+
+          try {
+            result = await streamLlmStep({
+              endpoint,
+              messages,
+              tools: registry.definitions,
+              maxTokens: maxOutputTokens,
+              cacheKey: `engram:${options.key}`,
+              signal: controller.signal,
+              onRetry: (info) => {
+                const secs = Math.max(1, Math.round(info.delayMs / 1000));
+                emitSafe(options.onEvent, {
+                  kind: 'status',
+                  text: `${retryLabelOf(info.code)}，${secs} 秒后重试（第 ${info.attempt}/${info.maxRetries} 次）`,
+                });
+              },
+              onReasoningDelta: (delta) => {
+                if (!reasoningStarted) {
+                  reasoningStarted = true;
+                  reasoningStartAt = Date.now();
+                  emitSafe(options.onEvent, { kind: 'reasoning-start' });
+                }
+                emitSafe(options.onEvent, { kind: 'reasoning-delta', text: delta });
+              },
+              onTextDelta: (delta) => {
+                if (reasoningStarted) {
+                  emitSafe(options.onEvent, { kind: 'reasoning-end', ms: Math.max(0, Date.now() - reasoningStartAt) });
+                  reasoningStarted = false;
+                }
+                textStarted = true;
+                emitSafe(options.onEvent, { kind: 'text-delta', text: delta });
+              },
+            });
+
             if (reasoningStarted) {
               emitSafe(options.onEvent, { kind: 'reasoning-end', ms: Math.max(0, Date.now() - reasoningStartAt) });
-              reasoningStarted = false;
             }
-            textStarted = true;
-            emitSafe(options.onEvent, { kind: 'text-delta', text: delta });
-          },
-        });
+            if (textStarted) {
+              emitSafe(options.onEvent, { kind: 'text-end' });
+            }
+            break;
+          } catch (stepErr) {
+            if (reasoningStarted) {
+              emitSafe(options.onEvent, { kind: 'reasoning-end', ms: Math.max(0, Date.now() - reasoningStartAt) });
+            }
+            if (textStarted) {
+              emitSafe(options.onEvent, { kind: 'text-end' });
+            }
+            // 上下文超长 400/413 且本步未输出任何内容时，自动强制压缩并原地重试一次
+            if (
+              stepErr instanceof LlmStreamError
+              && stepErr.code === 'context_overflow'
+              && !stepErr.partialEmitted
+              && !overflowRetried
+              && !controller.signal.aborted
+            ) {
+              overflowRetried = true;
+              emitSafe(options.onEvent, { kind: 'status', text: '上下文超出模型窗口，正在自动压缩后重试' });
+              const recovered = await compactMessagesIfNeeded({
+                messages,
+                endpoint,
+                contextWindow,
+                thresholdRatio: settings.compactionThreshold,
+                reserveTokens: toolsReserveTokens,
+                outputReserveTokens: maxOutputTokens,
+                calibrationFactor: Math.max(calibrationFactor, 1.35),
+                force: true,
+                onUsage: (usage) => emitSafe(options.onEvent, { kind: 'usage', usage }),
+                signal: controller.signal,
+              });
+              if (recovered.compacted) {
+                messages = recovered.messages;
+                persistTranscript();
+                continue;
+              }
+            }
+            throw stepErr;
+          }
+        }
 
-        if (reasoningStarted) {
-          emitSafe(options.onEvent, { kind: 'reasoning-end', ms: Math.max(0, Date.now() - reasoningStartAt) });
-        }
-        if (textStarted) {
-          emitSafe(options.onEvent, { kind: 'text-end' });
-        }
         if (result.usage) {
           emitSafe(options.onEvent, { kind: 'usage', usage: result.usage });
+          const actualPrompt =
+            result.usage.inputTokens
+            + (result.usage.cacheReadTokens ?? 0)
+            + (result.usage.cacheWriteTokens ?? 0);
+          if (actualPrompt > 500 && rawEstimatedPrompt > 500) {
+            const ratio = actualPrompt / rawEstimatedPrompt;
+            calibrationFactor = Math.min(2.0, Math.max(0.6, ratio));
+          }
         }
 
         messages.push({

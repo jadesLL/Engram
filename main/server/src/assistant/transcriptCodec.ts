@@ -100,11 +100,23 @@ export function sanitizeTranscriptForStorage(messages: LlmMessage[]): LlmMessage
       content: msg.content,
       ...(msg.isError ? { isError: true } : {}),
     };
-    const keptImages = (msg.images || []).filter(
-      (img) => typeof img.dataBase64 === 'string' && img.dataBase64.length <= MAX_STORED_INLINE_IMAGE_CHARS,
-    );
-    if (keptImages.length) {
-      tool.images = keptImages.map((img) => ({ mimeType: img.mimeType, dataBase64: img.dataBase64 }));
+    const storedImages: Array<{ mimeType: string; dataBase64: string; path?: string }> = [];
+    let droppedImages = 0;
+    for (const img of msg.images || []) {
+      if (img.path) {
+        // 带 vault 路径的工具图片只存路径，不把 base64 写进 SQLite，下一轮读回同一文件保持字节一致
+        storedImages.push({ mimeType: img.mimeType, dataBase64: '', path: img.path });
+      } else if (typeof img.dataBase64 === 'string' && img.dataBase64.length <= MAX_STORED_INLINE_IMAGE_CHARS) {
+        storedImages.push({ mimeType: img.mimeType, dataBase64: img.dataBase64 });
+      } else {
+        droppedImages += 1;
+      }
+    }
+    if (storedImages.length) {
+      tool.images = storedImages;
+    }
+    if (droppedImages > 0 && !tool.content.includes('跨轮回放已省略')) {
+      tool.content = `${tool.content}\n[此前工具返回的 ${droppedImages} 张图片体积过大，跨轮回放已省略]`;
     }
     out.push(tool);
   }
@@ -202,15 +214,29 @@ export function hydrateTranscript(raw: unknown): LlmMessage[] {
       };
       if (msg.isError === true) tool.isError = true;
       if (Array.isArray(msg.images)) {
-        const images = msg.images.filter(
-          (img: any) =>
-            img &&
-            typeof img.mimeType === 'string' &&
-            typeof img.dataBase64 === 'string' &&
-            img.dataBase64,
-        );
+        const images: Array<{ mimeType: string; dataBase64: string; path?: string }> = [];
+        let unreadable = 0;
+        for (const img of msg.images) {
+          if (!img || typeof img.mimeType !== 'string') continue;
+          const imgPath = typeof img.path === 'string' && img.path ? img.path : '';
+          if (typeof img.dataBase64 === 'string' && img.dataBase64) {
+            images.push({ mimeType: img.mimeType, dataBase64: img.dataBase64, ...(imgPath ? { path: imgPath } : {}) });
+            continue;
+          }
+          if (imgPath) {
+            const restored = readVaultImageBase64(imgPath);
+            if (restored) {
+              images.push({ mimeType: img.mimeType, dataBase64: restored, path: imgPath });
+            } else {
+              unreadable += 1;
+            }
+          }
+        }
         if (images.length) {
-          tool.images = images.map((img: any) => ({ mimeType: img.mimeType, dataBase64: img.dataBase64 }));
+          tool.images = images;
+        }
+        if (unreadable > 0 && !tool.content.includes('已不可读取')) {
+          tool.content = `${tool.content}\n[此前工具返回的 ${unreadable} 张图片已不可读取]`;
         }
       }
       out.push(tool);

@@ -1,5 +1,6 @@
 import { streamLlmStep, type LlmMessage } from './llmStream.js';
 import type { ResolvedAgentEndpoint } from './nativeConfig.js';
+import type { UsageStep } from './usage.js';
 
 /**
  * 面向个人知识库场景的缓存友好两级上下文压缩。
@@ -66,15 +67,19 @@ const KEEP_RECENT_MESSAGES = 8;
 export const HYSTERESIS_TARGET_RATIO = 0.55;
 
 /** 一级裁剪：折叠较早轮次的超大工具输出与已读过的旧图片载荷 */
-export function pruneOldToolOutputs(messages: LlmMessage[], keepRecent = KEEP_RECENT_MESSAGES): LlmMessage[] {
+export function pruneOldToolOutputs(
+  messages: LlmMessage[],
+  keepRecent = KEEP_RECENT_MESSAGES,
+  charLimit = OLD_TOOL_RESULT_CHAR_LIMIT,
+): LlmMessage[] {
   const cutoff = Math.max(0, messages.length - keepRecent);
   let anyChanged = false;
   const next = messages.map((msg, idx) => {
     if (idx >= cutoff || msg.role !== 'tool') return msg;
     let changed = false;
     let content = msg.content;
-    if (content.length > OLD_TOOL_RESULT_CHAR_LIMIT) {
-      content = `${content.slice(0, OLD_TOOL_RESULT_CHAR_LIMIT)}\n\n…[较早步骤的工具输出已折叠，原长 ${msg.content.length} 字；如需原文可重新读取]`;
+    if (content.length > charLimit) {
+      content = `${content.slice(0, charLimit)}\n\n…[较早步骤的工具输出已折叠，原长 ${msg.content.length} 字；如需原文可重新读取]`;
       changed = true;
     }
     const dropImages = Boolean(msg.images && msg.images.length > 0);
@@ -121,19 +126,38 @@ export async function compactMessagesIfNeeded(options: {
   thresholdRatio: number;
   /** 工具定义等固定前缀占用的 prompt token 预留（同样计入模型窗口） */
   reserveTokens?: number;
+  /** 输出 token 预留（钳位到窗口 20% 且不超过 16K，防止高阈值 + 大 maxOutputTokens 挤压可用上下文） */
+  outputReserveTokens?: number;
+  /** 基于上一步真实 provider usage 校准的估算系数（[0.6, 2.0]，默认 1） */
+  calibrationFactor?: number;
+  /** 收到 provider 上下文溢出错误时强制执行压缩 */
+  force?: boolean;
+  /** 报告二级摘要自身消耗的模型用量 */
+  onUsage?: (usage: UsageStep) => void;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 }): Promise<{ messages: LlmMessage[]; compacted: boolean; stage: CompactionStage }> {
-  const budget = Math.max(8000, Math.round(options.contextWindow * options.thresholdRatio));
+  const clampedOutputReserve = Math.min(
+    Math.max(0, Math.round(options.outputReserveTokens || 0)),
+    Math.round(options.contextWindow * 0.2),
+    16_384,
+  );
+  const effectiveWindow = Math.max(8000, options.contextWindow - clampedOutputReserve);
+  const budget = Math.max(8000, Math.min(Math.round(options.contextWindow * options.thresholdRatio), effectiveWindow));
   const reserve = Math.max(0, Math.round(options.reserveTokens || 0));
-  if (estimateMessagesTokens(options.messages) + reserve <= budget) {
+  const calibration = Number.isFinite(options.calibrationFactor)
+    ? Math.min(2.0, Math.max(0.6, Number(options.calibrationFactor)))
+    : 1;
+  const estimateTotal = (msgs: LlmMessage[]) => Math.round(estimateMessagesTokens(msgs) * calibration) + reserve;
+
+  if (!options.force && estimateTotal(options.messages) <= budget) {
     return { messages: options.messages, compacted: false, stage: 'none' };
   }
 
   const targetBudget = Math.max(6000, Math.round(budget * HYSTERESIS_TARGET_RATIO));
-  const pruned = pruneOldToolOutputs(options.messages);
-  const prunedChanged = pruned !== options.messages;
-  if (estimateMessagesTokens(pruned) + reserve <= targetBudget) {
+  let pruned = pruneOldToolOutputs(options.messages);
+  let prunedChanged = pruned !== options.messages;
+  if (!options.force && estimateTotal(pruned) <= targetBudget) {
     return {
       messages: pruned,
       compacted: prunedChanged,
@@ -141,13 +165,26 @@ export async function compactMessagesIfNeeded(options: {
     };
   }
 
-  // 至少保留 system（索引 0）、初始 user 任务（索引 1）和尾部当前工具批次
+  // 少条数但单条工具结果/图片极大时（≤8 条），收缩保留窗口再裁一轮，避免直接跳过压缩导致超窗崩溃
   if (pruned.length <= 8) {
-    return {
-      messages: pruned,
-      compacted: prunedChanged,
-      stage: prunedChanged ? 'pruned' : 'none',
-    };
+    const tighter = pruneOldToolOutputs(pruned, 2, OLD_TOOL_RESULT_CHAR_LIMIT);
+    if (tighter !== pruned) {
+      pruned = tighter;
+      prunedChanged = true;
+    }
+    if (!options.force && estimateTotal(pruned) <= targetBudget) {
+      return { messages: pruned, compacted: prunedChanged, stage: prunedChanged ? 'pruned' : 'none' };
+    }
+    if (options.force || estimateTotal(pruned) > budget) {
+      const aggressive = pruneOldToolOutputs(pruned, 1, 800);
+      if (aggressive !== pruned) {
+        pruned = aggressive;
+        prunedChanged = true;
+      }
+      if (!options.force && estimateTotal(pruned) <= targetBudget) {
+        return { messages: pruned, compacted: prunedChanged, stage: prunedChanged ? 'pruned' : 'none' };
+      }
+    }
   }
 
   const headCount = pruned[0]?.role === 'system' ? 2 : 1;
@@ -173,7 +210,7 @@ export async function compactMessagesIfNeeded(options: {
       break;
     }
   }
-  if (tailStart <= headCount) {
+  if (tailStart <= headCount || (!options.force && pruned.length <= 8 && tailStart - headCount < 2)) {
     return {
       messages: pruned,
       compacted: prunedChanged,
@@ -199,9 +236,13 @@ export async function compactMessagesIfNeeded(options: {
       ],
       maxTokens: 1500,
       temperature: 0.1,
+      maxRetries: 1,
       signal: options.signal,
       fetchImpl: options.fetchImpl,
     });
+    if (summaryResult.usage) {
+      options.onUsage?.(summaryResult.usage);
+    }
 
     const summary = summaryResult.text.trim();
     if (!summary) {

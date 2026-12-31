@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { shouldSendOpenAiCacheKey, streamLlmStep } from './llmStream.js';
+import { LlmStreamError, shouldSendOpenAiCacheKey, streamLlmStep } from './llmStream.js';
 import {
   executeWebFetch,
   executeWebSearch,
@@ -780,6 +780,7 @@ test('llmStream (Anthropic)：合并连续 user、保留思考 signature 回传�
   await assert.rejects(
     () => streamLlmStep({
       endpoint,
+      maxRetries: 0,
       messages: [{ role: 'user', content: 'hi' }],
       fetchImpl: async () => sseResponse([
         'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}\n\n',
@@ -843,6 +844,7 @@ test('llmStream (Responses)：支持多工具插图顺延、reasoning.effort、f
   await assert.rejects(
     () => streamLlmStep({
       endpoint,
+      maxRetries: 0,
       messages: [{ role: 'user', content: 'hi' }],
       fetchImpl: async () => sseResponse([
         'data: {"type":"response.failed","response":{"error":{"message":"server_error_from_stream"}}}\n\n',
@@ -919,4 +921,168 @@ test('webTools SSRF 与 OOM 加固：拦截 IPv4-mapped IPv6/DNS 解析私网/30
   assert.equal(cancelled, true, '超出 FETCH_MAX_BYTES 必须立刻 cancel 流，防止大响应 OOM');
   assert.ok(chunksPushed <= 8, `应在前几个分块就断流，实际拉取了 ${chunksPushed} 块`);
   assert.equal(bigOutcome.truncated, true);
+});
+
+test('llmStream 容错重试：429 / 503 退避重试成功；已输出正文后中途断流绝不盲目重发；400 上下文溢出准确归类', async () => {
+  const endpoint: ResolvedAgentEndpoint = {
+    provider: 'openai',
+    providerLabel: 'OpenAI',
+    model: 'gpt-4.1',
+    api: 'openai-completions',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'sk-retry',
+    contextWindow: 128000,
+    supportsImage: true,
+  };
+
+  // 1. 连续 429 与 503 后第 3 次成功，且触发 onRetry 回调
+  let attempts = 0;
+  const retries: string[] = [];
+  const recovered = await streamLlmStep({
+    endpoint,
+    messages: [{ role: 'user', content: '重试测试' }],
+    retryBaseDelayMs: 2,
+    maxRetries: 3,
+    onRetry: (info) => retries.push(`${info.code}#${info.attempt}`),
+    fetchImpl: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Too Many Requests' } }), { status: 429 });
+      }
+      if (attempts === 2) {
+        return new Response(JSON.stringify({ error: { message: 'Service Unavailable' } }), { status: 503 });
+      }
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"恢复成功"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    },
+  });
+  assert.equal(attempts, 3);
+  assert.deepEqual(retries, ['rate_limit#1', 'server_error#2']);
+  assert.equal(recovered.text, '恢复成功');
+
+  // 2. 流空闲超时（idleTimeoutMs）触发 idle_timeout 并自动重试恢复
+  let idleAttempt = 0;
+  const idleRecovered = await streamLlmStep({
+    endpoint,
+    messages: [{ role: 'user', content: '空闲超时恢复' }],
+    idleTimeoutMs: 40,
+    retryBaseDelayMs: 2,
+    maxRetries: 2,
+    fetchImpl: async () => {
+      idleAttempt += 1;
+      if (idleAttempt === 1) {
+        const stalled = new ReadableStream<Uint8Array>({
+          start() {
+            /* 永不推送数据，触发空闲超时 */
+          },
+        });
+        return new Response(stalled, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"超时重试成功"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    },
+  });
+  assert.equal(idleAttempt, 2);
+  assert.equal(idleRecovered.text, '超时重试成功');
+
+  // 3. 已吐出正文片段后流中途断流，绝不重复发请求导致正文翻倍
+  let partialAttempt = 0;
+  const deltas: string[] = [];
+  await assert.rejects(
+    () => streamLlmStep({
+      endpoint,
+      messages: [{ role: 'user', content: '中途断流' }],
+      retryBaseDelayMs: 2,
+      maxRetries: 3,
+      onTextDelta: (d) => deltas.push(d),
+      fetchImpl: async () => {
+        partialAttempt += 1;
+        const encoder = new TextEncoder();
+        let step = 0;
+        const broken = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            step += 1;
+            if (step === 1) {
+              controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"半截"}}]}\n\n'));
+              return;
+            }
+            controller.error(new Error('socket hang up'));
+          },
+        });
+        return new Response(broken, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      },
+    }),
+    (err: any) => err instanceof LlmStreamError && err.code === 'network_error' && err.partialEmitted === true,
+  );
+  assert.equal(partialAttempt, 1, '已输出正文后不得自动重试');
+  assert.deepEqual(deltas, ['半截']);
+
+  // 4. 400 上下文超长归类为 context_overflow（不可直接原样重试，交给上层压缩自愈）
+  let overflowAttempt = 0;
+  await assert.rejects(
+    () => streamLlmStep({
+      endpoint,
+      messages: [{ role: 'user', content: '超长' }],
+      retryBaseDelayMs: 2,
+      maxRetries: 3,
+      fetchImpl: async () => {
+        overflowAttempt += 1;
+        return new Response(
+          JSON.stringify({ error: { message: 'This model maximum context length is 128000 tokens.' } }),
+          { status: 400 },
+        );
+      },
+    }),
+    (err: any) => err instanceof LlmStreamError && err.code === 'context_overflow' && err.retryable === false,
+  );
+  assert.equal(overflowAttempt, 1);
+});
+
+test('contextCompaction：真实 usage 校准、少条数超大工具输出降载、强制溢出压缩与摘要用量上报', async () => {
+  const endpoint: ResolvedAgentEndpoint = {
+    provider: 'deepseek-official',
+    providerLabel: 'DeepSeek',
+    model: 'deepseek-chat',
+    api: 'openai-completions',
+    baseUrl: 'https://api.deepseek.com',
+    apiKey: 'sk-compact',
+    contextWindow: 20_000,
+    supportsImage: false,
+  };
+
+  // 少条数（仅 6 条）但含超大工具输出：旧实现 pruned.length <= 8 会直接跳过，新实现能折叠并压缩
+  const hugeToolOutput = '原始资料正文段落。'.repeat(2500);
+  let reportedUsage: any = null;
+  const msgs = [
+    { role: 'system' as const, content: '系统提示' },
+    { role: 'user' as const, content: '请综合分析这几份长文档' },
+    { role: 'assistant' as const, content: '', toolCalls: [{ id: 't1', name: 'files_read', arguments: '{}' }] },
+    { role: 'tool' as const, toolCallId: 't1', toolName: 'files_read', content: hugeToolOutput },
+    { role: 'assistant' as const, content: '', toolCalls: [{ id: 't2', name: 'files_read', arguments: '{}' }] },
+    { role: 'tool' as const, toolCallId: 't2', toolName: 'files_read', content: hugeToolOutput },
+  ];
+
+  const forced = await compactMessagesIfNeeded({
+    messages: msgs,
+    endpoint,
+    contextWindow: 20_000,
+    thresholdRatio: 0.75,
+    outputReserveTokens: 4000,
+    calibrationFactor: 1.5,
+    force: true,
+    onUsage: (u) => { reportedUsage = u; },
+    fetchImpl: async () => sseResponse([
+      'data: {"choices":[{"delta":{"content":"已读取两份长文档关键结论"},"finish_reason":"stop"}],"usage":{"prompt_tokens":500,"completion_tokens":40,"total_tokens":540}}\n\n',
+      'data: [DONE]\n\n',
+    ]),
+  });
+
+  assert.equal(forced.compacted, true);
+  assert.equal(forced.stage, 'summarized');
+  assert.ok(reportedUsage && reportedUsage.totalTokens === 540, '二级摘要产生的用量必须通过 onUsage 上报');
+  assert.ok(forced.messages.some((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('已读取两份长文档关键结论')));
 });
