@@ -243,6 +243,7 @@ test('nativeConfig 与 nativeTools：只读权限模式剥离写工具，旧 DSH
     const ro = resolveNativeToolRegistry();
     assert.equal(ro.definitions.some((d) => d.name === 'knowledge_search'), true);
     assert.equal(ro.definitions.some((d) => d.name === 'pages_write'), false, '只读模式不得注册写工具');
+    assert.equal(ro.definitions.some((d) => d.name === 'inbox_convert'), false, '只读模式不得注册会写产物的分块转换工具');
 
     setAgentConfig({ permissionMode: 'danger-full-access' });
     const rw = resolveNativeToolRegistry();

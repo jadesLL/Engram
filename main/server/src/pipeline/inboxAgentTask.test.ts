@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 /**
- * 收集箱统一提炼交给内置 Agent 的任务文本：
- * 全部使用原生进程内工具（`inbox_read` / `inbox_video_extract` / `inbox_write`），
- * 内置 Skill 由 `prompts.ts` 自动注入，不再引用旧的 `engram inbox convert` 独立通道。
+ * 收集箱提炼交给内置 Agent 的任务文本：
+ * 小文件用原生进程内工具（`inbox_read` / `inbox_video_extract` / `inbox_write`）直读直写，
+ * 大文件先调 `inbox_convert` 走服务端分块转换再读产物汇报（不把整份原件读进对话）。
  */
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-inbox-agent-task-'));
@@ -39,15 +39,56 @@ function plant(name: string, content: string | Buffer = '正文'): string {
   return rel;
 }
 
-test('文档/表格格式：指引调用原生 inbox_read（支持分段）与 inbox_write，不走独立转换模式且不入库', () => {
+test('小文档/表格：指引调用原生 inbox_read（支持分段）与 inbox_write，并提示过长时可改用 inbox_convert', () => {
   const rel = plant('业绩表.xlsx', Buffer.from('fake xlsx'));
   const message = inboxAgentTaskMessage(rel);
   assert.match(message, /inbox_read/);
   assert.match(message, /inbox_write/);
   assert.match(message, /inbox-semantic-to-md/);
-  assert.doesNotMatch(message, /engram inbox convert|inbox_convert/, '不应再回退到旧的服务端独立转换通道');
+  assert.match(message, /改用 `inbox_convert`/, '小文件直读发现正文过长时仍可退回服务端分块转换');
   assert.match(message, /要.?点总结|3–5 条/);
   assert.match(message, /不要入库/);
+});
+
+test('大文件（≥64KB 的可转换文档）：先走服务端分块转换 inbox_convert，不把原件整份读进对话', () => {
+  const rel = plant('年度台账.xlsx', Buffer.alloc(70 * 1024, 'A'));
+  const message = inboxAgentTaskMessage(rel);
+  assert.match(message, /先调用 `inbox_convert`/);
+  assert.match(message, /不要用 inbox_read 把原件整份读进对话/);
+  assert.match(message, /要点摘要/);
+  assert.match(message, /不要再用 inbox_read 把整份转换产物读进对话/);
+  assert.match(message, /inbox-semantic-to-md/);
+  assert.match(message, /3–5 条要点/);
+  assert.match(message, /不要入库/);
+  assert.doesNotMatch(message, /先调用 `inbox_read`/, '大文件不应再让 Agent 从 inbox_read 开始整份读入');
+});
+
+test('buildNativePromptBundle：大文件不再重复注入整份 Skill，小文件仍注入；systemPrompt 保持静态', async () => {
+  const { buildNativePromptBundle } = await import('../assistant/prompts.js');
+  const large = plant('大表.xlsx', Buffer.alloc(70 * 1024, 'A'));
+  const largeBundle = buildNativePromptBundle('请提炼', {
+    inboxDistillPath: large,
+    inboxFiles: [{ path: large, name: '大表.xlsx', source: 'inbox' }],
+  });
+  assert.match(largeBundle.userContent, /本轮收集箱大文件/);
+  assert.equal(largeBundle.userContent.includes('本轮内置 Skill：inbox-semantic-to-md'), false);
+  const small = plant('小表.xlsx', Buffer.from('x'));
+  const smallBundle = buildNativePromptBundle('请提炼', {
+    inboxDistillPath: small,
+    inboxFiles: [{ path: small, name: '小表.xlsx', source: 'inbox' }],
+  });
+  assert.match(smallBundle.userContent, /本轮内置 Skill：inbox-semantic-to-md/);
+  assert.equal(largeBundle.systemPrompt, smallBundle.systemPrompt, 'systemPrompt 必须静态不变');
+});
+
+test('inboxConvertPlan：按格式与 64KB 阈值分流', async () => {
+  const plan = await import('../lib/inboxConvertPlan.js');
+  assert.equal(plan.shouldUseChunkedInboxConvert('收集箱/业绩.xlsx', 64 * 1024 - 1), false);
+  assert.equal(plan.shouldUseChunkedInboxConvert('收集箱/业绩.xlsx', 64 * 1024), true);
+  assert.equal(plan.shouldUseChunkedInboxConvert('收集箱/业绩.xlsx'), false, '拿不到大小时退回小文件直读');
+  assert.equal(plan.shouldUseChunkedInboxConvert('收集箱/现场照片.png', 1024 * 1024), false);
+  assert.equal(plan.shouldUseChunkedInboxConvert('收集箱/产品演示.mp4', 1024 * 1024), false);
+  assert.equal(plan.shouldUseChunkedInboxConvert('收集箱/压缩包.zip', 1024 * 1024), false);
 });
 
 test('图片格式：直接看附带图或 inbox_read 并用 inbox_write 落盘', () => {

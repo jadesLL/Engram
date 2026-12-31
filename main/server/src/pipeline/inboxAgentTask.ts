@@ -8,6 +8,7 @@ import { createSession } from '../assistant/repository.js';
 import { submitMessage } from '../assistant/runner.js';
 import { capabilityHint, convertCapability } from './inboxConvert.js';
 import { agentModelConfigured } from '../assistant/config.js';
+import { shouldUseChunkedInboxConvert } from '../lib/inboxConvertPlan.js';
 
 /**
  * 收集箱统一提炼入口：自动把内置 Skill（inbox-semantic-to-md）与待提炼的原件/链接推送给内置 Agent。
@@ -43,7 +44,8 @@ export function formatSize(size: number): string {
 /**
  * 本轮交给 Agent 的任务文本。
  * 内置 Skill（`inbox-semantic-to-md`）已随本轮 `context.inboxDistillPath` 自动注入提示词，
- * 这里直接指引 Agent 调用原生进程内工具（`inbox_read` / `inbox_video_extract` / `inbox_write`）完成提炼。
+ * 小文件直接指引 Agent 用 `inbox_read` / `inbox_write` 提炼；大文件先调用 `inbox_convert`
+ * 走服务端分块转换（缓存友好、不把整份原件读进对话上下文），再读产物汇报。
  */
 export function inboxAgentTaskMessage(relPath: string): string {
   const name = path.posix.basename(relPath);
@@ -78,9 +80,19 @@ export function inboxAgentTaskMessage(relPath: string): string {
     ].join('\n');
   }
 
+  if (shouldUseChunkedInboxConvert(relPath, size)) {
+    return [
+      `请提炼收集箱里的大文件：${meta}（不要先反问我）：`,
+      `1. 先调用 \`inbox_convert\`（参数 \`path: ${quoted}\`）走服务端分块转换：它会按内置 \`inbox-semantic-to-md\` 规范、用当前内置 Agent 模型把原件整理成 Markdown 产物（留在 \`收集箱/转换结果/\`）；**不要用 inbox_read 把原件整份读进对话，也不要自己重写全文**；`,
+      `2. 转换完成后，工具会返回产物路径与基于转换稿生成的「要点摘要」；请直接依据摘要用 3–5 条要点总结（核心主题、时间范围、关键数字与结论）并列出需要我确认的问题，同时说明产物路径；**不要再用 inbox_read 把整份转换产物读进对话**（仅当我追问细节时再查看）；界面会自动在回复下方附上「一键入库 / 查看原文」结果卡片，不必让我再回收集箱找入口；`,
+      '3. 若 `inbox_convert` 返回截断、格式不支持或失败等可读原因，请原样转告我，不要编造内容；',
+      '4. 产物留在收集箱，不要入库、不要写 Wiki 页面——入库由我在卡片或收集箱界面上确认。',
+    ].join('\n');
+  }
+
   return [
     `请直接提炼收集箱里的原件：${meta}（不要先反问我）：`,
-    `1. 先调用 \`inbox_read\`（参数 \`path: ${quoted}\`）读取原件正文；若提示还有未读内容，请按提示传 \`offset\` 分段读完（大文件不要整份照抄贴在聊天回复里）；`,
+    `1. 先调用 \`inbox_read\`（参数 \`path: ${quoted}\`）读取原件正文；若提示还有未读内容，请按提示传 \`offset\` 分段读完（大文件不要整份照抄贴在聊天回复里）；如果发现内容很长、分段过多，改用 \`inbox_convert\`（参数 \`path: ${quoted}\`）走服务端分块转换后再读产物；`,
     `2. 严格按本轮附带的 \`inbox-semantic-to-md\` 分体裁规范高质量整理（文章/网页保持高保真完整段落与图片引用；杂乱记录/会议/PPT/合同按结构重组；Excel/CSV 完整保留表格明细与关键指标摘要，不漏行、不改数），然后调用 \`inbox_write\`（参数 \`path: ${quoted}\`、\`markdown\`、\`title\`）写入收集箱产物；`,
     '3. 落盘后给我 3–5 条要点总结（核心主题、时间范围、关键数字与结论）和需要我确认的问题；界面会自动在回复下方附上「一键入库 / 查看原文」结果卡片，不必让我再回收集箱找入口；',
     '4. 产物留在收集箱，不要入库、不要写 Wiki 页面——入库由我在卡片或收集箱界面上确认。',

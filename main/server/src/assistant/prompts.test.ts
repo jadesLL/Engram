@@ -137,7 +137,7 @@ test('buildNativePromptBundle：带 inboxDistillPath 时自动注入内置 inbox
   });
   assert.equal(distill.systemPrompt, plain.systemPrompt, 'systemPrompt 必须保持静态以利前缀缓存');
   assert.match(distill.systemPrompt, /inbox_video_extract/);
-  assert.equal(distill.systemPrompt.includes('inbox_convert'), false);
+  assert.match(distill.systemPrompt, /inbox_convert/);
   assert.match(distill.userContent, /本轮内置 Skill：inbox-semantic-to-md/);
   assert.match(distill.userContent, /高保真整理/);
   assert.match(distill.userContent, /表格保真/);

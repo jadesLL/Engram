@@ -85,6 +85,8 @@ export interface NativeToolContext {
   signal?: AbortSignal;
   supportsImage?: boolean;
   endpoint?: ResolvedAgentEndpoint;
+  /** 运行中的工具进度（例如分块转换到第几段），经 status 事件实时展示 */
+  onStatus?: (text: string) => void;
 }
 
 interface NativeToolSpec {
@@ -112,6 +114,66 @@ function cleanRel(value: unknown): string {
 function clipText(text: string, limit = MAX_TOOL_TEXT_CHARS): string {
   if (text.length <= limit) return text;
   return `${text.slice(0, limit)}\n\n…[内容较长已截断，原长 ${text.length} 字]`;
+}
+
+/** 去掉转换稿的 YAML frontmatter，只留正文给摘要模型 */
+function markdownBodyForSummary(raw: string): string {
+  const text = raw.replace(/^\uFEFF/, '');
+  const frontmatter = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(text);
+  return (frontmatter ? text.slice(frontmatter[0].length) : text).trim();
+}
+
+/**
+ * 大文件分块转换后的要点摘要：由当前 Agent 模型基于转换稿生成 3–5 条要点与待确认问题，
+ * 直接随 `inbox_convert` 工具结果返回给 Agent，避免 Agent 再把整份转换稿读进对话上下文。
+ * 失败时退回「目录 + 开头摘录」的确定性摘要，不阻断转换本身。
+ */
+async function summarizeConvertedInboxMarkdown(
+  relPath: string,
+  derivedPath: string,
+  config: { model?: string; baseUrl?: string; api?: string; apiKey?: string } | undefined,
+  signal?: AbortSignal,
+): Promise<string> {
+  let body = '';
+  try {
+    body = markdownBodyForSummary(fs.readFileSync(safeJoin(derivedPath), 'utf8'));
+  } catch {
+    body = '';
+  }
+  const headings = [...body.matchAll(/^#{1,3}\s+.+$/gm)]
+    .map((match) => match[0].trim())
+    .slice(0, 16);
+  const fallback = [
+    headings.length ? `目录：\n${headings.join('\n')}` : '',
+    body ? body.slice(0, 800) : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  if (!body || !config?.apiKey) return fallback || '（转换稿为空或不可读，请用 inbox_read 查看产物）';
+  try {
+    const { completeText } = await import('../lib/modelClient.js');
+    const source = body.length > 30_000
+      ? `${body.slice(0, 30_000)}\n\n…[正文超过 3 万字，仅取前 3 万字用于摘要；完整目录见下]\n${headings.join('\n')}`
+      : body;
+    const result = await completeText(
+      [
+        {
+          role: 'system',
+          content:
+            '你是资料整理助手。请根据给出的转换稿写一份中文要点摘要：先用 3–5 条列出核心主题、时间范围、关键数字与结论，再列出需要用户确认的问题（没有就写「无」）。总长不超过 500 字，只基于给定正文，不编造。不要输出多余解释。',
+        },
+        {
+          role: 'user',
+          content: `原件：${path.posix.basename(relPath)}\n\n转换稿：\n${source}`,
+        },
+      ],
+      { config, maxTokens: 16_384, temperature: 0.2, signal },
+    );
+    const summary = result.text.trim();
+    return summary || fallback || '（未能生成摘要，请用 inbox_read 查看产物）';
+  } catch {
+    return fallback || '（未能生成摘要，请用 inbox_read 查看产物）';
+  }
 }
 
 function imageMimeOf(rel: string): string | null {
@@ -713,6 +775,74 @@ function buildAllTools(): NativeToolSpec[] {
     },
 
     /* ======================== 收集箱 ======================== */
+    {
+      definition: {
+        name: 'inbox_convert',
+        description: '用服务端分块管线把收集箱原件（文档/表格/PDF/网页）转换为 Markdown 产物（留在收集箱，不入库）。大文件/长表格优先使用：按固定 Skill 规范与当前内置 Agent 模型分块处理，不把整份原件读进当前对话上下文。',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: '收集箱原件路径（不能是已生成的转换产物）' },
+          },
+          required: ['path'],
+        },
+      },
+      write: true,
+      execute: async (args, ctx) => {
+        const rel = cleanRel(args.path);
+        if (!rel || !isInboxPath(rel) || isInboxDerivedPath(rel) || isChatAttachmentPath(rel)) {
+          return { ok: false, text: `只能转换 收集箱/ 下的原件：${rel}` };
+        }
+        const abs = safeJoin(rel);
+        if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+          return { ok: false, text: `原件不存在：${rel}` };
+        }
+        const { capabilityHint, convertCapability, convertInboxItem } = await import('../pipeline/inboxConvert.js');
+        const cap = convertCapability(rel);
+        if (cap === 'video') {
+          return { ok: false, text: `${rel} 是音视频或视频链接：请改用 inbox_video_extract 提取证据，再由你整理并用 inbox_write 落盘。` };
+        }
+        if (cap === 'agent-only' || cap === 'unsupported') {
+          return {
+            ok: false,
+            text: `${rel}：${capabilityHint(rel) || '该格式请用 inbox_read 读取后自行整理再用 inbox_write 写回'}`,
+          };
+        }
+        try {
+          const config = ctx.endpoint
+            ? {
+                model: ctx.endpoint.model,
+                baseUrl: ctx.endpoint.baseUrl,
+                api: ctx.endpoint.api,
+                apiKey: ctx.endpoint.apiKey,
+              }
+            : undefined;
+          const res = await convertInboxItem(rel, {
+            ...(config ? { config } : {}),
+            signal: ctx.signal,
+            onProgress: (stage, detail) => ctx.onStatus?.(detail ? `${stage}：${detail}` : stage),
+          });
+          ctx.onStatus?.('生成要点摘要');
+          const summary = await summarizeConvertedInboxMarkdown(rel, res.derivedPath, config, ctx.signal);
+          return {
+            ok: true,
+            text: [
+              `已用服务端分块转换生成产物：${res.derivedPath}（${res.chars} 字，分 ${res.chunks} 段${res.truncated ? '；原件过长，只覆盖前若干段' : ''}，模型 ${res.model || '未知'}）。产物留在收集箱、未入库。`,
+              '',
+              '【转换稿要点摘要（已基于产物生成，请直接使用）】',
+              summary,
+              '',
+              '请直接依据上面的要点摘要给用户 3–5 条总结并说明产物路径与需要确认的问题；除非用户追问细节，不要再用 inbox_read 读取整份产物或重写全文。',
+            ].join('\n'),
+          };
+        } catch (error: any) {
+          return {
+            ok: false,
+            text: `${rel} 服务端分块转换失败：${error?.message ? String(error.message) : String(error)}。可改用 inbox_read 分段读取后自行整理，再用 inbox_write 写回。`,
+          };
+        }
+      },
+    },
     {
       definition: {
         name: 'inbox_list',
