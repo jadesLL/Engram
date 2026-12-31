@@ -265,3 +265,101 @@ test('PATCH 本对话模型：设置 / 清除 / 非法值 400；成员令牌可�
   assert.equal(cleared.json().session.model, null);
   assert.equal(repo.getSession(id)?.model, null);
 });
+
+test('PATCH 本对话模型支持思考强度：保存、按模型支持集回落、清掉无效档位，旧客户端仍兼容', async () => {
+  const { getNativeModelsConfig, saveNativeModelsConfig } = await import('../assistant/nativeConfig.js');
+  const initial = getNativeModelsConfig();
+  const id = create('换思考强度');
+  const before = String(db.prepare(`SELECT updated_at FROM assistant_sessions WHERE id = ?`).get(id).updated_at);
+  try {
+    saveNativeModelsConfig({
+      ...initial,
+      providers: {
+        ...initial.providers,
+        'effort-chat': {
+          displayName: '会话强度测试',
+          api: 'openai-completions',
+          baseURL: 'https://effort-chat.example/v1',
+          models: [
+            { id: 'mixed', name: '混合档位', reasoningEfforts: { '快速': 'low', '平衡': 'high' }, input: ['text'] },
+            { id: 'none', name: '不发送强度', reasoningEfforts: false as any, input: ['text'] },
+          ],
+        },
+      },
+    });
+
+    const saved = await app.inject({
+      method: 'PATCH',
+      url: `/api/assistant/sessions/${id}`,
+      headers: auth(),
+      payload: { model: { provider: 'effort-chat', model: 'mixed', reasoningEffort: '平衡' } },
+    });
+    assert.equal(saved.statusCode, 200);
+    const highRoute = { provider: 'effort-chat', model: 'mixed', reasoningEffort: '平衡' };
+    assert.deepEqual(saved.json().session.model, highRoute);
+    assert.deepEqual(repo.getSession(id)?.model, highRoute);
+    assert.equal(repo.getSessionModelRoute(id)?.reasoningEffort, '平衡', '会话路由应保留模型声明的自定义档位名');
+    assert.equal(
+      String(db.prepare(`SELECT updated_at FROM assistant_sessions WHERE id = ?`).get(id).updated_at),
+      before,
+      '换思考强度同样只是运行配置，不该顶动会话最近活动',
+    );
+    const listed = await app.inject({ method: 'GET', url: '/api/assistant/sessions', headers: auth() });
+    assert.deepEqual(listed.json().sessions.find((session: any) => session.id === id)?.model, highRoute);
+
+    // 非法档位 400，已保存的会话配置保持不变
+    const bad = await app.inject({
+      method: 'PATCH',
+      url: `/api/assistant/sessions/${id}`,
+      headers: auth(),
+      payload: { model: { provider: 'effort-chat', model: 'mixed', reasoningEffort: 'bad level' } },
+    });
+    assert.equal(bad.statusCode, 400);
+    assert.deepEqual(repo.getSession(id)?.model, highRoute);
+
+    // 期望中档但模型只声明自定义档位：回落到第一档「快速」
+    const fallback = await app.inject({
+      method: 'PATCH',
+      url: `/api/assistant/sessions/${id}`,
+      headers: auth(),
+      payload: { model: { provider: 'effort-chat', model: 'mixed', reasoningEffort: 'medium' } },
+    });
+    assert.equal(fallback.statusCode, 200);
+    assert.deepEqual(fallback.json().session.model, {
+      provider: 'effort-chat',
+      model: 'mixed',
+      reasoningEffort: '快速',
+    });
+
+    // 模型明确不支持任何档位：落库时清掉强度，避免残留旧值
+    const none = await app.inject({
+      method: 'PATCH',
+      url: `/api/assistant/sessions/${id}`,
+      headers: auth(),
+      payload: { model: { provider: 'effort-chat', model: 'none', reasoningEffort: 'high' } },
+    });
+    assert.equal(none.statusCode, 200);
+    assert.deepEqual(none.json().session.model, { provider: 'effort-chat', model: 'none' });
+
+    // 旧客户端只传 provider/model：整体替换路由并清掉旧的强度
+    const legacy = await app.inject({
+      method: 'PATCH',
+      url: `/api/assistant/sessions/${id}`,
+      headers: auth(),
+      payload: { model: { provider: 'effort-chat', model: 'mixed' } },
+    });
+    assert.equal(legacy.statusCode, 200);
+    assert.deepEqual(legacy.json().session.model, { provider: 'effort-chat', model: 'mixed' });
+
+    const cleared = await app.inject({
+      method: 'PATCH',
+      url: `/api/assistant/sessions/${id}`,
+      headers: auth(),
+      payload: { model: null },
+    });
+    assert.equal(cleared.statusCode, 200);
+    assert.equal(cleared.json().session.model, null);
+  } finally {
+    saveNativeModelsConfig(initial);
+  }
+});

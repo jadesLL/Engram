@@ -3,6 +3,7 @@ import { db, now } from '../lib/db.js';
 import { resolveOriginLabel, stampSessionOrigin } from '../sync/deviceLabel.js';
 import { addUsage, type UsageDto, type UsageStep } from './usage.js';
 import type { AgentModelRoute } from './nativeConfig.js';
+import { normalizeReasoningEffort } from '../lib/reasoningEffort.js';
 
 /**
  * 内置 Agent 的持久层：复用库里既有的 assistant_* 表（v1.1 聊天功能的表结构，
@@ -148,7 +149,7 @@ function titleSourceOf(row: any): TitleSource {
   return value === 'auto' || value === 'user' ? value : 'default';
 }
 
-/** 会话行里存的模型覆盖（JSON {provider, model}）；空/坏值一律 null（跟随默认模型） */
+/** 会话行里存的模型覆盖（JSON {provider, model, reasoningEffort?}）；空/坏值一律 null（跟随默认模型） */
 function parseSessionModel(raw: unknown): AgentModelRoute | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
@@ -156,7 +157,9 @@ function parseSessionModel(raw: unknown): AgentModelRoute | null {
     if (!parsed || typeof parsed !== 'object') return null;
     const provider = typeof parsed.provider === 'string' ? parsed.provider.trim() : '';
     const model = typeof parsed.model === 'string' ? parsed.model.trim() : '';
-    return provider && model ? { provider, model } : null;
+    if (!provider || !model) return null;
+    const reasoningEffort = normalizeReasoningEffort(parsed.reasoningEffort);
+    return { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
   } catch {
     return null;
   }
@@ -367,7 +370,14 @@ export function renameSession(id: string, title: string): void {
  * 不写 updated_at：换模型只是运行配置，不该把会话顶到列表最前、也不该触发会话同步。
  */
 export function setSessionModelRoute(id: string, model: AgentModelRoute | null): boolean {
-  const value = model ? JSON.stringify({ provider: model.provider, model: model.model }) : '';
+  const reasoningEffort = normalizeReasoningEffort(model?.reasoningEffort);
+  const value = model
+    ? JSON.stringify({
+        provider: model.provider,
+        model: model.model,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+      })
+    : '';
   const result = db.prepare(`UPDATE assistant_sessions SET model_route = ? WHERE id = ?`).run(value, id);
   return result.changes > 0;
 }

@@ -49,7 +49,7 @@ test('写回真实 Markdown，保留原文与 frontmatter，按点击时区记�
 
 test('正文兜底的看板同样可完成；记录可从磁盘重读', () => {
   vault.writePage('Wiki/实体/跟进.md', '# 跟进\n\n原文。');
-  const answer = '## 客户与项目\n- [ ] 处理积压 —— 张三/9/30 前（依据：《跟进》）';
+  const answer = '## 客户与项目\n- [ ] 处理积压 —— 张三/2026-09-30（依据：《跟进》）';
   const key = model.taskCardKey(model.boardCards(model.parseTaskBoard(answer))[0]);
   assert.equal(completion.completeTask(answer, key, 'Asia/Hong_Kong', at).path, 'Wiki/实体/跟进.md');
   assert.ok(completion.completedTaskKeys(answer).includes(key));

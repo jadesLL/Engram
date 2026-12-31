@@ -51,20 +51,36 @@ import { requireAssistantAccess } from '../assistant/access.js';
 import { customerResearchRetryTask, bindCustomerResearchRetry, CustomerResearchError } from '../research/customerResearch.js';
 import { recordSessionChange, recordSessionDelete } from '../sync/index.js';
 import { collectSessionChatAttachments, deleteChatAttachments } from '../lib/chatAttachments.js';
+import {
+  getNativeModelsConfig,
+  modelReasoningEffortsForRoute,
+  type AgentModelRoute,
+} from '../assistant/nativeConfig.js';
+import {
+  normalizeReasoningEffort,
+  resolveModelReasoningEffort,
+  type ReasoningEffortLevel,
+} from '../lib/reasoningEffort.js';
 
 const TERMINAL = ['completed', 'failed', 'cancelled', 'interrupted'];
 
 /**
- * PATCH 里的 `model` 字段：null = 跟随默认；{provider, model} = 本对话指定。
+ * PATCH 里的 `model` 字段：null = 跟随默认；{provider, model, reasoningEffort?} = 本对话指定。
  * 返回 undefined 表示参数非法（400），不要静默当成「没传」——用户会以为切换成功了。
  */
-function sessionModelBody(value: unknown): { provider: string; model: string } | null | undefined {
+function sessionModelBody(value: unknown): AgentModelRoute | null | undefined {
   if (value === null) return null;
-  if (!value || typeof value !== 'object') return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const provider = typeof (value as any).provider === 'string' ? (value as any).provider.trim() : '';
   const model = typeof (value as any).model === 'string' ? (value as any).model.trim() : '';
   if (!provider || !model || provider.length > 120 || model.length > 200) return undefined;
-  return { provider, model };
+  let reasoningEffort: ReasoningEffortLevel | undefined;
+  const rawEffort = (value as any).reasoningEffort;
+  if (rawEffort !== undefined && rawEffort !== null) {
+    reasoningEffort = normalizeReasoningEffort(rawEffort);
+    if (!reasoningEffort) return undefined;
+  }
+  return { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
 }
 
 /** 起不了轮时给用户的一句人话（按原因查表，界面直接显示） */
@@ -312,9 +328,23 @@ export async function assistantRoutes(app: FastifyInstance) {
     if (Object.prototype.hasOwnProperty.call(body, 'model')) {
       const route = sessionModelBody(body.model);
       if (route === undefined) {
-        return reply.code(400).send({ error: '模型参数无效：provider 与 model 都要是非空字符串' });
+        return reply.code(400).send({ error: '模型参数无效：provider 与 model 都要是非空字符串，reasoningEffort 必须是合法档位名（仅支持中文、字母、数字、点、下划线与短横线）' });
       }
-      repo.setSessionModelRoute(id, route);
+      let resolved = route;
+      if (route) {
+        // 会话级思考强度必须服从当前模型声明的档位：不支持则按模型档位顺序回落，
+        // 模型明确不支持任何档位（reasoningEfforts: false）时清掉强度，避免切换模型后残留旧值。
+        const supported = modelReasoningEffortsForRoute(getNativeModelsConfig(), route.provider, route.model);
+        const effort = route.reasoningEffort
+          ? resolveModelReasoningEffort(supported, route.reasoningEffort)
+          : undefined;
+        resolved = {
+          provider: route.provider,
+          model: route.model,
+          ...(effort ? { reasoningEffort: effort } : {}),
+        };
+      }
+      repo.setSessionModelRoute(id, resolved);
     }
     // 改名/归档都是会话内容变化：对账只补推「中枢没有的会话」，不通知一次就永远到不了别端
     if (changed) recordSessionChange(id);

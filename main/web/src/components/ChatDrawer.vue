@@ -673,7 +673,7 @@
           >
             <Icon name="inbox" :size="14" />
           </button>
-          <!-- 本对话模型：切换只影响这个会话，下一轮生效；默认模型仍由控制台统一配置 -->
+          <!-- 本对话模型与思考强度：切换只影响这个会话，下一轮生效；默认值仍由控制台统一配置 -->
           <span
             v-if="modelPickerVisible"
             class="composer-model"
@@ -685,10 +685,27 @@
               variant="mini"
               aria-label="本对话模型"
               placeholder="默认模型"
-              :disabled="savingSessionModel"
+              :disabled="savingSessionModel || savingSessionEffort"
               empty-text="读不到模型列表"
               @open="loadChatModels()"
               @change="onSessionModelChange"
+            />
+          </span>
+          <span
+            v-if="effortPickerVisible"
+            class="composer-effort"
+            v-tooltip="'本对话的思考强度：档位名与实际发送值由模型自行配置；只列出当前模型声明的档位，切换后下一轮生效'"
+          >
+            <AppSelect
+              :model-value="sessionEffortValue"
+              :options="sessionEffortOptions"
+              variant="mini"
+              aria-label="本对话思考强度"
+              placeholder="思考强度"
+              :disabled="savingSessionModel || savingSessionEffort"
+              empty-text="当前模型不支持思考强度"
+              @open="loadChatModels()"
+              @change="onSessionEffortChange"
             />
           </span>
           <input
@@ -748,13 +765,22 @@ import InboxDistillResultCard from './InboxDistillResultCard.vue';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
 import {
+  chatEffortSelectOptions,
+  chatModelEffortForRoute,
+  chatModelSupportedEfforts,
   chatModelRouteLabel,
   chatModelSelectOptions,
   modelChoiceValue,
   normalizeChatModelsPayload,
   parseModelChoiceValue,
+  type ChatModelRoute,
   type ChatModelsPayload,
 } from '../lib/chatModel';
+import {
+  normalizeReasoningEffort,
+  reasoningEffortShortLabel,
+  resolveModelReasoningEffort,
+} from '../lib/reasoningEffort';
 import { useDismissOnOutside } from '../lib/dismissOnOutside';
 import { useInboxStore, type InboxUpload } from '../stores/inbox';
 import {
@@ -944,10 +970,11 @@ const canSend = computed(
   )
 );
 
-/* ===== 本对话模型：只影响当前会话，切换后下一轮生效；不参与多端同步 ===== */
+/* ===== 本对话模型与思考强度：只影响当前会话，切换后下一轮生效；不参与多端同步 ===== */
 const chatModels = ref<ChatModelsPayload | null>(null);
 const chatModelsLoading = ref(false);
 const savingSessionModel = ref(false);
+const savingSessionEffort = ref(false);
 let chatModelsLoadedAt = 0;
 
 const sessionModel = computed(() => chat.snapshot?.session.model ?? null);
@@ -956,10 +983,17 @@ const sessionModelOptions = computed(() => chatModelSelectOptions(chatModels.val
 const modelPickerVisible = computed(
   () => Boolean(chat.snapshot) && capabilities.value.features.agentConsole
 );
+const sessionEffort = computed(() => chatModelEffortForRoute(chatModels.value, sessionModel.value));
+const sessionEffortValue = computed(() => sessionEffort.value ?? '');
+const sessionEffortOptions = computed(() => chatEffortSelectOptions(chatModels.value, sessionModel.value));
+const effortPickerVisible = computed(
+  () => modelPickerVisible.value && sessionEffortOptions.value.length > 0
+);
 
 /**
- * 模型目录按需加载：展开下拉时才拉（60 秒内复用），不打开菜单就不会发任何请求。
- * 走 /api/assistant/models（profile patch + dump-config），不会顺带拉起控制台进程。
+ * 模型目录：首次能看到模型 / 思考强度选择器时自动加载一次，之后 60 秒内复用；
+ * 展开下拉时仍可再次复用或刷新。走 /api/assistant/models（profile patch + dump-config），
+ * 不会顺带拉起控制台进程。
  */
 async function loadChatModels(force = false): Promise<void> {
   if (chatModelsLoading.value) return;
@@ -976,24 +1010,67 @@ async function loadChatModels(force = false): Promise<void> {
   }
 }
 
+// 思考强度下拉必须知道当前模型的可用档位：模型目录在首次能看到选择器时自动加载；
+// 之后仍按 60 秒缓存，展开下拉时也会复用/刷新同一份目录。
+watch(
+  modelPickerVisible,
+  (visible) => {
+    if (visible) void loadChatModels();
+  },
+  { immediate: true },
+);
+
 async function onSessionModelChange(value: string): Promise<void> {
   const id = chat.snapshot?.session.id;
-  if (!id || savingSessionModel.value) return;
+  if (!id || savingSessionModel.value || savingSessionEffort.value) return;
   const next = parseModelChoiceValue(value);
   const current = sessionModel.value;
   if ((next?.provider || '') === (current?.provider || '') && (next?.model || '') === (current?.model || '')) return;
+  const currentEffort = sessionEffort.value;
+  let nextRoute: ChatModelRoute | null = null;
+  if (next) {
+    const supported = chatModelSupportedEfforts(chatModels.value, next);
+    const resolvedEffort = currentEffort ? resolveModelReasoningEffort(supported, currentEffort) : undefined;
+    nextRoute = { ...next, ...(resolvedEffort ? { reasoningEffort: resolvedEffort } : {}) };
+  }
   savingSessionModel.value = true;
   try {
-    await chat.setSessionModel(id, next);
+    await chat.setSessionModel(id, nextRoute);
+    const effortLabel = nextRoute?.reasoningEffort
+      ? `（思考强度：${reasoningEffortShortLabel(nextRoute.reasoningEffort)}）`
+      : '';
     notify.success(
-      next
-        ? `已切换到 ${chatModelRouteLabel(chatModels.value, next)}，下一轮生效`
+      nextRoute
+        ? `已切换到 ${chatModelRouteLabel(chatModels.value, nextRoute)}${effortLabel}，下一轮生效`
         : '已恢复跟随默认模型，下一轮生效'
     );
   } catch (error) {
     notify.error(errorMessage(error, '切换模型失败'));
   } finally {
     savingSessionModel.value = false;
+  }
+}
+
+/** 只改当前会话的思考强度；跟随默认模型时落成「当前默认模型 + 该强度」的显式路由，下一轮生效 */
+async function onSessionEffortChange(value: string): Promise<void> {
+  const id = chat.snapshot?.session.id;
+  const nextEffort = normalizeReasoningEffort(value);
+  if (!id || !nextEffort || savingSessionModel.value || savingSessionEffort.value) return;
+  if (sessionEffort.value === nextEffort) return;
+  const route = sessionModel.value ?? chatModels.value?.default ?? null;
+  if (!route) return;
+  savingSessionEffort.value = true;
+  try {
+    await chat.setSessionModel(id, {
+      provider: route.provider,
+      model: route.model,
+      reasoningEffort: nextEffort,
+    });
+    notify.success(`思考强度已设为${reasoningEffortShortLabel(nextEffort)}，下一轮生效`);
+  } catch (error) {
+    notify.error(errorMessage(error, '切换思考强度失败'));
+  } finally {
+    savingSessionEffort.value = false;
   }
 }
 
@@ -4265,6 +4342,18 @@ onUnmounted(() => {
 
 .composer-model :deep(.app-select-trigger) {
   max-width: 168px;
+}
+
+.composer-effort {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
+
+.composer-effort :deep(.app-select-trigger) {
+  max-width: 112px;
 }
 
 .composer-file-input {

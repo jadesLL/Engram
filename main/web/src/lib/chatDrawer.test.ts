@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   CONTENT_RAIL_INSET,
   CONTENT_SIDEBAR_INSET,
@@ -134,4 +137,19 @@ test('编辑页的编辑态点正文不收 Agent，阅读模式与其它页面�
   assert.equal(chatDismissOnOutside({ readingMode: false, path: '/page' }), true);
   // 手机 / 窄档的叠层抽屉：盖在正文上的临时面板，点外关闭不受编辑态影响
   assert.equal(chatDismissOnOutside({ readingMode: false, overlay: true, path: '/page/abc' }), true);
+});
+
+test('ChatDrawer：输入区提供本对话思考强度下拉，并按当前模型支持集写入会话路由', () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const drawer = fs.readFileSync(path.resolve(here, '..', 'components', 'ChatDrawer.vue'), 'utf8');
+  assert.match(drawer, /aria-label="本对话思考强度"/, '缺少本对话思考强度下拉');
+  assert.match(drawer, /v-if="effortPickerVisible"/, '强度下拉没有按可用模型档位显隐');
+  assert.match(drawer, /:model-value="sessionEffortValue"/);
+  assert.match(drawer, /:options="sessionEffortOptions"/);
+  assert.match(drawer, /@change="onSessionEffortChange"/);
+  assert.match(drawer, /chatModelEffortForRoute\(chatModels\.value, sessionModel\.value\)/, '有效强度没有按会话模型解析');
+  assert.match(drawer, /chatEffortSelectOptions\(chatModels\.value, sessionModel\.value\)/, '强度选项没有按会话模型支持集生成');
+  assert.match(drawer, /async function onSessionEffortChange\(value: string\)/);
+  assert.match(drawer, /chat\.setSessionModel\(id, \{[\s\S]{0,160}reasoningEffort: nextEffort/, '切换强度没有写回会话路由');
+  assert.match(drawer, /watch\([\s\S]{0,80}modelPickerVisible[\s\S]{0,120}loadChatModels\(\)/, '显示强度控件前没有自动加载模型档位目录');
 });

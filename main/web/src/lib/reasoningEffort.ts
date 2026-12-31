@@ -53,6 +53,20 @@ export function reasoningEffortLabel(level: ReasoningEffort): string {
   }
 }
 
+/** 紧凑选择器 / 通知用短标签：标准三档沿用「低 / 中 / 高」，其他自定义名称按模型声明原样展示 */
+export function reasoningEffortShortLabel(level: ReasoningEffort): string {
+  switch (level.trim().toLowerCase()) {
+    case 'low':
+      return '低';
+    case 'medium':
+      return '中';
+    case 'high':
+      return '高';
+    default:
+      return reasoningEffortLabel(level);
+  }
+}
+
 function addReasoningEffort(out: ModelReasoningEfforts, level: string, wire: string): void {
   if (Object.prototype.hasOwnProperty.call(out, level)) return;
   out[level] = wire;

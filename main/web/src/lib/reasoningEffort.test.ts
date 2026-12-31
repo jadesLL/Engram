@@ -7,6 +7,7 @@ import {
   normalizeModelReasoningEfforts,
   normalizeReasoningEffort,
   reasoningEffortLabel,
+  reasoningEffortShortLabel,
   resolveModelReasoningEffort,
   supportedModelReasoningEfforts,
 } from './reasoningEffort.ts';
@@ -36,6 +37,11 @@ test('reasoningEffortLabel：标准档位有中文说明，自定义名称原样
   assert.match(reasoningEffortLabel('max'), /^最高/);
   assert.match(reasoningEffortLabel('off'), /^关闭思考/);
   assert.equal(reasoningEffortLabel('超强思考'), '超强思考');
+  assert.equal(reasoningEffortShortLabel('low'), '低');
+  assert.equal(reasoningEffortShortLabel('medium'), '中');
+  assert.equal(reasoningEffortShortLabel('high'), '高');
+  assert.equal(reasoningEffortShortLabel('max'), '最高（max）');
+  assert.equal(reasoningEffortShortLabel('超强思考'), '超强思考');
 });
 
 test('模型思考强度支持集：兼容 DSH 对象 / ZCode 数组 / false，保留任意名称、发送值与顺序', () => {
