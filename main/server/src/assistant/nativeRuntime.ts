@@ -324,6 +324,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
             signal: controller.signal,
             supportsImage: endpoint.supportsImage,
             endpoint,
+            onStatus: (text) => emitSafe(options.onEvent, { kind: 'status', text }),
           });
           emitSafe(options.onEvent, {
             kind: 'tool-result',

@@ -222,13 +222,13 @@ test('pages_list：支持 prefix / tag / outdated 组合筛选并返回规则版
   assert.equal(tagData.pages[0].path, 'Wiki/概念/旧规则概念.md');
 });
 
-test('收集箱原生工具：inbox_read 支持 offset/limit 分段读取，暴露 inbox_video_extract 且移除旧 inbox_convert', async () => {
+test('收集箱原生工具：inbox_read 支持 offset/limit 分段读取，暴露 inbox_video_extract 与分块转换 inbox_convert', async () => {
   const registry = nativeTools.resolveNativeToolRegistry();
   const names = registry.definitions.map((d) => d.name);
   assert.ok(names.includes('inbox_read'));
   assert.ok(names.includes('inbox_video_extract'));
   assert.ok(names.includes('inbox_write'));
-  assert.equal(names.includes('inbox_convert'), false, '不应再保留回退到旧服务端独立模式的 inbox_convert 工具');
+  assert.ok(names.includes('inbox_convert'), '大文件需要服务端分块转换工具，避免整份原件进入对话上下文');
 
   const rel = '收集箱/长文档.txt';
   const abs = vault.safeJoin(rel);
