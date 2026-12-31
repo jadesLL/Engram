@@ -1,13 +1,14 @@
 import { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
+import path from 'node:path';
 import { requireAuth } from './auth.js';
 import { sse } from '../lib/sse.js';
 import { safeJoin } from '../lib/vault.js';
 import { saveChat } from '../lib/chat.js';
 import { subscribeRun } from '../assistant/events.js';
 import { AgentNotConfiguredError, cancelRun, isRunning, RunConflictError, submitMessage } from '../assistant/runner.js';
-import { cancelJob, enqueue } from '../jobs.js';
-import { attachInboxConversionRetry, flushInboxConversationBySession } from '../pipeline/inboxConversation.js';
+import { cancelJob } from '../jobs.js';
+import { flushInboxConversationBySession } from '../pipeline/inboxConversation.js';
 import { agentRuntimeStatus } from '../assistant/nativeRuntime.js';
 import { chatModelsPayload } from '../assistant/chatModels.js';
 import { AgentQuestionError, answerAgentQuestion } from '../assistant/questions.js';
@@ -461,12 +462,21 @@ export async function assistantRoutes(app: FastifyInstance) {
       if (!fs.existsSync(safeJoin(conversionSource))) {
         return reply.code(400).send({ error: '原件已不存在，无法重新转换' });
       }
-      const jobId = enqueue('inbox_convert', { path: conversionSource }, { dedupeRecent: false });
-      if (!jobId) {
-        return reply.code(409).send({ error: '这份原件已在转换队列中' });
+      const { inboxAgentTaskMessage } = await import('../pipeline/inboxAgentTask.js');
+      try {
+        const { run: next, queued } = submitMessage({
+          sessionId: run.sessionId,
+          message: inboxAgentTaskMessage(conversionSource),
+          context: {
+            inboxDistillPath: conversionSource,
+            inboxFiles: [{ path: conversionSource, name: path.posix.basename(conversionSource), source: 'inbox' }],
+          },
+        });
+        return reply.code(202).send({ run: next, queued });
+      } catch (error: any) {
+        if (error instanceof RunConflictError) return reply.code(409).send({ error: error.message });
+        return reply.code(Number(error?.status) || 400).send({ error: error?.message || '无法重试提炼' });
       }
-      const next = attachInboxConversionRetry(run.sessionId, jobId, conversionSource);
-      return reply.code(202).send({ run: next, queued: false });
     }
     const message = repo.getMessage(run.userMessageId);
     if (!message) return reply.code(400).send({ error: '原消息已不存在' });

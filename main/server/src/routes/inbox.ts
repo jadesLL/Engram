@@ -9,8 +9,6 @@ import { safeJoin, notifySyncChange } from '../lib/vault.js';
 import { moveToTrash } from '../lib/trash.js';
 import { emit } from '../lib/events.js';
 import { noteAppWrite } from '../lib/appWrites.js';
-import { enqueue } from '../jobQueue.js';
-import { db } from '../lib/db.js';
 // 收集箱清单/分类与转换链路都静态依赖 pdfjs/xlsx/mammoth：只保留类型，值在 handler 里按需加载
 import type { InboxItem } from '../lib/inboxItems.js';
 import {
@@ -400,20 +398,19 @@ export async function inboxRoutes(app: FastifyInstance) {
   });
 
   /**
-   * 语义转换：入队 inbox_convert。按内容重写成 Markdown，产物留在收集箱。
-   * 同一份文件正在转换时复用任务；完成后再次点会新建任务和 Agent 对话。
+   * 收集箱统一提炼入口：自动把内置 Skill（inbox-semantic-to-md）与原件/链接推送给内置 Agent。
+   * 同一份文件正在提炼时复用当前 Agent 会话；完成后再次点击会新建会话重跑。
    */
   app.post('/api/inbox/convert', async (req, reply) => {
     const body = (req.body || {}) as { paths?: string[]; all?: boolean };
-    // 收集箱转换链路（pdfjs / xlsx / mammoth）只在真要转换时加载
     const [
       { listInboxItems },
       { convertCapability, capabilityHint },
-      { createInboxConversation },
+      { createInboxAgentTask, InboxAgentTaskError },
     ] = await Promise.all([
       import('../lib/inboxItems.js'),
       import('../pipeline/inboxConvert.js'),
-      import('../pipeline/inboxConversation.js'),
+      import('../pipeline/inboxAgentTask.js'),
     ]);
     const requested = body.all
       ? listInboxItems().items.map((item) => item.path)
@@ -422,7 +419,7 @@ export async function inboxRoutes(app: FastifyInstance) {
         : [];
     if (!requested.length) return reply.code(400).send({ error: '没有要转换的文件' });
 
-    const queued: { path: string; jobId: number; sessionId: string }[] = [];
+    const queued: { path: string; jobId: number; sessionId: string; runId: string }[] = [];
     const skipped: { path: string; reason: string }[] = [];
     for (const rawRel of new Set(requested)) {
       const rel = normalizeInboxSourceRel(rawRel);
@@ -431,23 +428,19 @@ export async function inboxRoutes(app: FastifyInstance) {
         continue;
       }
       const capability = convertCapability(rel);
-      if (capability === 'agent-only' || capability === 'unsupported') {
+      if (capability === 'unsupported') {
         skipped.push({ path: rel, reason: capabilityHint(rel, capability) });
         continue;
       }
-      const result = db.transaction(() => {
-        const created = enqueue('inbox_convert', { path: rel }, { dedupeRecent: false });
-        const jobId = created ?? (db.prepare(
-          `SELECT id FROM jobs WHERE kind = 'inbox_convert' AND payload = ?
-           AND status IN ('pending', 'running', 'paused') ORDER BY id DESC LIMIT 1`
-        ).get(JSON.stringify({ path: rel })) as { id: number }).id;
-        const existing = db.prepare(`SELECT assistant_session_id AS sessionId FROM jobs WHERE id = ?`)
-          .get(jobId) as { sessionId: string | null };
-        const sessionId = existing.sessionId || createInboxConversation(jobId, rel);
-        return { path: rel, jobId, sessionId };
-      })();
-      queued.push(result);
-      emit('file-changed', { path: rel });
+      try {
+        const task = createInboxAgentTask(rel);
+        queued.push({ path: rel, jobId: 0, sessionId: task.sessionId, runId: task.runId });
+      } catch (error: any) {
+        if (error instanceof InboxAgentTaskError && error.status === 409) {
+          return reply.code(409).send({ error: error.message });
+        }
+        skipped.push({ path: rel, reason: error?.message || '无法开始提炼' });
+      }
     }
     return { queued, skipped };
   });

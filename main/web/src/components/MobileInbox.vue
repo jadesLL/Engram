@@ -37,7 +37,7 @@
             :disabled="!filteredItems.length"
             @click="enterSelectMode()"
           >多选</button>
-          <button class="mi-iconbtn" type="button" aria-label="更多与提炼设置" @click="moreOpen = true">
+          <button class="mi-iconbtn" type="button" aria-label="更多操作" @click="moreOpen = true">
             <Icon name="more" :size="18" />
           </button>
         </div>
@@ -552,14 +552,6 @@
               >
                 <Icon name="refresh" :size="15" />{{ reconvertLabel(detailItem) }}
               </button>
-              <button
-                class="mi-sub-btn"
-                type="button"
-                :disabled="busyPath === detailItem.path"
-                @click="detailAgent(detailItem)"
-              >
-                <Icon name="ai" :size="15" />让 Agent 处理
-              </button>
               <button class="mi-sub-btn" type="button" @click="detailOriginal(detailItem)">
                 <Icon :name="isDesktop ? 'external' : 'download'" :size="15" />{{ isDesktop ? '系统应用打开' : '下载原文件' }}
               </button>
@@ -714,14 +706,6 @@
                   <small>向中枢同步最新转换进度与入库路径</small>
                 </span>
               </button>
-              <button class="mi-menu-row" type="button" @click="openDistillFromMore">
-                <span class="mi-menu-ic"><Icon name="settings" :size="17" /></span>
-                <span class="mi-menu-text">
-                  <b>提炼与入库设置</b>
-                  <small>配置视频转写、网页抓取与默认入库偏好</small>
-                </span>
-                <Icon name="chevron-right" :size="16" class="mi-menu-go" />
-              </button>
             </div>
           </div>
         </section>
@@ -782,7 +766,6 @@
 
     <input ref="intakeFileInput" class="mi-file-input" type="file" multiple @change="onIntakePicked" />
     <input ref="intakeImageInput" class="mi-file-input" type="file" accept="image/*" multiple @change="onIntakePicked" />
-    <InboxDistillSettingsModal :open="distillSettingsOpen" @close="distillSettingsOpen = false" />
   </div>
 </template>
 
@@ -803,7 +786,6 @@ import { renderMarkdown } from '../lib/markdown';
 import { notify, pushToast } from '../lib/notify';
 import Icon from './Icon.vue';
 import AppSpinner from './ui/AppSpinner.vue';
-import InboxDistillSettingsModal from './InboxDistillSettingsModal.vue';
 
 /**
  * 手机端收集箱 v2（统一可扫描列表流，对外零 props）。
@@ -1599,11 +1581,6 @@ function refreshFromMore(): void {
   void refresh().then(() => notify.success('已同步收集箱状态'));
 }
 
-function openDistillFromMore(): void {
-  moreOpen.value = false;
-  distillSettingsOpen.value = true;
-}
-
 /* ===== 核心单条业务动作 ===== */
 async function openSession(sessionId: string): Promise<void> {
   try {
@@ -2123,11 +2100,6 @@ function detailReconvert(item: InboxItem): void {
   void convertItem(item);
 }
 
-function detailAgent(item: InboxItem): void {
-  closeDetail();
-  void startAgent(item);
-}
-
 function detailOriginal(item: InboxItem): void {
   closeDetail();
   void openOriginal(item);
@@ -2152,7 +2124,6 @@ function videoLinkOf(item: InboxItem | null): string {
 
 /* ===== 快速收入 Sheet ===== */
 const intakeOpen = ref(false);
-const distillSettingsOpen = ref(false);
 const intakeBusy = ref(false);
 const intakeUrl = ref('');
 const selectedIntakeLinkIndex = ref(0);

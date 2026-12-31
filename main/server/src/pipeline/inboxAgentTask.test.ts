@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 /**
- * 收集箱「让 Agent 处理」交给内置 Agent 的任务文本：
- * 全部对齐现行 `engram inbox` / `engram skill` CLI 命令；
- * 两条路径都必须写明「产物留在收集箱、不要入库」。
+ * 收集箱统一提炼交给内置 Agent 的任务文本：
+ * 全部使用原生进程内工具（`inbox_read` / `inbox_video_extract` / `inbox_write`），
+ * 内置 Skill 由 `prompts.ts` 自动注入，不再引用旧的 `engram inbox convert` 独立通道。
  */
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'engram-inbox-agent-task-'));
@@ -39,24 +39,33 @@ function plant(name: string, content: string | Buffer = '正文'): string {
   return rel;
 }
 
-test('可转格式：使用 engram inbox CLI 命令，支持 Agent 精整理或大文件走服务端转换，且不入库', () => {
+test('文档/表格格式：指引调用原生 inbox_read（支持分段）与 inbox_write，不走独立转换模式且不入库', () => {
   const rel = plant('业绩表.xlsx', Buffer.from('fake xlsx'));
   const message = inboxAgentTaskMessage(rel);
-  assert.match(message, /engram inbox read/);
-  assert.match(message, /engram inbox write/);
-  assert.match(message, /engram inbox convert/);
-  assert.match(message, /engram skill show inbox-semantic-to-md/);
-  assert.doesNotMatch(message, /convert_inbox_item|read_inbox_item|write_inbox_markdown|skill_guide/, '不应残留已移除的旧 MCP 工具名');
+  assert.match(message, /inbox_read/);
+  assert.match(message, /inbox_write/);
+  assert.match(message, /inbox-semantic-to-md/);
+  assert.doesNotMatch(message, /engram inbox convert|inbox_convert/, '不应再回退到旧的服务端独立转换通道');
   assert.match(message, /要.?点总结|3–5 条/);
   assert.match(message, /不要入库/);
 });
 
-test('agent-only 格式：使用 engram inbox raw 拉图查看并用 engram inbox write 落盘', () => {
+test('图片格式：直接看附带图或 inbox_read 并用 inbox_write 落盘', () => {
   const rel = plant('现场照片.png', Buffer.from('fake png'));
   const message = inboxAgentTaskMessage(rel);
-  assert.match(message, /engram inbox raw/);
-  assert.match(message, /engram inbox write/);
-  assert.equal(message.includes('engram inbox convert'), false, '图片不该让模型去调服务端转换');
+  assert.match(message, /inbox_read/);
+  assert.match(message, /inbox_write/);
+  assert.equal(message.includes('inbox_convert'), false);
+  assert.match(message, /不要入库/);
+});
+
+test('音视频格式：指引调用 inbox_video_extract 提取证据并由 Agent 整理后 inbox_write 落盘', () => {
+  const rel = plant('产品演示.mp4', Buffer.from('fake mp4'));
+  const message = inboxAgentTaskMessage(rel);
+  assert.match(message, /inbox_video_extract/);
+  assert.match(message, /inbox_write/);
+  assert.match(message, /frame:MM:SS/);
+  assert.doesNotMatch(message, /engram inbox convert|inbox_convert/);
   assert.match(message, /不要入库/);
 });
 

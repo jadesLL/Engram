@@ -103,7 +103,7 @@ test('normalizeModels：脏数据丢弃空 id/空选项，revision 归一到非�
   assert.deepEqual(models.apiProtocols, ['openai-completions', '3']);
 });
 
-test('normalizeModels：模型输入类型只留 text/image、去重，缺省不塞默认值', () => {
+test('normalizeModels：模型输入类型只留 text/image/video、去重，缺省不塞默认值', () => {
   const models = normalizeModels({
     official: {
       providerId: 'deepseek-official',
@@ -118,7 +118,7 @@ test('normalizeModels：模型输入类型只留 text/image、去重，缺省不
       {
         id: 'my-gw',
         models: [
-          { id: 'm1', name: 'M1', input: ['image', 'text', 'IMAGE', 'audio'] },
+          { id: 'm1', name: 'M1', input: ['image', 'text', 'video', 'IMAGE', 'audio'] },
           { id: 'm2', name: 'M2', input: ['text'] },
           { id: 'm3', name: 'M3' },
           { id: 'm4', name: 'M4', input: [] },
@@ -127,7 +127,7 @@ test('normalizeModels：模型输入类型只留 text/image、去重，缺省不
     ],
   });
   const officialModels = models.official?.models ?? [];
-  // 只留 text / image 并按出现顺序去重；大写 IMAGE、audio、空串、非数组都丢弃
+  // 只留 text / image / video 并按出现顺序去重；大写 IMAGE、audio、空串、非数组都丢弃
   assert.deepEqual(officialModels.map((model) => model.inputModalities), [
     ['text', 'image'],
     ['text'],
@@ -140,7 +140,7 @@ test('normalizeModels：模型输入类型只留 text/image、去重，缺省不
 
   const customModels = models.customProviders[0]?.models ?? [];
   assert.deepEqual(customModels.map((model) => model.input), [
-    ['image', 'text'],
+    ['image', 'text', 'video'],
     ['text'],
     undefined,
     undefined,
@@ -150,7 +150,7 @@ test('normalizeModels：模型输入类型只留 text/image、去重，缺省不
   assert.equal('input' in customModels[3], false);
 
   // 归一化函数本身也守住同一口径
-  assert.deepEqual(normalizeInputModalities(['image', 'image', 'audio', 'text', null]), ['image', 'text']);
+  assert.deepEqual(normalizeInputModalities(['image', 'video', 'image', 'audio', 'text', null]), ['image', 'video', 'text']);
   assert.deepEqual(normalizeInputModalities('image'), []);
   assert.deepEqual(normalizeInputModalities(undefined), []);
 });

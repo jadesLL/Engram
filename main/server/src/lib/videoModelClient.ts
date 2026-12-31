@@ -3,6 +3,7 @@ import { completeText, streamText, type ChatContentPart, type ChatMessage } from
 import {
   VIDEO_MAX_TOKENS,
   getVideoConfig,
+  resolveEffectiveVideoModel,
   videoConfigHint,
   videoModelConfig,
 } from './videoConfig.js';
@@ -46,9 +47,20 @@ export async function completeVideo(
   parts: ChatContentPart[],
   options: VideoCompleteOptions = {}
 ): Promise<VideoCompleteResult> {
-  const model = options.model ?? videoModelConfig().provider;
-  const hint = videoConfigHint(getVideoConfig(), model);
-  if (hint) throw new Error(hint);
+  let model = options.model;
+  if (!model) {
+    const effective = resolveEffectiveVideoModel();
+    if (!effective.configured) {
+      const hint = videoConfigHint(getVideoConfig());
+      throw new Error(hint || '视频理解模型尚未配置');
+    }
+    model = effective.provider;
+  } else {
+    const missing = missingVideoModelFields(model);
+    if (missing.length) {
+      throw new Error('视频理解模型还缺：' + missing.join('、'));
+    }
+  }
   const messages: ChatMessage[] = [{ role: 'user', content: parts }];
   const common = {
     maxTokens: options.maxTokens ?? VIDEO_MAX_TOKENS,
@@ -83,7 +95,8 @@ export interface ProbeResult {
  */
 export async function probeVideoModel(): Promise<ProbeResult> {
   const started = Date.now();
-  const model = videoModelConfig().provider;
+  const effective = resolveEffectiveVideoModel();
+  const model = effective.source === 'agent' ? effective.provider : videoModelConfig().provider;
   const missing = missingVideoModelFields(model);
   if (missing.length) {
     return { ok: false, latencyMs: 0, error: '视频理解模型还缺：' + missing.join('、') + '（去 内置 Agent 控制台 → 模型 补齐）' };

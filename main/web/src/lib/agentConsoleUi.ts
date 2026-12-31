@@ -74,8 +74,8 @@ function optionalNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** 输入类型只认 text / image；去重按首次出现顺序，缺省/脏数据返回空数组（界面再决定是否回填默认值） */
-const MODEL_INPUT_MODALITIES: ReadonlySet<string> = new Set(['text', 'image']);
+/** 输入类型只认 text / image / video；去重按首次出现顺序，缺省/脏数据返回空数组（界面再决定是否回填默认值） */
+const MODEL_INPUT_MODALITIES: ReadonlySet<string> = new Set(['text', 'image', 'video']);
 
 export function normalizeInputModalities(value: unknown): ModelInputModality[] {
   if (!Array.isArray(value)) return [];

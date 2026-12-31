@@ -27,6 +27,7 @@ let parseVideoConfigInput: typeof import('./videoConfig.js').parseVideoConfigInp
 let applyVideoConfigInput: typeof import('./videoConfig.js').applyVideoConfigInput;
 let normalizeStoredVideoConfig: typeof import('./videoConfig.js').normalizeStoredVideoConfig;
 let videoModelConfig: typeof import('./videoConfig.js').videoModelConfig;
+let resolveEffectiveVideoModel: typeof import('./videoConfig.js').resolveEffectiveVideoModel;
 let setSetting: typeof import('./db.js').setSetting;
 let db: any;
 
@@ -92,6 +93,7 @@ before(async () => {
     applyVideoConfigInput,
     normalizeStoredVideoConfig,
     videoModelConfig,
+    resolveEffectiveVideoModel,
   } = await import('./videoConfig.js'));
 });
 
@@ -218,4 +220,48 @@ test('keySource：本机完全没有提供商时用同步的 provider + Key；�
   assert.equal(empty.keySource, 'none');
   assert.equal(empty.configured, false);
   assert.deepEqual(empty.missing, ['视频模型提供商']);
+});
+
+test('resolveEffectiveVideoModel：Agent 当前模型支持视频时直接复用，不依赖兜底视频模型；不支持时再回退兜底模型', () => {
+  // 关闭兜底开关且没有 DashScope，但 Agent 端点声明 supportsVideo=true → 直接走 Agent 模型
+  setVideoConfig({ enabled: false });
+  const agentWithVideo = resolveEffectiveVideoModel({
+    agentEndpoint: {
+      provider: 'gemini-gw',
+      providerLabel: 'Gemini Gateway',
+      model: 'gemini-2.5-pro',
+      api: 'openai-completions',
+      baseUrl: 'https://gemini.example/v1',
+      apiKey: 'sk-agent-video',
+      contextWindow: 1000000,
+      supportsImage: true,
+      supportsVideo: true,
+    },
+  });
+  assert.equal(agentWithVideo.source, 'agent');
+  assert.equal(agentWithVideo.configured, true);
+  assert.equal(agentWithVideo.agentSupportsVideo, true);
+  assert.equal(agentWithVideo.provider.model, 'gemini-2.5-pro');
+  assert.equal(agentWithVideo.provider.apiKey, 'sk-agent-video');
+
+  // Agent 模型不支持视频时，若兜底开关开启且配置完整 → 回退兜底视频模型
+  setVideoConfig({ enabled: true });
+  writeVideoProvider(true);
+  const fallback = resolveEffectiveVideoModel({
+    agentEndpoint: {
+      provider: 'deepseek-official',
+      providerLabel: 'DeepSeek',
+      model: 'deepseek-chat',
+      api: 'openai-completions',
+      baseUrl: 'https://api.deepseek.com',
+      apiKey: 'sk-deepseek',
+      contextWindow: 128000,
+      supportsImage: false,
+      supportsVideo: false,
+    },
+  });
+  assert.equal(fallback.source, 'fallback');
+  assert.equal(fallback.configured, true);
+  assert.equal(fallback.agentSupportsVideo, false);
+  assert.equal(fallback.provider.model, 'qwen3.8-omni-flash');
 });

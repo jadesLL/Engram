@@ -14,13 +14,10 @@ import { editorCandidates, type EditorCandidate } from './editorModel.js';
 import { preferenceValue } from '../sync/preferences.js';
 
 /**
- * 收集箱提炼设置（模型路由分层 + B站视频提炼策略）。
+ * 收集箱提炼偏好（B站视频提炼策略）。
  *
- * 为什么单独存一份轻量偏好：
- *  - 日常对话常用轻量快模型（如 deepseek-flash），但收集箱文档/视频成文往往需要更强的长文本写作模型；
- *  - 这里只存 `{ modelRoute: { provider, model } | null, bilibiliStrategy }`，**绝不存任何 API Key**，
- *    凭据与网关地址一律从内置 Agent 控制台配置（及多端同步镜像）按 provider 动态解析；
- *  - 归属「设置」同步分类，旧版 Android 客户端对未知 preference key 自动跳过，不破坏兼容。
+ * 收集箱提炼已统一收口到内置 Agent 通道，全部模型与凭据均直接跟随内置 Agent 设置，
+ * 不再维护独立的文本成文模型覆盖（`modelRoute` 字段保留为 null 以兼容旧客户端与同步载荷）。
  */
 
 export const INBOX_DISTILL_CONFIG_KEY = 'inbox_distill_config';
@@ -50,15 +47,6 @@ function nonEmpty(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function normalizeModelRoute(raw: unknown): InboxModelRoute | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
-  const provider = nonEmpty(obj.provider).slice(0, 100);
-  const model = nonEmpty(obj.model).slice(0, 160);
-  if (!provider || !model) return null;
-  return { provider, model };
-}
-
 function normalizeStrategy(raw: unknown): BilibiliVideoStrategy {
   return raw === 'video-first' ? 'video-first' : 'subtitle-first';
 }
@@ -66,7 +54,7 @@ function normalizeStrategy(raw: unknown): BilibiliVideoStrategy {
 function normalizeConfig(raw: unknown): InboxDistillConfig {
   const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   return {
-    modelRoute: normalizeModelRoute(source.modelRoute),
+    modelRoute: null,
     bilibiliStrategy: normalizeStrategy(source.bilibiliStrategy),
   };
 }
@@ -101,9 +89,6 @@ export function parseInboxDistillConfigInput(input: unknown): Partial<InboxDisti
     incoming = input as Record<string, unknown>;
   }
   const patch: Partial<InboxDistillConfig> = {};
-  if ('modelRoute' in incoming) {
-    patch.modelRoute = normalizeModelRoute(incoming.modelRoute);
-  }
   if (incoming.bilibiliStrategy === 'subtitle-first' || incoming.bilibiliStrategy === 'video-first') {
     patch.bilibiliStrategy = incoming.bilibiliStrategy;
   }
@@ -113,7 +98,7 @@ export function parseInboxDistillConfigInput(input: unknown): Partial<InboxDisti
 export function setInboxDistillConfig(patch: Partial<InboxDistillConfig>): InboxDistillConfig {
   const current = getInboxDistillConfig();
   const next = normalizeConfig({
-    modelRoute: 'modelRoute' in patch ? patch.modelRoute : current.modelRoute,
+    modelRoute: null,
     bilibiliStrategy: patch.bilibiliStrategy ?? current.bilibiliStrategy,
   });
   setSetting(INBOX_DISTILL_CONFIG_KEY, JSON.stringify(next));
@@ -200,10 +185,10 @@ export function resolveModelRouteConfig(
 
 /**
  * 收集箱文档转换 & 视频成文的候选模型链（按优先级去重）：
+ * 统一跟随内置 Agent 设置，不再应用收集箱独立文本模型覆盖。
  *  1. 调用方显式传入（测试 / 单次覆盖）
- *  2. 收集箱独立配置的提炼模型（inbox_distill_config.modelRoute）
- *  3. 内置 Agent 控制台默认模型
- *  4. 旧版 agent_config 兜底
+ *  2. 内置 Agent 控制台默认模型
+ *  3. 旧版 agent_config 兜底
  */
 export function inboxEditorCandidates(options: {
   explicit?: AgentConfig;
@@ -212,27 +197,10 @@ export function inboxEditorCandidates(options: {
   fallback?: AgentConfig;
   env?: NodeJS.ProcessEnv;
 } = {}): EditorCandidate[] {
-  const base = editorCandidates({
+  return editorCandidates({
     explicit: options.explicit,
     home: options.home,
     fallback: options.fallback,
     env: options.env,
   });
-  const route = options.route !== undefined ? options.route : getInboxDistillConfig().modelRoute;
-  const preferred = !options.explicit && route
-    ? resolveModelRouteConfig(route, { home: options.home, env: options.env })
-    : null;
-  if (!preferred) return base;
-
-  const list: EditorCandidate[] = [];
-  const seen = new Set<string>();
-  const push = (item: EditorCandidate) => {
-    const key = JSON.stringify([item.config.baseUrl || '', item.config.api || '', item.config.model || '', item.config.apiKey]);
-    if (seen.has(key)) return;
-    seen.add(key);
-    list.push(item);
-  };
-  push({ config: preferred, label: '收集箱提炼模型' });
-  for (const item of base) push(item);
-  return list;
 }

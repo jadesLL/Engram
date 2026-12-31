@@ -1,8 +1,13 @@
 import { getSetting, setSetting } from './db.js';
 import { bundledDshHome } from '../assistant/config.js';
-import { getNativeModelsConfig } from '../assistant/nativeConfig.js';
+import {
+  getNativeModelsConfig,
+  resolveNativeModelEndpoint,
+  type ResolvedAgentEndpoint,
+} from '../assistant/nativeConfig.js';
 import { AGENT_MODEL_CONFIG_KEY, parseAgentModelConfig, type SyncedAgentModelConfig } from './agentModelConfig.js';
 import {
+  VIDEO_MODEL_API,
   missingVideoModelFields,
   resolveVideoModel,
   type DshProvider,
@@ -11,6 +16,7 @@ import {
   type VideoModelResolution,
 } from './videoModel.js';
 import { preferenceValue } from '../sync/preferences.js';
+import { getInboxDistillConfig } from './inboxConfig.js';
 
 /**
  * 视频理解模型的总开关 + 状态（2026-11 起）。
@@ -160,26 +166,117 @@ export function videoModelConfig(): VideoModelResolution {
   return resolveVideoModel(home, syncedVideoFallback());
 }
 
-/** 能不能直接提炼：开关打开且 dsh 里模型与 Key 齐全 */
-export function videoConfigReady(config: VideoConfig = getVideoConfig(), model?: ResolvedVideoModel): boolean {
-  if (!config.enabled) return false;
-  if (model) return missingVideoModelFields(model).length === 0;
-  return videoModelConfig().configured;
+/** 实际视频理解模型来源：优先直接复用具备视频能力的 Agent 模型，否则回退保留的视频理解模型 */
+export type EffectiveVideoModelSource = 'agent' | 'fallback' | 'none';
+
+export interface EffectiveVideoModelResolution extends VideoModelResolution {
+  source: EffectiveVideoModelSource;
+  agentSupportsVideo: boolean;
+  agentModelLabel: string;
+}
+
+/** 若当前 Agent 端点本身具备视频理解能力（支持 video 模态且走 OpenAI 兼容协议），直接转成视频模型配置 */
+export function agentEndpointToVideoModel(
+  endpoint: ResolvedAgentEndpoint | null | undefined,
+): ResolvedVideoModel | null {
+  if (!endpoint || !endpoint.supportsVideo) return null;
+  if (endpoint.api !== VIDEO_MODEL_API) return null;
+  if (!endpoint.baseUrl || !endpoint.apiKey || !endpoint.model) return null;
+  return {
+    providerId: endpoint.provider,
+    providerName: endpoint.providerLabel || endpoint.provider,
+    baseUrl: endpoint.baseUrl,
+    api: endpoint.api,
+    model: endpoint.model,
+    apiKey: endpoint.apiKey,
+    keyRef: '',
+  };
+}
+
+/**
+ * 解析收集箱提炼视频实际要用的视觉理解模型：
+ *  1. 若内置 Agent 当前生效模型本身具备视频能力，直接复用它（不再需要单独配置兜底视频模型）；
+ *  2. 否则在「视频理解模型」开关开启时，回退使用保留的视频理解模型（如 DashScope qwen3.8-omni-flash）。
+ */
+export function resolveEffectiveVideoModel(options: {
+  agentEndpoint?: ResolvedAgentEndpoint | null;
+  config?: VideoConfig;
+  fallback?: VideoModelResolution;
+} = {}): EffectiveVideoModelResolution {
+  const config = options.config ?? getVideoConfig();
+  const endpoint = options.agentEndpoint !== undefined
+    ? options.agentEndpoint
+    : resolveNativeModelEndpoint();
+  const agentVideo = agentEndpointToVideoModel(endpoint);
+  const agentModelLabel = endpoint
+    ? `${endpoint.model} · ${endpoint.providerLabel || endpoint.provider}`
+    : '';
+
+  if (agentVideo) {
+    return {
+      provider: agentVideo,
+      missing: [],
+      providerFound: true,
+      configured: true,
+      keySource: 'local',
+      source: 'agent',
+      agentSupportsVideo: true,
+      agentModelLabel,
+    };
+  }
+
+  const fallback = options.fallback ?? videoModelConfig();
+  if (!config.enabled) {
+    return {
+      ...fallback,
+      configured: false,
+      source: 'none',
+      agentSupportsVideo: false,
+      agentModelLabel,
+    };
+  }
+
+  return {
+    ...fallback,
+    source: fallback.configured ? 'fallback' : 'none',
+    agentSupportsVideo: false,
+    agentModelLabel,
+  };
+}
+
+/** 能不能直接提炼：当前 Agent 模型具备视频能力，或兜底视频理解开关打开且模型与 Key 齐全 */
+export function videoConfigReady(
+  config: VideoConfig = getVideoConfig(),
+  model?: ResolvedVideoModel,
+  agentEndpoint?: ResolvedAgentEndpoint | null,
+): boolean {
+  if (model) {
+    if (!config.enabled) return false;
+    return missingVideoModelFields(model).length === 0;
+  }
+  return resolveEffectiveVideoModel({ config, agentEndpoint }).configured;
 }
 
 /** 不可用时的可读中文原因（界面 hint 与任务错误共用） */
-export function videoConfigHint(config: VideoConfig = getVideoConfig(), model?: ResolvedVideoModel): string {
-  if (!config.enabled) return '视频理解未启用：请到 设置 → Agent 与自动化 → 视频理解模型 打开开关';
-  const where = '（设置 → Agent 与自动化 → 视频理解模型 → 去配置，在内置 Agent 控制台的「模型」里填 DashScope API Key）';
+export function videoConfigHint(
+  config: VideoConfig = getVideoConfig(),
+  model?: ResolvedVideoModel,
+  agentEndpoint?: ResolvedAgentEndpoint | null,
+): string {
   if (model) {
+    if (!config.enabled) return '视频理解未启用：请到 设置 → Agent 与自动化 → 视频理解模型 打开开关';
     const missing = missingVideoModelFields(model);
+    const where = '（设置 → Agent 与自动化 → 视频理解模型 → 去配置，在内置 Agent 控制台的「模型」里填 API Key）';
     return missing.length ? '视频理解模型还缺：' + missing.join('、') + where : '';
   }
-  const resolution = videoModelConfig();
-  if (!resolution.providerFound) {
+  const effective = resolveEffectiveVideoModel({ config, agentEndpoint });
+  if (effective.source === 'agent' || effective.source === 'fallback') return '';
+  if (!config.enabled) return '视频理解未启用：请到 设置 → Agent 与自动化 → 视频理解模型 打开开关';
+  const where = '（设置 → Agent 与自动化 → 视频理解模型 → 去配置，在内置 Agent 控制台的「模型」里填 DashScope API Key）';
+  if (!effective.providerFound) {
     return '视频理解模型还没有初始化：打开 设置 → Agent 与自动化 → 视频理解模型 会自动预置 DashScope 提供商' + where;
   }
-  return resolution.missing.length ? '视频理解模型还缺：' + resolution.missing.join('、') + where : '';
+  return effective.missing.length ? '视频理解模型还缺：' + effective.missing.join('、') + where : '';
 }
 
 /**
@@ -211,10 +308,12 @@ export function normalizeStoredVideoConfig(): boolean {
 export function videoConfigStatus() {
   const config = getVideoConfig();
   const resolution = videoModelConfig();
+  const effective = resolveEffectiveVideoModel({ config, fallback: resolution });
   const model = resolution.provider;
   const syncedPreference = resolution.keySource === 'synced' ? preferenceValue(AGENT_MODEL_CONFIG_KEY) : null;
+  const distill = getInboxDistillConfig();
   return {
-    configured: config.enabled && resolution.configured,
+    configured: effective.configured,
     enabled: config.enabled,
     provider: model.providerId,
     providerName: model.providerName,
@@ -222,8 +321,14 @@ export function videoConfigStatus() {
     model: model.model,
     hasKey: Boolean(model.apiKey),
     keySource: resolution.keySource,
+    agentSupportsVideo: effective.agentSupportsVideo,
+    agentModelLabel: effective.agentModelLabel,
+    activeSource: effective.source,
+    activeModel: effective.configured ? effective.provider.model : '',
+    activeProviderName: effective.configured ? effective.provider.providerName : '',
+    bilibiliStrategy: distill.bilibiliStrategy,
     ...(syncedPreference ? { keyFromNode: syncedPreference.nodeId } : {}),
-    missing: config.enabled ? resolution.missing : [],
+    missing: effective.source === 'agent' ? [] : config.enabled ? resolution.missing : [],
     // 旧面板字段：固定值，保持旧客户端能正常渲染（v1.5.x APK 里的旧 Web 包）
     maxTokens: VIDEO_MAX_TOKENS,
     quality: VIDEO_QUALITY,

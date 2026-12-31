@@ -5,9 +5,6 @@
       <span class="sub">临时收纳，确认入库后才进知识库</span>
       <div class="spacer" />
       <div class="head-actions">
-        <button class="btn ghost" type="button" v-tooltip="'设置收集箱文档/视频成文模型与 B站提炼方式'" @click="distillSettingsOpen = true">
-          <Icon name="settings" :size="14" />提炼设置
-        </button>
         <button class="btn ghost" type="button" :disabled="inbox.loading" @click="inbox.load()">
           <Icon name="refresh" :size="14" />刷新
         </button>
@@ -256,12 +253,6 @@
               <Icon name="eye" :size="13" />查看
             </button>
           </span>
-          <!-- 服务端转不了的图片/音视频等：主操作直接交给 Agent，不必再进 ⋯ 菜单找 -->
-          <span v-else-if="primaryKind(item) === 'agent'" class="tip-wrap" v-tooltip="AGENT_ACTION_TIP">
-            <button class="primary-act" type="button" :disabled="agentTasking(item)" @click="agentTaskItem(item)">
-              <Icon name="messages" :size="13" />{{ AGENT_PRIMARY_LABEL }}
-            </button>
-          </span>
 
           <span class="menu-wrap">
             <button
@@ -300,13 +291,6 @@
                 role="menuitem"
                 @click="runMenu(item, 'convert')"
               ><Icon name="ai" :size="13" />{{ inboxRetryLabel(item.capability) }}</button>
-              <!-- Agent 入口对所有条目都显示：agent-only 是唯一能读的通道，unsupported 也让用户点一下拿到服务端的明确拒绝原因 -->
-              <button
-                type="button"
-                role="menuitem"
-                :disabled="agentTasking(item)"
-                @click="runMenu(item, 'agent')"
-              ><Icon name="messages" :size="13" />{{ AGENT_MENU_LABEL }}</button>
               <a v-if="!isDesktop" class="menu-item" role="menuitem" :href="downloadUrl(item)" @click="closeMenu">
                 <Icon name="download" :size="13" />下载原文件
               </a>
@@ -359,8 +343,6 @@
         </button>
       </template>
     </AppModal>
-
-    <InboxDistillSettingsModal :open="distillSettingsOpen" @close="distillSettingsOpen = false" />
   </div>
 </template>
 
@@ -382,9 +364,6 @@ import { confirmDialog } from '../lib/confirm';
 import { notify } from '../lib/notify';
 import { createInflightGuard } from '../lib/inflight';
 import {
-  AGENT_ACTION_TIP,
-  AGENT_MENU_LABEL,
-  AGENT_PRIMARY_LABEL,
   canConvertItem as canConvert,
   canReconvertItem as canReconvert,
   inboxPrimaryKind,
@@ -403,7 +382,6 @@ import AppSpinner from '../components/ui/AppSpinner.vue';
 import AppSkeleton from '../components/ui/AppSkeleton.vue';
 import AppEmptyState from '../components/ui/AppEmptyState.vue';
 import AppModal from '../components/ui/AppModal.vue';
-import InboxDistillSettingsModal from '../components/InboxDistillSettingsModal.vue';
 
 /** 桌面端（有 Electron 桥）：原文件用系统默认应用打开；Docker/浏览器端=下载 */
 const isDesktop = Boolean((window as any).wikiDesktop);
@@ -427,7 +405,6 @@ watch(
   },
 );
 const dragOver = ref(false);
-const distillSettingsOpen = ref(false);
 const filter = ref<'active' | 'pending' | 'converted' | 'adopted'>('active');
 
 /**
@@ -556,7 +533,7 @@ function onDocScroll() {
   if (menuFor.value) closeMenu();
 }
 
-type MenuAction = 'convert' | 'review' | 'process' | 'openNative' | 'agent' | 'remove';
+type MenuAction = 'convert' | 'review' | 'process' | 'openNative' | 'remove';
 
 /** 菜单项统一入口：先收菜单再执行，避免弹层残留遮住后续确认框 */
 async function runMenu(item: InboxItem, action: MenuAction) {
@@ -566,7 +543,6 @@ async function runMenu(item: InboxItem, action: MenuAction) {
   else if (action === 'process') {
     if (item.assistantSessionId) await openConversionChat(item.assistantSessionId);
   } else if (action === 'openNative') await openNatively(item);
-  else if (action === 'agent') await agentTaskItem(item);
   else if (action === 'remove') await removeItem(item);
 }
 
@@ -612,11 +588,11 @@ function convertTip(item: InboxItem): string {
   if (item.capability === 'video') {
     if (item.derivedPath) return '重新提炼成功后会替换这条提炼的旧产物；已入库的副本不会自动改动';
     if (item.status === 'failed') return '重新提炼：再跑一次提炼，B站有 CC 字幕时仍优先按字幕';
-    return '把视频 / 图文笔记提炼成 Markdown 解读文章：先由视频模型看懂画面与口播，再由文本模型成文；B站有 CC 字幕时优先按字幕（不下载整段视频），抖音图文 / 实况笔记按多图理解；产物仍在收集箱，确认后入库';
+    return '把视频 / 图文笔记推送给内置 Agent 按内置 Skill 提炼成 Markdown 解读文章：当前 Agent 模型具备视频能力时直接复用，否则自动回退保留的视频理解模型；产物留在收集箱，确认后入库';
   }
   if (item.derivedPath) return '重新转换成功后会替换这份原件的旧产物；已入库的副本不会自动改动';
   if (item.status === 'failed') return '重新转换';
-  return '按内容语义重写成人类可读的 Markdown，不是格式搬运';
+  return '自动将内置 Skill 与原件推送给内置 Agent 提炼成可读的 Markdown（沿用 Agent 自身模型与配置）';
 }
 
 /**
@@ -653,8 +629,8 @@ const convertAllGuard = createInflightGuard();
 const convertAllDisabled = computed(() => convertAllGuard.busy.value || !convertibleItems.value.length);
 const convertAllTip = computed(() =>
   convertibleItems.value.length
-    ? `把 ${convertibleItems.value.length} 个可转换的文件一起交给语义转换`
-    : '收集箱里没有可转换的文件：图片要走 Agent 通道，压缩包等格式暂不支持'
+    ? `把 ${convertibleItems.value.length} 个可提炼的文件一起推送给内置 Agent 提炼`
+    : '收集箱里没有可提炼的文件：压缩包等格式暂不支持'
 );
 
 async function convertItem(item: InboxItem) {
@@ -705,53 +681,6 @@ async function openConversionChat(sessionId: string) {
   } catch {
     notify.error('转换已受理，但暂时无法打开 Agent 对话');
   }
-}
-
-/* ===== 让 Agent 处理：服务端建会话并自动起一轮，界面拿到 sessionId 后打开抽屉看过程 ===== */
-
-/** 行内「让 Agent 处理」的在途行；同一行请求期间禁用按钮，跨行互不影响 */
-const agentPending = ref<Set<string>>(new Set());
-/** 同一 tick 的连点靠门闩挡住（disabled 要等下一次渲染才生效，见 lib/inflight） */
-const agentGuard = createInflightGuard();
-
-function agentTasking(item: InboxItem): boolean {
-  return agentPending.value.has(item.path);
-}
-
-/**
- * 让内置 Agent 读这份原件、总结并按语义转换。
- *
- * 服务端负责新建「收集箱处理：<文件名>」会话并自动起一轮（Agent 自己调 list_inbox /
- * read_inbox_item / 服务端转换工具 / 写产物），前端只负责发请求、选中会话、打开抽屉；
- * 事件流随 selectSession 拉到的会话快照自动接上。
- *
- * 成功后不刷新列表：Agent 写产物会经 SSE file-changed 触发刷新（Home.vue 已订阅），
- * 而这一轮可能跑几分钟，提前 load 只会拿到旧状态。
- */
-async function agentTaskItem(item: InboxItem) {
-  if (agentGuard.isBusy(item.path) || agentTasking(item)) return;
-  await agentGuard.run(item.path, async () => {
-    agentPending.value = new Set(agentPending.value).add(item.path);
-    try {
-      const { sessionId } = await inbox.agentTask(item.path);
-      try {
-        // 抽屉可能已经开着（本次不会重新 init），先刷一次列表，新会话才出现在侧栏
-        await chat.loadSessions();
-        await chat.selectSession(sessionId);
-        app.toggleChat(true);
-      } catch {
-        notify.error('Agent 已开始处理，但暂时无法打开对话');
-        return;
-      }
-      notify.success('已让 Agent 开始处理…');
-    } catch (error: any) {
-      notify.error(error?.response?.data?.error || '无法让 Agent 处理');
-    } finally {
-      const next = new Set(agentPending.value);
-      next.delete(item.path);
-      agentPending.value = next;
-    }
-  });
 }
 
 /**

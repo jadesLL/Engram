@@ -85,17 +85,57 @@ export function inboxCategoryOf(name: string): string {
 type InboxJobState = {
   status: 'converting' | 'failed' | 'done' | 'cancelled';
   error: string;
-  jobId: number;
+  jobId: number | null;
   assistantSessionId: string | null;
   /** 任务最后更新时间（ms）：已转换条目再转失败时，用来判断失败是否发生在当前产物之后 */
   updatedAt: number;
 };
 
 export function jobStatesByPath(): Map<string, InboxJobState> {
+  const map = new Map<string, InboxJobState>();
+
+  // 1. 优先采集真实内置 Agent 提炼轮次（assistant_runs.context 含 inboxDistillPath）
+  const agentRuns = db
+    .prepare(
+      `SELECT session_id, status, error, context, updated_at, created_at FROM assistant_runs
+       WHERE context LIKE '%"inboxDistillPath"%'
+       ORDER BY rowid DESC LIMIT 500`,
+    )
+    .all() as Array<{
+      session_id: string;
+      status: string;
+      error: string | null;
+      context: string | null;
+      updated_at: string | null;
+      created_at: string | null;
+    }>;
+  for (const row of agentRuns) {
+    if (!row.context) continue;
+    let target = '';
+    try {
+      const parsed = JSON.parse(row.context) as { inboxDistillPath?: unknown };
+      target = typeof parsed?.inboxDistillPath === 'string' ? parsed.inboxDistillPath : '';
+    } catch {
+      continue;
+    }
+    if (!target || map.has(target)) continue;
+    const updatedAt = Date.parse(String(row.updated_at || row.created_at || '')) || 0;
+    const base = { jobId: null, assistantSessionId: row.session_id, updatedAt };
+    if (row.status === 'queued' || row.status === 'running') {
+      map.set(target, { ...base, status: 'converting', error: '' });
+    } else if (row.status === 'failed') {
+      map.set(target, { ...base, status: 'failed', error: row.error || '提炼失败' });
+    } else if (row.status === 'completed') {
+      map.set(target, { ...base, status: 'done', error: '' });
+    } else {
+      map.set(target, { ...base, status: 'cancelled', error: '' });
+    }
+  }
+
+  // 2. 兼容历史 jobs(kind='inbox_convert') 记录：若无 Agent 轮次或历史记录更新，则补充
   const rows = db
     .prepare(`SELECT id, payload, status, error, assistant_session_id, updated_at FROM jobs WHERE kind = 'inbox_convert' ORDER BY id DESC LIMIT 500`)
     .all() as { id: number; payload: string; status: string; error: string | null; assistant_session_id: string | null; updated_at: string | null }[];
-  const map = new Map<string, InboxJobState>();
   for (const row of rows) {
     let payload: any;
     try {
@@ -104,8 +144,13 @@ export function jobStatesByPath(): Map<string, InboxJobState> {
       continue;
     }
     const target = payload?.path;
-    if (typeof target !== 'string' || !target || map.has(target)) continue;
+    if (typeof target !== 'string' || !target) continue;
     const updatedAt = Date.parse(String(row.updated_at || '')) || 0;
+    const existing = map.get(target);
+    if (existing) {
+      if (existing.status === 'converting') continue;
+      if (!['pending', 'running', 'paused'].includes(row.status) && existing.updatedAt >= updatedAt) continue;
+    }
     const base = { jobId: row.id, assistantSessionId: row.assistant_session_id, updatedAt };
     if (['pending', 'running', 'paused'].includes(row.status)) {
       map.set(target, { ...base, status: 'converting', error: '' });

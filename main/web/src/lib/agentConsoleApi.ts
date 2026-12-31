@@ -54,7 +54,7 @@ export interface ModelDefaultPayload {
 }
 
 /** 模型输入类型：dsh 官方模型目录用 inputModalities，pi-ai 自定义提供商模型用 input */
-export type ModelInputModality = 'text' | 'image';
+export type ModelInputModality = 'text' | 'image' | 'video';
 
 export interface OfficialModelEntry {
   id: string;
