@@ -167,6 +167,7 @@ function normalizeOfficial(value: unknown): OfficialProviderPayload | null {
     },
     models,
     maxTokens: Math.max(0, Math.trunc(finiteNumber(source.maxTokens, 4096))),
+    ...(source.sync === false ? { sync: false } : {}),
     revision: revision(source.revision),
   };
 }
@@ -197,6 +198,7 @@ function normalizeCustomProvider(value: unknown) {
     baseURL: trimmed(source.baseURL),
     apiKeyConfigured: source.apiKeyConfigured === true,
     models,
+    ...(source.sync === false ? { sync: false } : {}),
     revision: revision(source.revision),
   };
 }

@@ -464,3 +464,44 @@ test('PluginsPanel：搜索与引擎配置行按钮覆盖全局胶囊圆角，�
   assert.ok(card, '找不到 .plugin-card 样式');
   assert.doesNotMatch(card[0], /overflow:\s*hidden;/, '.plugin-card 不能设 overflow: hidden，否则会裁切负边距的发丝状态环');
 });
+
+test('normalizeModels：提供商级同步开关缺省/true 视为同步，只对显式 sync:false 落字段', () => {
+  const models = normalizeModels({
+    official: {
+      providerId: 'deepseek-official',
+      models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+      sync: false,
+    },
+    customProviders: [
+      { id: 'synced-gw', models: [{ id: 'm1' }] },
+      { id: 'local-gw', models: [{ id: 'm2' }], sync: false },
+    ],
+  });
+  assert.equal(models.official?.sync, false, '官方提供商的 sync:false 必须保留给界面勾选框');
+  assert.equal('sync' in (models.official?.models[0] ?? {}), false, '同步开关在提供商上，不在模型行上');
+  assert.equal('sync' in (models.customProviders[0] ?? {}), false, '缺省即同步，不落多余字段');
+  assert.equal('sync' in (models.customProviders[0]?.models[0] ?? {}), false);
+  assert.equal(models.customProviders[1]?.sync, false);
+});
+
+test('ModelsPanel：每个模型提供商（官方与自定义）提供默认勾选的「同步」开关，取消后整个提供商只留本机', () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const panel = fs.readFileSync(path.resolve(here, '..', 'components', 'agentConsole', 'ModelsPanel.vue'), 'utf8');
+  assert.match(panel, /每个模型提供商（DeepSeek 官方与自定义提供商）可单独勾选「同步」/, '缺少提供商级同步说明');
+  assert.match(panel, /取消后该提供商的模型与 Key 只保留在本机，并从其它同步设备移除；默认模型始终不同步，各端保持不变/, '缺少取消同步后果与默认模型不同步说明');
+  const syncChecks = panel.match(/class="sync-chip"/g) || [];
+  assert.equal(syncChecks.length, 2, '官方推荐卡与自定义提供商行各有一个提供商级「同步」勾选');
+  assert.match(panel, /:checked="official\.sync !== false"/, '官方提供商同步勾选框默认应选中');
+  assert.match(panel, /:checked="provider\.sync !== false"/, '自定义提供商同步勾选框默认应选中');
+  assert.match(panel, /@change="toggleOfficialSync\(\$event\)"/);
+  assert.match(panel, /@change="toggleProviderSync\(provider, \$event\)"/);
+  assert.match(panel, /aria-label="DeepSeek 官方提供商是否同步"/);
+  assert.match(panel, /:aria-label="provider\.displayName \+ ' 是否同步'"/);
+  assert.match(panel, /仅本机（不同步）/, '取消同步的提供商卡应标明仅本机');
+  assert.match(panel, /function toggleOfficialSync\(event: Event\)/);
+  assert.match(panel, /function toggleProviderSync\(provider: CustomProviderPayload, event: Event\)/);
+  assert.match(panel, /sync: next/, '开关保存时应提交新的同步状态');
+  assert.doesNotMatch(panel, /row\.sync/, '不应在单个模型行上提供同步开关');
+  assert.doesNotMatch(panel, /每个模型可单独/, '同步开关粒度是提供商，不是单个模型');
+  assert.match(panel, /\.sync-chip/, '缺少提供商级同步胶囊样式');
+});

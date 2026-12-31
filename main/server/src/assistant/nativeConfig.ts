@@ -222,7 +222,9 @@ function defaultModelsConfig(): SyncedAgentModelConfig {
 function normalizeNativeModels(input: SyncedAgentModelConfig | null | undefined): SyncedAgentModelConfig {
   const base = defaultModelsConfig();
   if (!input) return base;
-  const officialModels = Array.isArray(input.official?.models) && input.official.models.length > 0
+  // 显式空数组（官方提供商被取消同步并被远端墓碑移除）要保留为空，不能回填默认模型，
+  // 否则下一次镜像会把刚移除的官方模型重新同步出去。
+  const officialModels = Array.isArray(input.official?.models)
     ? input.official.models.map((item) => ({
         id: item.id,
         ...(item.name ? { name: item.name } : {}),
@@ -240,6 +242,7 @@ function normalizeNativeModels(input: SyncedAgentModelConfig | null | undefined)
       ? { maxTokens: Math.round(input.official.maxTokens) }
       : {}),
     models: officialModels,
+    ...(input.official?.sync === false ? { sync: false } : {}),
   };
 
   const providers: Record<string, SyncedProviderConfig> = {};
@@ -261,6 +264,7 @@ function normalizeNativeModels(input: SyncedAgentModelConfig | null | undefined)
               ...(Array.isArray(m.input) ? { input: normalizeInputModalities(m.input, ['text']) } : {}),
             }))
         : [],
+      ...(provider.sync === false ? { sync: false } : {}),
     };
   }
 

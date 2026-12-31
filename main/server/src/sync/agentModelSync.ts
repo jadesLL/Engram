@@ -4,14 +4,17 @@ import { getSetting, setSetting } from '../lib/db.js';
 import {
   AGENT_MODEL_CONFIG_KEY,
   AGENT_MODEL_CONFIG_MAX_BYTES,
+  OFFICIAL_PROVIDER_SCOPE,
   agentModelConfigDigest,
   hasAgentModelConfig,
   mergeAgentModelConfig,
   parseAgentModelConfig,
+  projectAgentModelConfigForSync,
   readAgentModelConfig,
   stableStringify,
   usableTombstones,
   withoutDefaultModel,
+  withoutSyncTombstones,
   writeAgentModelConfig,
   type SyncedAgentModelConfig,
 } from '../lib/agentModelConfig.js';
@@ -29,6 +32,22 @@ import { currentNodeId } from './store.js';
 
 export const AGENT_MODEL_SYNC_DIGEST_KEY = 'agent_model_sync_digest';
 export const AGENT_MODEL_SYNC_PENDING_KEY = 'agent_model_sync_pending';
+
+function withTombstones(
+  config: SyncedAgentModelConfig,
+  removedProviders: Record<string, number>
+): SyncedAgentModelConfig {
+  return {
+    ...config,
+    default: { provider: '', model: '' },
+    ...(Object.keys(removedProviders).length ? { removedProviders } : {}),
+  };
+}
+
+function officialHasContent(official: SyncedAgentModelConfig['official']): boolean {
+  if (Array.isArray(official.models)) return official.models.length > 0;
+  return Object.keys(official).length > 0;
+}
 
 const START_DELAY_MS = 4000;
 const INTERVAL_MS = 5 * 60 * 1000;
@@ -63,24 +82,28 @@ function applyRemoteConfig(
   explicitHome?: string,
 ): boolean {
   const fullLocal = readLocalModels(explicitHome);
-  const local = withoutDefaultModel(fullLocal);
-  const merged = withoutDefaultModel(mergeAgentModelConfig(local, remote));
+  const local = withoutSyncTombstones(withoutDefaultModel(fullLocal));
+  // 远端墓碑是删除依据，必须保留；只清掉本机 native 配置里可能残留的旧墓碑。
+  const remoteClean = withoutDefaultModel(remote);
+  const merged = withoutDefaultModel(mergeAgentModelConfig(local, remoteClean));
 
-  const mergedDigest = agentModelConfigDigest(merged);
-  const localDigest = agentModelConfigDigest(local);
-  const remoteDigest = agentModelConfigDigest(withoutDefaultModel(remote));
+  // 写回本机的只有模型配置内容与默认模型；同步墓碑只存在偏好里，不写进 native_agent_models。
+  const nextFull: SyncedAgentModelConfig = {
+    version: 1,
+    official: merged.official,
+    providers: merged.providers,
+    default: fullLocal.default,
+    keys: merged.keys,
+  };
+  const contentChanged = stableStringify({ official: merged.official, providers: merged.providers, keys: merged.keys })
+    !== stableStringify({ official: local.official, providers: local.providers, keys: local.keys });
 
-  if (mergedDigest !== localDigest) {
+  if (contentChanged) {
     try {
-      // 保留本机的 default（默认模型不同步）
-      const nextFull: SyncedAgentModelConfig = {
-        ...merged,
-        default: fullLocal.default,
-      };
       if (explicitHome && explicitHome !== bundledDshHome()) {
         const removeProviders = Object.keys(local.providers).filter((id) => !(id in merged.providers));
         const removeKeys = Object.keys(local.keys).filter((ref) => !(ref in merged.keys));
-        writeAgentModelConfig(explicitHome, merged, {
+        writeAgentModelConfig(explicitHome, nextFull, {
           ...(removeProviders.length ? { removeProviders } : {}),
           ...(removeKeys.length ? { removeKeys } : {}),
         });
@@ -99,16 +122,25 @@ function applyRemoteConfig(
   }
   setSetting(AGENT_MODEL_SYNC_PENDING_KEY, '');
 
-  if (mergedDigest === remoteDigest) {
-    setSetting(AGENT_MODEL_CONFIG_KEY, stableStringify(merged));
-    setSetting(AGENT_MODEL_SYNC_DIGEST_KEY, mergedDigest);
-    return true;
-  }
+  // 偏好只保存「同步投影」：sync:false 的提供商与其 Key 不进入偏好，也不会被上传。
+  const mergedProjection = withTombstones(
+    projectAgentModelConfigForSync(merged),
+    usableTombstones(merged.removedProviders, {})
+  );
+  const remoteProjection = withTombstones(
+    projectAgentModelConfigForSync(remoteClean),
+    usableTombstones(remoteClean.removedProviders, {})
+  );
+  const mergedDigest = agentModelConfigDigest(mergedProjection);
+  const remoteDigest = agentModelConfigDigest(remoteProjection);
 
-  const updatedAt = Math.max(Date.now(), remoteUpdatedAt + 1);
-  setSetting(AGENT_MODEL_CONFIG_KEY, stableStringify(merged));
-  setSetting('sync_preference:' + AGENT_MODEL_CONFIG_KEY, JSON.stringify({ updatedAt, nodeId: currentNodeId() }));
+  setSetting(AGENT_MODEL_CONFIG_KEY, stableStringify(mergedProjection));
   setSetting(AGENT_MODEL_SYNC_DIGEST_KEY, mergedDigest);
+  if (mergedDigest === remoteDigest) return true;
+
+  // 本机仍有远端没有的同步内容（或本机不同步提供商留下的墓碑），按 LWW 回推一次后收敛。
+  const updatedAt = Math.max(Date.now(), remoteUpdatedAt + 1);
+  setSetting('sync_preference:' + AGENT_MODEL_CONFIG_KEY, JSON.stringify({ updatedAt, nodeId: currentNodeId() }));
   recordLocalChange('preference', AGENT_MODEL_CONFIG_KEY);
   return true;
 }
@@ -157,19 +189,27 @@ export function retryPendingAgentModelConfig(): Promise<void> {
 }
 
 function carriedTombstones(previous: SyncedAgentModelConfig | null, local: SyncedAgentModelConfig): Record<string, number> {
-  return usableTombstones(previous?.removedProviders, local.providers);
+  const active = usableTombstones(previous?.removedProviders, {});
+  const out: Record<string, number> = {};
+  for (const [id, ts] of Object.entries(active)) {
+    if (id === OFFICIAL_PROVIDER_SCOPE) {
+      // 本机官方提供商已重新勾选同步 → 墓碑作废；仍是 sync:false 或已没有内容 → 继续携带墓碑。
+      if (local.official.sync === false || !officialHasContent(local.official)) out[id] = ts;
+      continue;
+    }
+    const provider = local.providers[id];
+    if (!provider || provider.sync === false) out[id] = ts;
+  }
+  return out;
 }
 
 /** 镜像本机模型配置到偏好（本机 → 同步） */
 export function mirrorAgentModelConfig(explicitHome?: string): boolean {
   try {
     if (!retryPendingSync()) return false;
-    const local = withoutDefaultModel(readLocalModels(explicitHome));
+    const local = withoutSyncTombstones(withoutDefaultModel(readLocalModels(explicitHome)));
     const tombstones = carriedTombstones(readSyncedAgentModelConfig(), local);
-    const config: SyncedAgentModelConfig = {
-      ...local,
-      ...(Object.keys(tombstones).length ? { removedProviders: tombstones } : {}),
-    };
+    const config = withTombstones(projectAgentModelConfigForSync(local), tombstones);
     if (!hasAgentModelConfig(config) && !Object.keys(tombstones).length) return false;
     const value = stableStringify(config);
     if (Buffer.byteLength(value, 'utf8') > AGENT_MODEL_CONFIG_MAX_BYTES) {
@@ -192,6 +232,33 @@ export function mirrorAgentModelConfig(explicitHome?: string): boolean {
     return true;
   } catch (error) {
     warn('[sync] 镜像内置 Agent 模型配置失败（不影响其它同步）:', error);
+    return false;
+  }
+}
+
+/**
+ * 记录一次提供商级同步状态变化：原先同步、现在取消同步时写入提供商墓碑并立即镜像，
+ * 其它端收到后删除该提供商此前同步过去的副本（本机保留 sync:false 的提供商不被远端墓碑删除）。
+ * 重新勾选同步时墓碑由 mirrorAgentModelConfig 按本机最新状态自动作废并恢复上传。
+ */
+export function recordProviderSyncChange(
+  providerId: string,
+  wasSynced: boolean,
+  isSynced: boolean,
+  explicitHome?: string
+): boolean {
+  const id = providerId === OFFICIAL_PROVIDER_SCOPE ? OFFICIAL_PROVIDER_SCOPE : String(providerId || '').trim();
+  if (!id || !wasSynced || isSynced) return false;
+  try {
+    const current = readSyncedAgentModelConfig() ?? withoutDefaultModel(readLocalModels(explicitHome));
+    setSetting(AGENT_MODEL_CONFIG_KEY, stableStringify({
+      ...withoutSyncTombstones(current),
+      default: { provider: '', model: '' },
+      removedProviders: { ...(current.removedProviders ?? {}), [id]: Date.now() },
+    }));
+    return true;
+  } catch (error) {
+    warn('[sync] 记录内置 Agent 提供商取消同步失败（不影响本机保存）:', error);
     return false;
   }
 }

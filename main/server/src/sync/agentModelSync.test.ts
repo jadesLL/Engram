@@ -19,6 +19,7 @@ process.env.DATA_DIR = temp;
 
 let db: any;
 let getSetting: typeof import('../lib/db.js').getSetting;
+let setSetting: typeof import('../lib/db.js').setSetting;
 let sync: typeof import('./agentModelSync.js');
 let preferences: typeof import('./preferences.js');
 let agentModelConfig: typeof import('../lib/agentModelConfig.js');
@@ -93,10 +94,18 @@ function remoteConfigJson(): string {
   return agentModelConfig.stableStringify(config);
 }
 
+function resetSyncState(): void {
+  setSetting('agent_model_config', '');
+  setSetting('agent_model_sync_digest', '');
+  setSetting('agent_model_sync_pending', '');
+  setSetting('sync_preference:agent_model_config', '');
+}
+
 before(async () => {
   const dbMod = await import('../lib/db.js');
   db = dbMod.db;
   getSetting = dbMod.getSetting;
+  setSetting = dbMod.setSetting;
   dbMod.migrate();
   const categories = await import('./categories.js');
   categories.saveSyncCategories({ settings: true });
@@ -181,4 +190,167 @@ test('markAgentProviderDeleted 与远端墓碑：删除提供商与专用 Key �
   const afterLocal = nativeConfig.getNativeModelsConfig();
   assert.equal(afterLocal.providers.dashscope, undefined);
   assert.equal(afterLocal.keys.DASHSCOPE_API_KEY, undefined);
+});
+
+test('提供商级同步开关：镜像只上传同步提供商；取消同步写墓碑并保留本机模型/Key；重新勾选恢复同步', () => {
+  resetSyncState();
+  const localDefault = { provider: 'dashscope', model: 'qwen-1' };
+  nativeConfig.saveNativeModelsConfig({
+    version: 1,
+    official: {
+      apiKeyEnv: 'DEEPSEEK_API_KEY',
+      models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', inputModalities: ['text'] }],
+      sync: false,
+    },
+    providers: {
+      dashscope: {
+        displayName: 'DashScope',
+        api: 'openai-completions',
+        baseURL: 'https://dash.example/v1',
+        apiKeyEnv: 'DASHSCOPE_API_KEY',
+        models: [{ id: 'qwen-1', name: 'Qwen 1' }, { id: 'qwen-2', name: 'Qwen 2' }],
+      },
+      localOnly: {
+        displayName: 'Local Only',
+        baseURL: 'https://local.example/v1',
+        apiKeyEnv: 'LOCAL_KEY',
+        models: [{ id: 'local-model' }],
+        sync: false,
+      },
+    },
+    default: localDefault,
+    keys: { DEEPSEEK_API_KEY: 'ds-key', DASHSCOPE_API_KEY: 'dash-key', LOCAL_KEY: 'local-key' },
+  });
+  assert.equal(sync.mirrorAgentModelConfig(), true);
+  let synced = sync.readSyncedAgentModelConfig();
+  assert.ok(synced);
+  assert.deepEqual(synced.official, {}, 'sync:false 的官方配置不进入同步载荷');
+  assert.deepEqual(Object.keys(synced.providers), ['dashscope'], 'sync:false 的自定义提供商不进入同步载荷');
+  assert.deepEqual(synced.providers.dashscope?.models.map((model) => model.id), ['qwen-1', 'qwen-2']);
+  assert.deepEqual(synced.keys, { DASHSCOPE_API_KEY: 'dash-key' });
+  assert.deepEqual(synced.default, { provider: '', model: '' });
+
+  // 取消 dashscope 整个提供商的同步：本机保留模型与 Key，写墓碑并从同步载荷移除。
+  const cfg = nativeConfig.getNativeModelsConfig();
+  const dashscope = cfg.providers.dashscope;
+  assert.ok(dashscope);
+  dashscope.sync = false;
+  nativeConfig.saveNativeModelsConfig(cfg);
+  assert.equal(sync.recordProviderSyncChange('dashscope', true, false), true);
+  assert.equal(sync.mirrorAgentModelConfig(), true);
+  const localAfter = nativeConfig.getNativeModelsConfig();
+  assert.equal(localAfter.providers.dashscope?.sync, false, '取消同步后本机保留整个提供商');
+  assert.deepEqual(localAfter.providers.dashscope?.models.map((model) => model.id), ['qwen-1', 'qwen-2']);
+  assert.equal(localAfter.keys.DASHSCOPE_API_KEY, 'dash-key');
+  assert.deepEqual(localAfter.default, localDefault, '默认模型不被同步开关改动');
+  synced = sync.readSyncedAgentModelConfig();
+  assert.ok(synced?.removedProviders?.dashscope, '取消同步写入提供商墓碑');
+  assert.equal(synced?.providers.dashscope, undefined);
+  assert.equal(synced?.keys.DASHSCOPE_API_KEY, undefined, '取消同步的提供商 Key 不上传');
+
+  // 重新勾选同步：墓碑作废，提供商与 Key 回到同步载荷。
+  const reenabledCfg = nativeConfig.getNativeModelsConfig();
+  delete reenabledCfg.providers.dashscope?.sync;
+  nativeConfig.saveNativeModelsConfig(reenabledCfg);
+  assert.equal(sync.recordProviderSyncChange('dashscope', false, true), false);
+  assert.equal(sync.mirrorAgentModelConfig(), true);
+  synced = sync.readSyncedAgentModelConfig();
+  assert.equal(synced?.removedProviders?.dashscope, undefined, '重新勾选同步后墓碑被清掉');
+  assert.deepEqual(synced?.providers.dashscope?.models.map((model) => model.id), ['qwen-1', 'qwen-2']);
+  assert.equal(synced?.keys.DASHSCOPE_API_KEY, 'dash-key');
+
+  // 官方 DeepSeek 也是一个提供商：取消同步后 official 从载荷移除并写 deepseek-official 墓碑。
+  const officialCfg = nativeConfig.getNativeModelsConfig();
+  officialCfg.official.sync = false;
+  nativeConfig.saveNativeModelsConfig(officialCfg);
+  assert.equal(sync.recordProviderSyncChange(agentModelConfig.OFFICIAL_PROVIDER_SCOPE, true, false), true);
+  assert.equal(sync.mirrorAgentModelConfig(), true);
+  synced = sync.readSyncedAgentModelConfig();
+  assert.deepEqual(synced?.official, {});
+  assert.ok(synced?.removedProviders?.[agentModelConfig.OFFICIAL_PROVIDER_SCOPE]);
+  assert.equal(synced?.keys.DEEPSEEK_API_KEY, undefined);
+  assert.equal(nativeConfig.getNativeModelsConfig().official.sync, false, '本机官方配置保留');
+  assert.deepEqual(nativeConfig.getNativeModelsConfig().default, localDefault, '默认模型仍不被改动');
+});
+
+test('应用远端提供商墓碑：删除已同步提供商与其专属 Key，保留本机不同步提供商 / Key，默认模型不变', async () => {
+  resetSyncState();
+  const localDefault = { provider: 'dashscope', model: 'qwen-1' };
+  nativeConfig.saveNativeModelsConfig({
+    version: 1,
+    official: {
+      apiKeyEnv: 'DEEPSEEK_API_KEY',
+      models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', inputModalities: ['text'] }],
+    },
+    providers: {
+      dashscope: {
+        displayName: 'B DashScope',
+        api: 'openai-completions',
+        baseURL: 'https://dash.example/v1',
+        apiKeyEnv: 'DASHSCOPE_API_KEY',
+        models: [{ id: 'qwen-1' }],
+      },
+      other: {
+        displayName: 'Other',
+        baseURL: 'https://other.example/v1',
+        apiKeyEnv: 'OTHER_KEY',
+        models: [{ id: 'other-model' }],
+      },
+      localOnly: {
+        displayName: 'LocalOnly',
+        baseURL: 'https://local.example/v1',
+        apiKeyEnv: 'LOCAL_KEY',
+        models: [{ id: 'local-model' }],
+        sync: false,
+      },
+    },
+    default: localDefault,
+    keys: {
+      DEEPSEEK_API_KEY: 'ds-key',
+      DASHSCOPE_API_KEY: 'dash-key',
+      OTHER_KEY: 'other-key',
+      LOCAL_KEY: 'local-key',
+    },
+  });
+  const stamp = Date.now() + 5000;
+  const remote = agentModelConfig.normalizeAgentModelConfig({
+    version: 1,
+    official: {},
+    providers: {},
+    keys: {},
+    removedProviders: {
+      dashscope: stamp,
+      [agentModelConfig.OFFICIAL_PROVIDER_SCOPE]: stamp,
+      localOnly: stamp,
+    },
+  });
+  assert.ok(remote);
+  const updatedAt = Date.now() + 60_000;
+  preferences.mergePreference(agentModelConfig.AGENT_MODEL_CONFIG_KEY, {
+    value: agentModelConfig.stableStringify(remote),
+    updatedAt,
+    nodeId: 'node-a',
+  });
+  await sync.onAgentModelPreferenceApplied(agentModelConfig.AGENT_MODEL_CONFIG_KEY, updatedAt);
+
+  const after = nativeConfig.getNativeModelsConfig();
+  assert.equal(after.providers.dashscope, undefined, '已同步提供商的副本被远端墓碑删除');
+  assert.equal(after.keys.DASHSCOPE_API_KEY, undefined, '不再被引用的提供商专属 Key 被删除');
+  assert.equal(after.providers.other?.models[0].id, 'other-model', '其它同步提供商保留');
+  assert.equal(after.keys.OTHER_KEY, 'other-key');
+  assert.equal(after.providers.localOnly?.sync, false, '本机不同步提供商不被远端墓碑删除');
+  assert.equal(after.providers.localOnly?.models[0].id, 'local-model');
+  assert.equal(after.keys.LOCAL_KEY, 'local-key');
+  assert.deepEqual(after.official.models, [], '官方提供商被远端墓碑删除（空数组保留，不回填默认模型）');
+  assert.equal(after.keys.DEEPSEEK_API_KEY, undefined);
+  assert.deepEqual(after.default, localDefault, '远端同步绝不改写本机默认模型');
+
+  const stored = agentModelConfig.parseAgentModelConfig(
+    preferences.preferenceValue(agentModelConfig.AGENT_MODEL_CONFIG_KEY)?.value
+  );
+  assert.ok(stored?.removedProviders?.dashscope);
+  assert.ok(stored?.removedProviders?.localOnly);
+  assert.ok(stored?.removedProviders?.[agentModelConfig.OFFICIAL_PROVIDER_SCOPE]);
+  assert.deepEqual(Object.keys(stored?.providers ?? {}), ['other'], '同步投影里只有其它同步提供商');
+  assert.equal(stored?.providers.localOnly, undefined, '本机不同步提供商不进入同步偏好');
 });

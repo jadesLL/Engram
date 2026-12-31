@@ -35,6 +35,8 @@ import {
 
 /** 同步偏好项 key（走 preference 管道，归属「设置」分类） */
 export const AGENT_MODEL_CONFIG_KEY = 'agent_model_config';
+/** 官方 DeepSeek 提供商在 `removedProviders` 里使用的墓碑 key（与官方 providerId 一致，自定义提供商禁用该 id） */
+export const OFFICIAL_PROVIDER_SCOPE = 'deepseek-official';
 /** 同步值上限（契约 256KB；mergePreference 另有 1MB 兜底） */
 export const AGENT_MODEL_CONFIG_MAX_BYTES = 256 * 1024;
 /** 删除墓碑保留时长：过期墓碑不再随载荷传输（防止载荷随时间无限增长） */
@@ -58,6 +60,8 @@ export interface SyncedProviderConfig {
   /** 缺省 = <ID>_API_KEY */
   apiKeyEnv?: string;
   models: SyncedProviderModel[];
+  /** 整个提供商是否参与多端同步：缺省 / true = 同步（默认）；false = 仅本机保留，不上传也不被远端删除 */
+  sync?: boolean;
 }
 
 /** 官方 DeepSeek 模型条目（llm-deepseek 的 config） */
@@ -74,6 +78,8 @@ export interface SyncedOfficialConfig {
   baseURL?: string;
   maxTokens?: number;
   models?: SyncedOfficialModel[];
+  /** 官方 DeepSeek 提供商是否参与多端同步：缺省 / true = 同步（默认）；false = 仅本机保留 */
+  sync?: boolean;
 }
 
 /** 默认模型（agent-default-model） */
@@ -94,12 +100,13 @@ export interface SyncedAgentModelConfig {
   default: SyncedDefaultModel;
   keys: Record<string, string>;
   /**
-   * 已删除提供商的墓碑：providerId → 删除时间（ms）。
+   * 已删除 / 已取消同步提供商的墓碑：providerId（官方为 `deepseek-official`）→ 时间（ms）。
    *
    * 并集合并无法表达「删除」：没有这个字段时，任何一端删掉的提供商都会被仍持有它的
    * 对端在下一轮合并里带回来（2026-12-06 用户报「密钥删了又被同步回来」）。
-   * 墓碑只描述「删除动作」、不改并集语义：远端载荷里仍列出的提供商视为重新添加，
-   * 以远端为准丢掉本地墓碑；老载荷没有该字段 = 没有删除记录，行为与之前一致。
+   * 取消某提供商的「同步」也写入该墓碑并让其它同步设备移除其副本；本机保留的 sync:false
+   * 提供商不会被远端墓碑删除。远端载荷里仍列出该提供商视为重新启用，以远端为准丢掉本地墓碑；
+   * 老载荷没有该字段 = 没有删除记录，行为与之前一致。
    */
   removedProviders?: Record<string, number>;
 }
@@ -448,6 +455,7 @@ function normalizeProvider(id: string, raw: Record<string, unknown>): SyncedProv
     ...(optionalString(raw.baseURL) ? { baseURL: optionalString(raw.baseURL) } : {}),
     ...(optionalString(raw.apiKeyEnv) ? { apiKeyEnv: optionalString(raw.apiKeyEnv) } : {}),
     models,
+    ...(raw.sync === false ? { sync: false } : {}),
   };
   // id 必须可用；没有模型、也没有地址的条目对 dsh 没意义，直接丢弃
   if (!/^[A-Za-z0-9._-]+$/.test(id)) return null;
@@ -483,6 +491,7 @@ function normalizeOfficial(raw: Record<string, unknown>): SyncedOfficialConfig {
     }
     if (models.length) out.models = models;
   }
+  if (raw.sync === false) out.sync = false;
   return out;
 }
 
@@ -558,11 +567,63 @@ function mergeProvider(local: SyncedProviderConfig, remote: SyncedProviderConfig
   return merged;
 }
 
+/** 去掉提供商上的本机同步标记（上传载荷里的提供商都是已勾选同步的） */
+function withoutProviderSyncFlag<T extends { sync?: boolean }>(value: T): T {
+  if (value.sync === undefined) return value;
+  const copy = { ...value };
+  delete copy.sync;
+  return copy;
+}
+
+/** 官方配置是否有实际内容（models 为空数组视为已移除，不因为只剩 models:[] 就保留 Key） */
+function officialHasContent(official: SyncedOfficialConfig): boolean {
+  if (Array.isArray(official.models)) return official.models.length > 0;
+  return Object.keys(official).length > 0;
+}
+
+/** 去掉同步墓碑，只保留本机模型配置内容（默认模型另行保留） */
+export function withoutSyncTombstones(config: SyncedAgentModelConfig): SyncedAgentModelConfig {
+  if (!config.removedProviders) return config;
+  const { removedProviders: _providers, ...rest } = config;
+  return rest;
+}
+
+/**
+ * 本机配置 → 同步投影：只保留勾选同步的提供商（官方 DeepSeek 与自定义提供商）、
+ * 这些提供商引用到的 Key；未勾选的提供商整个省略（模型、名称、地址、Key 都不上传）。
+ * 默认模型恒为空；墓碑由调用方按同步状态附加，这里不携带。
+ */
+export function projectAgentModelConfigForSync(config: SyncedAgentModelConfig): SyncedAgentModelConfig {
+  let official: SyncedOfficialConfig = {};
+  if (config.official.sync !== false && officialHasContent(config.official)) {
+    official = withoutProviderSyncFlag(config.official);
+  }
+  const providers: Record<string, SyncedProviderConfig> = {};
+  for (const [id, provider] of Object.entries(config.providers)) {
+    if (provider.sync === false) continue;
+    providers[id] = withoutProviderSyncFlag(cloneProvider(provider));
+  }
+  const refs = new Set<string>();
+  if (officialHasContent(official)) refs.add(officialKeyRef(official));
+  for (const [id, provider] of Object.entries(providers)) refs.add(modelKeyRef(id, provider.apiKeyEnv));
+  const keys: Record<string, string> = {};
+  for (const [ref, value] of Object.entries(config.keys)) {
+    if (refs.has(ref)) keys[ref] = value;
+  }
+  return {
+    version: 1,
+    official,
+    providers,
+    default: { provider: '', model: '' },
+    keys,
+  };
+}
+
 /** 一份配置里仍被引用到的 Key ref（provider 的 apiKeyEnv 或官方 apiKeyEnv） */
 function referencedKeyRefs(config: Pick<SyncedAgentModelConfig, 'providers' | 'official'>): Set<string> {
   const refs = new Set<string>();
   for (const [id, provider] of Object.entries(config.providers)) refs.add(modelKeyRef(id, provider.apiKeyEnv));
-  if (Object.keys(config.official).length > 0) refs.add(officialKeyRef(config.official));
+  if (officialHasContent(config.official)) refs.add(officialKeyRef(config.official));
   return refs;
 }
 
@@ -599,40 +660,88 @@ export function mergeAgentModelConfig(
   local: SyncedAgentModelConfig,
   remote: SyncedAgentModelConfig
 ): SyncedAgentModelConfig {
-  const providers: Record<string, SyncedProviderConfig> = {};
-  for (const [id, provider] of Object.entries(local.providers)) providers[id] = cloneProvider(provider);
-  for (const [id, provider] of Object.entries(remote.providers)) {
-    providers[id] = providers[id] ? mergeProvider(providers[id], provider) : cloneProvider(provider);
-  }
-  const official: SyncedOfficialConfig = { ...local.official };
-  if (remote.official.apiKeyEnv !== undefined) official.apiKeyEnv = remote.official.apiKeyEnv;
-  if (remote.official.baseURL !== undefined) official.baseURL = remote.official.baseURL;
-  if (remote.official.maxTokens !== undefined) official.maxTokens = remote.official.maxTokens;
-  if (remote.official.models !== undefined) official.models = remote.official.models.map((model) => ({ ...model }));
-
-  // 墓碑：先合并且只保留合法 / 未过期的；再按「这一侧是否仍列出该提供商」清掉已重新添加的墓碑。
-  // 注意不能用并集后的 providers 过滤——本机仍持有的提供商正是要被远端墓碑删掉的对象。
+  // 墓碑：先合并且只保留合法 / 未过期的；再按「这一侧是否仍列出该提供商」清掉已重新启用的墓碑。
   const tombstones = usableTombstones(
     { ...(local.removedProviders ?? {}), ...(remote.removedProviders ?? {}) },
     {}
   );
-  // 远端载荷（LWW 最新的一份）仍列出该提供商 = 对端认为它还在（或重新添加过），以远端为准
+  // 远端载荷（LWW 最新的一份）仍列出该提供商 = 对端认为它还在同步（或重新启用），以远端为准
   for (const id of Object.keys(remote.providers)) delete tombstones[id];
-  // 本机有该提供商、远端也没打算删它 → 本地墓碑是陈旧的（本机重新添加过）
-  for (const id of Object.keys(local.providers)) {
+  const remoteOfficialPresent = remote.official.sync !== false && officialHasContent(remote.official);
+  if (remoteOfficialPresent) delete tombstones[OFFICIAL_PROVIDER_SCOPE];
+  // 本机该提供商处于同步状态、远端也没打算删它 → 本地墓碑是陈旧的（本机重新启用了同步）
+  for (const [id, localProvider] of Object.entries(local.providers)) {
+    if (localProvider.sync === false) continue;
     const remoteDeletes = remote.removedProviders?.[id] !== undefined && !remote.providers[id];
     if (!remoteDeletes) delete tombstones[id];
   }
+  if (local.official.sync !== false && officialHasContent(local.official)) {
+    const remoteDeletes = remote.removedProviders?.[OFFICIAL_PROVIDER_SCOPE] !== undefined && !remoteOfficialPresent;
+    if (!remoteDeletes) delete tombstones[OFFICIAL_PROVIDER_SCOPE];
+  }
 
   const removedRefs = new Set<string>();
-  for (const id of Object.keys(tombstones)) {
-    const provider = providers[id];
-    if (!provider) continue;
-    removedRefs.add(modelKeyRef(id, provider.apiKeyEnv));
-    delete providers[id];
+  let official: SyncedOfficialConfig;
+  if (remoteOfficialPresent) {
+    official = cloneProviderOfficial(local.official);
+    // 远端仍列出官方配置（已勾选同步）= 远端最新，恢复为同步状态；只覆盖远端给出的字段，
+    // 兼容旧载荷只带部分元数据、没带 models 时的本机目录保留。
+    delete official.sync;
+    if (remote.official.apiKeyEnv !== undefined) official.apiKeyEnv = remote.official.apiKeyEnv;
+    if (remote.official.baseURL !== undefined) official.baseURL = remote.official.baseURL;
+    if (remote.official.maxTokens !== undefined) official.maxTokens = remote.official.maxTokens;
+    if (remote.official.models !== undefined) {
+      official.models = remote.official.models.map((model) => ({
+        ...model,
+        ...(model.inputModalities ? { inputModalities: [...model.inputModalities] } : {}),
+      }));
+    }
+  } else if (local.official.sync === false) {
+    // 本机官方提供商是「仅本机」：远端/本地墓碑都不删它，继续同步墓碑让其它端保持删除。
+    official = cloneProviderOfficial(local.official);
+  } else if (tombstones[OFFICIAL_PROVIDER_SCOPE] !== undefined) {
+    if (officialHasContent(local.official)) removedRefs.add(officialKeyRef(local.official));
+    official = { models: [] };
+  } else {
+    official = cloneProviderOfficial(local.official);
   }
+
+  const providers: Record<string, SyncedProviderConfig> = {};
+  const localProvider = (id: string) => local.providers[id];
+  const remoteProvider = (id: string) => remote.providers[id];
+  const providerIds = new Set([...Object.keys(local.providers), ...Object.keys(remote.providers)]);
+  for (const id of providerIds) {
+    const lp = localProvider(id);
+    const rp = remoteProvider(id);
+    if (rp) {
+      // 远端列出该提供商（已勾选同步）优先，即使本机此前是 sync:false 也以远端最新为准
+      providers[id] = withoutProviderSyncFlag(mergeProvider(lp ?? rp, rp));
+      continue;
+    }
+    if (tombstones[id] !== undefined) {
+      if (lp && lp.sync === false) {
+        // 本机主动保留的「仅本机」提供商不被墓碑删除
+        providers[id] = cloneProvider(lp);
+      } else if (lp) {
+        removedRefs.add(modelKeyRef(id, lp.apiKeyEnv));
+      }
+      continue;
+    }
+    if (lp) providers[id] = cloneProvider(lp);
+  }
+
   const liveRefs = referencedKeyRefs({ providers, official });
-  const keys: Record<string, string> = { ...local.keys, ...remote.keys };
+  const syncedRefs = new Set<string>();
+  for (const [id, provider] of Object.entries(providers)) {
+    if (provider.sync !== false) syncedRefs.add(modelKeyRef(id, provider.apiKeyEnv));
+  }
+  if (official.sync !== false && officialHasContent(official)) syncedRefs.add(officialKeyRef(official));
+
+  // 本机 Key 全部保留（本机不同步提供商也要用）；远端 Key 只接收合并后仍被同步提供商引用的。
+  const keys: Record<string, string> = { ...local.keys };
+  for (const [ref, value] of Object.entries(remote.keys)) {
+    if (syncedRefs.has(ref)) keys[ref] = value;
+  }
   for (const ref of removedRefs) {
     if (!liveRefs.has(ref)) delete keys[ref];
   }
@@ -643,6 +752,16 @@ export function mergeAgentModelConfig(
     default: { provider: '', model: '' },
     keys,
     ...(Object.keys(tombstones).length ? { removedProviders: tombstones } : {}),
+  };
+}
+
+/** 深拷贝官方配置（保留本机 sync:false；写回时不清掉） */
+function cloneProviderOfficial(official: SyncedOfficialConfig): SyncedOfficialConfig {
+  return {
+    ...official,
+    ...(official.models !== undefined
+      ? { models: official.models.map((model) => ({ ...model, ...(model.inputModalities ? { inputModalities: [...model.inputModalities] } : {}) })) }
+      : {}),
   };
 }
 
