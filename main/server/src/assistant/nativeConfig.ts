@@ -531,7 +531,8 @@ function resolveForProvider(
       baseUrl,
       apiKey,
       ...(models.official.maxTokens ? { maxTokens: models.official.maxTokens } : {}),
-      contextWindow: meta?.contextWindow || 128000,
+      // 0 = 模型目录未声明窗口，由运行时设置里的「默认上下文窗口」兜底（见 nativeRuntime.resolveAgentContextWindow）
+      contextWindow: meta?.contextWindow || 0,
       supportsImage: modalities.includes('image'),
       supportsVideo: modalities.includes('video'),
       ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -560,7 +561,8 @@ function resolveForProvider(
     api: normalizeApi(provider.api),
     baseUrl,
     apiKey: effectiveKey,
-    contextWindow: meta?.contextWindow || 128000,
+    // 0 = 模型目录未声明窗口，由运行时设置里的「默认上下文窗口」兜底
+    contextWindow: meta?.contextWindow || 0,
     supportsImage: modalities.includes('image'),
     supportsVideo,
     ...(reasoningEffort ? { reasoningEffort } : {}),

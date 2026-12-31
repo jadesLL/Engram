@@ -40,6 +40,7 @@ import {
 } from './repository.js';
 import { recordSessionChange } from '../sync/index.js';
 import { emit } from '../lib/events.js';
+import { loadSessionTranscript, saveSessionTranscript } from './transcript.js';
 
 /**
  * 一轮对话的编排：落库 + 实时逐字流式事件透传 + 终态收口。
@@ -238,7 +239,10 @@ function beginRun(input: {
   userMessageId: string;
 }): RunDto {
   const run = input.run;
-  const history = collectSessionHistory(input.sessionId, input.userMessageId);
+  // 优先用上一轮实际发给模型的完整转写衔接前缀（Prompt Cache 命中的关键）；
+  // 旧会话/对端同步来的会话没有本地转写时才退回纯文本历史。
+  const savedTranscript = loadSessionTranscript(input.sessionId);
+  const history = savedTranscript.length ? [] : collectSessionHistory(input.sessionId, input.userMessageId);
   const bundle = buildNativePromptBundle(input.message, input.context);
 
   const toolCallRows = new Map<string, string>();
@@ -252,9 +256,11 @@ function beginRun(input: {
     key: input.sessionId,
     systemPrompt: bundle.systemPrompt,
     history,
+    historyTranscript: savedTranscript,
     userContent: bundle.userContent,
     inlineImagePaths: bundle.inlineImagePaths,
     model: getSession(input.sessionId)?.model ?? null,
+    onTranscript: (messages) => saveSessionTranscript(input.sessionId, messages),
     onEvent: (event) => {
       const current = getRun(run.id);
       if (!current || ['completed', 'failed', 'cancelled'].includes(current.status)) return;

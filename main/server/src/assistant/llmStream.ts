@@ -15,7 +15,7 @@ import type { UsageStep } from './usage.js';
 
 export type LlmContentBlock =
   | { type: 'text'; text: string }
-  | { type: 'image'; mimeType: string; dataBase64: string };
+  | { type: 'image'; mimeType: string; dataBase64: string; path?: string };
 
 export interface LlmToolCall {
   id: string;

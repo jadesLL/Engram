@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeJoin } from '../lib/vault.js';
-import { compactMessagesIfNeeded } from './contextCompaction.js';
+import { compactMessagesIfNeeded, estimateTextTokens } from './contextCompaction.js';
 import {
   streamLlmStep,
   type LlmContentBlock,
@@ -46,14 +46,21 @@ export interface AgentTurnOptions {
   key: string;
   /** 独占 System Prompt（含知识库核心规范与命中作业手册） */
   systemPrompt: string;
-  /** 历史对话轮次（user / assistant 交替） */
+  /** 会话尚无完整转写时的兜底历史（仅 user / assistant 正文，旧会话/同步来的会话） */
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  /**
+   * 上一轮实际发给模型的完整消息前缀（不含 system，含 tool_calls / tool 结果 / 精确 userContent）。
+   * 有值时优先于 history：跨轮原样回放才能让 Prompt Cache 的前缀命中。
+   */
+  historyTranscript?: LlmMessage[];
   /** 本轮用户任务正文 */
   userContent: string;
   /** 本轮附带的本地图片路径（vault 相对路径，支持视觉的模型自动直传多模态块） */
   inlineImagePaths?: string[];
   /** 流式事件回调 */
   onEvent: (event: AgentEvent) => void;
+  /** 模型可见消息每次到达稳定状态（压缩改写后、每步工具结果落齐、最终回答落库前）时回调（不含 system） */
+  onTranscript?: (messages: LlmMessage[]) => void;
   /** 本对话指定模型；null/缺省 = 跟随本机默认模型 */
   model?: AgentModelRoute | null;
 }
@@ -116,6 +123,7 @@ function loadInlineImageBlocks(paths: string[] | undefined): LlmContentBlock[] {
         type: 'image',
         mimeType,
         dataBase64: fs.readFileSync(abs).toString('base64'),
+        path: rel,
       });
     } catch {
       /* 忽略不可读附件 */
@@ -124,20 +132,41 @@ function loadInlineImageBlocks(paths: string[] | undefined): LlmContentBlock[] {
   return blocks;
 }
 
-function buildInitialMessages(options: AgentTurnOptions, supportsImage: boolean): LlmMessage[] {
+/** 模型目录声明的上下文窗口优先；仅当模型未声明窗口时才回落到运行时设置里的默认窗口 */
+export function resolveAgentContextWindow(
+  endpointContextWindow: number | undefined | null,
+  settingsContextWindow: number | undefined | null,
+): number {
+  const fromModel = Number(endpointContextWindow);
+  if (Number.isFinite(fromModel) && fromModel > 0) return Math.round(fromModel);
+  const fromSettings = Number(settingsContextWindow);
+  if (Number.isFinite(fromSettings) && fromSettings > 0) return Math.round(fromSettings);
+  return 128000;
+}
+
+export function buildInitialMessages(options: AgentTurnOptions, supportsImage: boolean): LlmMessage[] {
   const messages: LlmMessage[] = [
     { role: 'system', content: options.systemPrompt },
   ];
 
-  // 注入近期历史轮次（锚点分块裁剪：有界防爆窗的同时最大化跨轮前缀缓存命中）
-  const history = selectCacheFriendlyHistory(options.history || []);
-  for (const item of history) {
-    const content = item.content.trim();
-    if (!content) continue;
-    messages.push({
-      role: item.role === 'assistant' ? 'assistant' : 'user',
-      content: content.length > 6000 ? `${content.slice(0, 6000)}\n…[历史消息已截断]` : content,
-    });
+  if (options.historyTranscript && options.historyTranscript.length > 0) {
+    // 跨轮前缀逐字节一致：完整回放上一轮（含工具调用、工具结果与精确 userContent），
+    // 不再按条数裁剪/截断历史——上下文预算由 contextCompaction 在接近真实窗口时统一治理。
+    for (const item of options.historyTranscript) {
+      if (item.role === 'system') continue;
+      messages.push(item);
+    }
+  } else {
+    // 旧会话 / 对端同步来的会话没有本地转写：退回纯文本历史（锚点分块裁剪，有界防爆窗）
+    const history = selectCacheFriendlyHistory(options.history || []);
+    for (const item of history) {
+      const content = item.content.trim();
+      if (!content) continue;
+      messages.push({
+        role: item.role === 'assistant' ? 'assistant' : 'user',
+        content: content.length > 6000 ? `${content.slice(0, 6000)}\n…[历史消息已截断]` : content,
+      });
+    }
   }
 
   const imageBlocks = supportsImage ? loadInlineImageBlocks(options.inlineImagePaths) : [];
@@ -183,12 +212,25 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
   activeControllers.set(options.key, controller);
 
   const settings = getNativeRuntimeSettings();
-  const contextWindow = Math.min(endpoint.contextWindow || settings.contextWindow, settings.contextWindow || 128000);
+  // 模型目录声明的窗口（如 DeepSeek 1M）才是真实上限；settings.contextWindow 只是未声明时的兜底。
+  // 过去这里取 Math.min(..., settings.contextWindow) 把 1M 模型硬夹到 128k，96k 就触发压缩重写，
+  // 每一次折叠/摘要都会击穿整段前缀缓存（单轮多步命中率因此掉到 60% 出头）。
+  const contextWindow = resolveAgentContextWindow(endpoint.contextWindow, settings.contextWindow);
   const registry = resolveNativeToolRegistry();
+  // 工具定义同样参与请求前缀且计入 prompt tokens，压缩预算必须把它算进去
+  const toolsReserveTokens = estimateTextTokens(JSON.stringify(registry.definitions));
 
   const done = (async (): Promise<{ ok: boolean; error?: string }> => {
     let messages = buildInitialMessages(options, endpoint.supportsImage);
     let stopReason = 'stop';
+    const persistTranscript = (): void => {
+      if (!options.onTranscript) return;
+      try {
+        options.onTranscript(messages.slice(1));
+      } catch {
+        /* 转写持久化失败不影响本轮运行 */
+      }
+    };
 
     try {
       for (let step = 1; step <= settings.maxSteps; step += 1) {
@@ -204,10 +246,13 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           endpoint,
           contextWindow,
           thresholdRatio: settings.compactionThreshold,
+          reserveTokens: toolsReserveTokens,
           signal: controller.signal,
         });
-        messages = compacted.messages;
         if (compacted.compacted) {
+          messages = compacted.messages;
+          // 压缩改写了历史前缀：立即把改写后的稳定前缀落库，下一轮从这里续写
+          persistTranscript();
           emitSafe(options.onEvent, { kind: 'status', text: '已自动整理较早上下文' });
         }
 
@@ -258,6 +303,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
 
         // 没有工具调用 → 本轮完成
         if (!result.toolCalls.length) {
+          persistTranscript();
           stopReason = result.finishReason || 'stop';
           emitSafe(options.onEvent, { kind: 'turn-end', reason: stopReason });
           return { ok: true };
@@ -294,6 +340,8 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
             ...(outcome.ok ? {} : { isError: true }),
           });
         }
+        // 只有一轮里的全部工具结果都落齐后才提交转写，避免中断留下「有 tool_call 无结果」的坏前缀
+        persistTranscript();
       }
 
       stopReason = 'max_steps';

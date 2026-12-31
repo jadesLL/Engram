@@ -501,7 +501,10 @@ export function mergeSessionSnapshot(
        VALUES(?,?,?,?,?,?,?)
        ON CONFLICT(id) DO UPDATE SET content = excluded.content, metadata = excluded.metadata`
     );
+    const hasMessage = db.prepare(`SELECT 1 FROM assistant_messages WHERE id = ?`);
+    let broughtNewMessage = false;
     for (const message of snapshot.messages || []) {
+      if (!hasMessage.get(message.id)) broughtNewMessage = true;
       upsertMessage.run(
         message.id,
         session.id,
@@ -511,6 +514,11 @@ export function mergeSessionSnapshot(
         message.metadata || '{}',
         message.createdAt || now()
       );
+    }
+    // 对端同步进来本机没见过的消息：本地模型转写已不再是完整会话前缀，直接失效，
+    // 下一轮退回文本历史重建（否则会把缺了对端消息的旧转写当前缀发给模型）。
+    if (broughtNewMessage) {
+      db.prepare(`DELETE FROM assistant_transcripts WHERE session_id = ?`).run(session.id);
     }
 
     const upsertRun = db.prepare(
@@ -532,7 +540,6 @@ export function mergeSessionSnapshot(
          completed_at = excluded.completed_at
        WHERE excluded.updated_at >= assistant_runs.updated_at`
     );
-    const hasMessage = db.prepare(`SELECT 1 FROM assistant_messages WHERE id = ?`);
     for (const run of snapshot.runs || []) {
       // 轮次挂的提问消息必须先在（FK user_message_id → assistant_messages）。正常快照按时间序
       // 一定满足；旧端/手工构造的快照若把用户消息截掉了，跳过这一轮而不是让整份会话回滚。

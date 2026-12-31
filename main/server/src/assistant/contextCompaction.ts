@@ -7,11 +7,13 @@ import type { ResolvedAgentEndpoint } from './nativeConfig.js';
  * Prompt Cache 友好原则：
  *  - 未达上下文预算阈值前，**严格保持 messages[] append-only，不改写任何历史消息**，
  *    让单轮多步推理中的 DeepSeek / OpenAI / Anthropic KV 前缀缓存持续命中；
- *  - 仅当总估算 token 超过阈值（默认窗口 75%）时，才一次性批量整理并留出滞回余量（目标压至预算 85% 以内），
- *    整理完成后后续步骤重新回到 append-only 状态：
+ *  - 仅当总估算 token（含工具定义预留）超过阈值时才一次性批量整理，并把水位压到
+ *    **预算的 55%**（留足大步长头部空间，避免每走一步/两步就再次改写前缀）：
  *    1. 一级批量裁剪（零模型成本）：保留末尾最近 8 条完整消息，较早超长 tool 输出折叠为前 1400 字并释放旧图片 base64；
- *    2. 二级摘要压缩（一级裁剪仍高于滞回目标时触发）：保留 system、初始任务和尾部完整消息，
- *       将中间漫长检索/提炼过程交由模型压成结构化工作纪要，确保长调研与梦境思考不断链。
+ *    2. 二级摘要压缩（一级裁剪仍高于滞回目标时触发）：保留 system、初始任务和「最后一个完整
+ *       工具批次」（最近一条带 tool_calls 的 assistant 与其全部 tool 结果；无工具调用时只留最后
+ *       一条消息），把中间漫长检索/提炼过程交由模型压成结构化工作纪要——尾部不再固定留 6 条，
+ *       避免一两个大表格工具结果原样占满窗口、下一步又超标再次改写前缀。
  */
 
 export type CompactionStage = 'none' | 'pruned' | 'summarized';
@@ -56,8 +58,12 @@ export function estimateMessagesTokens(messages: LlmMessage[]): number {
 
 const OLD_TOOL_RESULT_CHAR_LIMIT = 1400;
 const KEEP_RECENT_MESSAGES = 8;
-/** 滞回目标比例：触发压缩后至少压到预算的 85% 以内，避免每步踩线反复重建前缀 */
-const HYSTERESIS_TARGET_RATIO = 0.85;
+/**
+ * 滞回目标比例：触发压缩后一次性压到预算的 55% 以内。
+ * 前缀缓存最怕「每步踩线、每步重写」：85% 目标只剩 10% 窗口的余量，长表格读取一步就能
+ * 再次触发裁剪；55% 让压缩成为低频偶发动作，后续多步重新回到 append-only。
+ */
+export const HYSTERESIS_TARGET_RATIO = 0.55;
 
 /** 一级裁剪：折叠较早轮次的超大工具输出与已读过的旧图片载荷 */
 export function pruneOldToolOutputs(messages: LlmMessage[], keepRecent = KEEP_RECENT_MESSAGES): LlmMessage[] {
@@ -113,18 +119,21 @@ export async function compactMessagesIfNeeded(options: {
   endpoint: ResolvedAgentEndpoint;
   contextWindow: number;
   thresholdRatio: number;
+  /** 工具定义等固定前缀占用的 prompt token 预留（同样计入模型窗口） */
+  reserveTokens?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 }): Promise<{ messages: LlmMessage[]; compacted: boolean; stage: CompactionStage }> {
   const budget = Math.max(8000, Math.round(options.contextWindow * options.thresholdRatio));
-  if (estimateMessagesTokens(options.messages) <= budget) {
+  const reserve = Math.max(0, Math.round(options.reserveTokens || 0));
+  if (estimateMessagesTokens(options.messages) + reserve <= budget) {
     return { messages: options.messages, compacted: false, stage: 'none' };
   }
 
   const targetBudget = Math.max(6000, Math.round(budget * HYSTERESIS_TARGET_RATIO));
   const pruned = pruneOldToolOutputs(options.messages);
   const prunedChanged = pruned !== options.messages;
-  if (estimateMessagesTokens(pruned) <= targetBudget) {
+  if (estimateMessagesTokens(pruned) + reserve <= targetBudget) {
     return {
       messages: pruned,
       compacted: prunedChanged,
@@ -132,7 +141,7 @@ export async function compactMessagesIfNeeded(options: {
     };
   }
 
-  // 至少保留 system（索引 0）、初始 user 任务（索引 1）和末尾 6 条消息
+  // 至少保留 system（索引 0）、初始 user 任务（索引 1）和尾部当前工具批次
   if (pruned.length <= 8) {
     return {
       messages: pruned,
@@ -142,12 +151,29 @@ export async function compactMessagesIfNeeded(options: {
   }
 
   const headCount = pruned[0]?.role === 'system' ? 2 : 1;
-  // 找到尾部切分点：避免把 assistant(toolCalls) 和紧随的 tool 结果拆开
-  let tailStart = Math.max(headCount + 2, pruned.length - 6);
-  while (tailStart < pruned.length && pruned[tailStart]?.role === 'tool') {
-    tailStart += 1;
+  // 尾部切分点：只保留最后一个完整工具批次（assistant(toolCalls) + 紧随的全部 tool 结果），
+  // 没有工具调用时只保留最后一条消息；绝不把 assistant(toolCalls) 和它的 tool 结果拆开。
+  let tailStart = pruned.length - 1;
+  for (let i = pruned.length - 1; i >= headCount; i -= 1) {
+    const candidate = pruned[i];
+    if (candidate.role === 'assistant' && candidate.toolCalls?.length) {
+      let onlyToolsAfter = true;
+      for (let j = i + 1; j < pruned.length; j += 1) {
+        if (pruned[j].role !== 'tool') {
+          onlyToolsAfter = false;
+          break;
+        }
+      }
+      if (onlyToolsAfter) tailStart = i;
+      else tailStart = pruned.length - 1;
+      break;
+    }
+    if (candidate.role === 'assistant' || candidate.role === 'user') {
+      tailStart = i;
+      break;
+    }
   }
-  if (tailStart <= headCount + 1) {
+  if (tailStart <= headCount) {
     return {
       messages: pruned,
       compacted: prunedChanged,

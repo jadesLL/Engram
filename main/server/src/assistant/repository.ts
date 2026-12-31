@@ -531,6 +531,7 @@ export function ungroupSessionsByGroupIds(groupIds: string[]): string[] {
 export function deleteSession(id: string): void {
   db.prepare(`UPDATE jobs SET assistant_session_id = NULL WHERE assistant_session_id = ?`).run(id);
   db.prepare(`DELETE FROM assistant_subagents WHERE session_id = ?`).run(id);
+  db.prepare(`DELETE FROM assistant_transcripts WHERE session_id = ?`).run(id);
   db.prepare(`DELETE FROM assistant_messages WHERE session_id = ?`).run(id);
   db.prepare(`DELETE FROM assistant_runs WHERE session_id = ?`).run(id);
   db.prepare(`DELETE FROM assistant_sessions WHERE id = ?`).run(id);
