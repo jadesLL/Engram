@@ -749,10 +749,10 @@ interface ModelRow {
   key: number;
   id: string;
   name: string;
-  /** 单模型上下文窗口（token）；空串 = 用全局默认上下文窗口 */
-  contextWindow: string;
+  /** 单模型上下文窗口（token）；空串 = 用全局默认上下文窗口。Vue 对 number 输入框的 v-model 可能回写 number */
+  contextWindow: string | number;
   /** 单模型最大输出 token；空串 = 用运行时默认（8192） */
-  maxTokens: string;
+  maxTokens: string | number;
   /** pi-ai 提供者的 input 字段；界面至少保留一种 */
   input: ModelInputModality[];
 }
@@ -780,9 +780,10 @@ function protocolLabel(api: string): string {
   return PROTOCOL_LABELS[api] || api || '未指定协议';
 }
 
-function positiveLimitOf(value: string): number | null {
-  const parsed = Number(value);
-  return value.trim() && Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null;
+function positiveLimitOf(value: string | number): number | null {
+  const text = String(value ?? '').trim();
+  const parsed = Number(text);
+  return text && Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null;
 }
 
 const declaredProviderOptions = computed(() => data.value.declaredProviders.map((item) => ({
@@ -959,8 +960,8 @@ async function discoverProviderModels(): Promise<void> {
       const existing = providerModels.value.find((row) => row.id.trim() === model.id);
       if (existing) {
         if (!existing.name.trim()) existing.name = model.name || model.id;
-        if (!existing.contextWindow.trim() && model.contextWindow != null) existing.contextWindow = String(model.contextWindow);
-        if (!existing.maxTokens.trim() && model.maxTokens != null) existing.maxTokens = String(model.maxTokens);
+        if (!String(existing.contextWindow ?? '').trim() && model.contextWindow != null) existing.contextWindow = String(model.contextWindow);
+        if (!String(existing.maxTokens ?? '').trim() && model.maxTokens != null) existing.maxTokens = String(model.maxTokens);
         continue;
       }
       rowSeq += 1;

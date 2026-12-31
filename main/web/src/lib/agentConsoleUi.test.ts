@@ -466,6 +466,9 @@ test('ModelsPanel：自定义提供商模型行可配置上下文窗口与最大
   // 切换「同步」开关会立即重存模型目录：必须一并带回会话窗口与输出上限，不能因重存被清空
   assert.match(src, /\.\.\.\(model\.contextWindow != null \? \{ contextWindow: model\.contextWindow \} : \{\}\)/);
   assert.match(src, /\.\.\.\(model\.maxTokens != null \? \{ maxTokens: model\.maxTokens \} : \{\}\)/);
+  // Vue 对 type=number 的 v-model 会回写 number，限制解析不能假设一定是 string（否则保存时 .trim() 抛错）
+  assert.match(src, /function positiveLimitOf\(value: string \| number\): number \| null/);
+  assert.match(src, /const text = String\(value \?\? ''\)\.trim\(\);/);
 });
 
 test('PluginsPanel：搜索与引擎配置行按钮覆盖全局胶囊圆角，统一使用发丝状态环', () => {
