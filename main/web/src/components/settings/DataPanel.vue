@@ -98,7 +98,6 @@
       <p v-if="!isAndroidLocal" class="setting-note">恢复暂存成功后需重启服务生效：桌面端自动重启，Docker 版重启容器。</p>
       <p v-if="backupMsg" class="setting-message" :class="backupOk ? 'ok' : 'err'">{{ backupMsg }}</p>
     </SettingsGroup>
-    <!-- 「搜索同义词」2026-09-28 起归「界面与检索」（它不是数据存储）：由 SettingsView 直接挂载 -->
   </section>
 </template>
 

@@ -1,13 +1,12 @@
-import { db, getSetting } from '../lib/db.js';
+import { db } from '../lib/db.js';
 import {
   buildFtsQuery,
-  parseSynonyms,
-  expandSynonymTerms,
   cjkQueryTerms,
   fuzzyNeighbors,
 } from '../lib/fts.js';
 import { readPage } from '../lib/vault.js';
 import { isInboxPath } from '../lib/brainPaths.js';
+import { resolveSearchSynonyms, type AiSynonymDeps, type SynonymSource } from './aiSynonyms.js';
 
 /** 知识库关键词检索（FTS5：页面 + 原始文件提取文本） */
 
@@ -27,6 +26,12 @@ export interface SearchHit {
   ageDays?: number;
 }
 
+export interface HybridSearchResult {
+  hits: SearchHit[];
+  synonyms: string[];
+  synonymSource: SynonymSource;
+}
+
 /** 系统生成或查询派生页不应挤占用户知识证据。 */
 export function derivedPageWeight(path: string): number {
   const normalized = path.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -41,10 +46,13 @@ export function derivedPageWeight(path: string): number {
   return 1;
 }
 
-function evidenceSnippet(content: string, query: string, maxLength = 220): string {
+function evidenceSnippet(content: string, query: string, extraTerms: string[] = [], maxLength = 220): string {
   const compact = content.trim();
   if (compact.length <= maxLength) return compact;
-  const terms = query.toLowerCase().split(/\s+/).filter((term) => term.length > 1);
+  const terms = [
+    ...query.toLowerCase().split(/\s+/),
+    ...extraTerms.map((t) => t.toLowerCase()),
+  ].filter((term) => term.length > 1);
   const lower = compact.toLowerCase();
   const index = terms.reduce((best, term) => {
     const found = lower.indexOf(term);
@@ -89,13 +97,14 @@ function fuzzyExpand(query: string): string[] {
   return extras;
 }
 
-/** 关键词检索：pages_fts + files_fts 双路 bm25，加权融合排序 */
-export async function hybridSearch(
+/** 关键词检索（带同义词扩展元信息）：优先 AI 实时同义词扩展，失败/离线时回退内置预置词表 */
+export async function hybridSearchWithMeta(
   query: string,
   limit = 12,
-): Promise<SearchHit[]> {
-  const synonymExtras = expandSynonymTerms(query, parseSynonyms(getSetting('search_synonyms')));
-  const fq = buildFtsQuery(query, [...synonymExtras, ...fuzzyExpand(query)]);
+  synonymDeps?: AiSynonymDeps,
+): Promise<HybridSearchResult> {
+  const synonymResult = await resolveSearchSynonyms(query, synonymDeps);
+  const fq = buildFtsQuery(query, [...synonymResult.terms, ...fuzzyExpand(query)]);
   const ftsPages = db
     .prepare(
       `SELECT page_id AS id, bm25(pages_fts) AS rank FROM pages_fts WHERE pages_fts MATCH ? ORDER BY rank LIMIT ?`
@@ -163,7 +172,7 @@ export async function hybridSearch(
         title: file.name,
         path: file.path,
         heading: '',
-        snippet: evidenceSnippet(String(file.text || ''), query),
+        snippet: evidenceSnippet(String(file.text || ''), query, synonymResult.terms),
         score: -r.rank,
         evidence: ['关键词'],
         updated_at: file.updated_at,
@@ -174,8 +183,21 @@ export async function hybridSearch(
   // 只为最终命中的前 limit 个页面读盘裁摘要，避免为被截断或权重要剔除的候选做多余磁盘 I/O
   for (const hit of top) {
     if (hit.refType === 'page') {
-      hit.snippet = evidenceSnippet(readPage(hit.path)?.content || '', query);
+      hit.snippet = evidenceSnippet(readPage(hit.path)?.content || '', query, synonymResult.terms);
     }
   }
-  return top;
+  return {
+    hits: top,
+    synonyms: synonymResult.terms,
+    synonymSource: synonymResult.source,
+  };
+}
+
+/** 关键词检索：pages_fts + files_fts 双路 bm25，加权融合排序 */
+export async function hybridSearch(
+  query: string,
+  limit = 12,
+  synonymDeps?: AiSynonymDeps,
+): Promise<SearchHit[]> {
+  return (await hybridSearchWithMeta(query, limit, synonymDeps)).hits;
 }

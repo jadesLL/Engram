@@ -34,7 +34,12 @@
 
     <!-- 结果列表 -->
     <div v-if="filteredHits.length" class="hits">
-      <div class="hits-head faint small">共 {{ filteredHits.length }} 条结果 · 用时 {{ elapsedMs }}ms</div>
+      <div class="hits-head faint small">
+        <span>共 {{ filteredHits.length }} 条结果 · 用时 {{ elapsedMs }}ms</span>
+        <span v-if="synonymSource === 'ai' && expandedSynonyms.length" class="hits-synonyms">
+          · AI 同义词：{{ expandedSynonyms.join('、') }}
+        </span>
+      </div>
       <button v-for="(h, i) in filteredHits" :key="hitKey(h, i)" type="button" class="hit" @click="openHit(h)">
         <div class="hit-title">
           <span class="hit-name">{{ h.title }}</span>
@@ -84,6 +89,8 @@ const touchPointer = useTouchPointer();
 const q = ref('');
 const executedQuery = ref('');
 const hits = ref<any[]>([]);
+const expandedSynonyms = ref<string[]>([]);
+const synonymSource = ref<'ai' | 'builtin' | 'none'>('none');
 const searched = ref(false);
 const searching = ref(false);
 const boxFocused = ref(false);
@@ -124,6 +131,8 @@ async function run() {
   if (!query) return;
   const seq = runSeq.next();
   hits.value = [];
+  expandedSynonyms.value = [];
+  synonymSource.value = 'none';
   searched.value = false;
   searching.value = true;
   const started = performance.now();
@@ -132,6 +141,8 @@ async function run() {
     if (!runSeq.isCurrent(seq)) return; // 已有更新的查询：这次结果作废
     executedQuery.value = query;
     hits.value = data.hits;
+    expandedSynonyms.value = Array.isArray(data.synonyms) ? data.synonyms : [];
+    synonymSource.value = data.synonymSource || 'none';
     elapsedMs.value = Math.max(1, Math.round(performance.now() - started));
     searched.value = true;
   } catch (error: any) {
@@ -170,7 +181,11 @@ function cleanSnippet(s: string): string {
     .trim();
 }
 const highlightRegex = computed(() => {
-  const terms = executedQuery.value.trim().split(/\s+/).filter(Boolean).map((t) =>
+  const rawTerms = [
+    ...executedQuery.value.trim().split(/\s+/),
+    ...expandedSynonyms.value,
+  ].filter((t) => t.length >= 2 || executedQuery.value.trim().length === 1);
+  const terms = Array.from(new Set(rawTerms)).map((t) =>
     t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   );
   return terms.length ? new RegExp(`(${terms.join('|')})`, 'gi') : null;
@@ -272,6 +287,8 @@ onMounted(() => {
 
 /* 结果卡片 */
 .hits { display: flex; flex-direction: column; gap: 10px; }
+.hits-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; }
+.hits-synonyms { color: var(--text-secondary); }
 .hit {
   display: block;
   width: 100%;

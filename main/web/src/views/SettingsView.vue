@@ -162,7 +162,6 @@
             </label>
           </div>
         </SettingsGroup>
-        <SearchPanel anchor="data-synonyms" />
       </section>
 
       <section
@@ -322,7 +321,6 @@ const AndroidUpdatePanel = defineAsyncComponent(() => import('../components/sett
 const StoragePanel = defineAsyncComponent(() => import('../components/settings/StoragePanel.vue'));
 const DataPanel = defineAsyncComponent(() => import('../components/settings/DataPanel.vue'));
 const DataDangerSection = defineAsyncComponent(() => import('../components/settings/DataDangerSection.vue'));
-const SearchPanel = defineAsyncComponent(() => import('../components/settings/SearchPanel.vue'));
 /* 外设接入：语音输入（本机 SenseVoice 模型 / 引擎 / 麦克风）、办公本绑定与飞书多维表格。
    三者都按需加载，首次进入「外设接入」大类时才取 chunk。 */
 const SpeechInputPanel = defineAsyncComponent(() => import('../components/settings/SpeechInputPanel.vue'));
@@ -351,7 +349,7 @@ import { APP_VERSION } from '../version';
 /**
  * 设置页信息架构（2026-11 重设计）：
  *
- *  - 左侧只留 8 个单职责大类（账户与访问 / 界面与检索 / 知识库数据 / 多端同步 / 外设接入 /
+ *  - 左侧只留 8 个单职责大类（账户与访问 / 界面外观 / 知识库数据 / 多端同步 / 外设接入 /
  *    版本与更新 / 本机应用 / Agent 与自动化）。**二级锚点不再进目录**——标签与分组卡头是同一层信息，
  *    平铺 28 项会让「我在哪」变成猜谜（原型阶段的评审结论）。
  *  - 页头下方是一条状态总览（同步 / 更新 / 版本），回答「我有没有事」，点一条跳到对应分类。

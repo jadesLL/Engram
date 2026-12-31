@@ -130,12 +130,11 @@ export const SETTINGS_DOMAINS: SettingsDomain[] = [
   },
   {
     id: 'interface',
-    label: '界面与检索',
-    desc: '外观与搜索同义词偏好。',
+    label: '界面外观',
+    desc: '外观与显示偏好。',
     icon: 'sun',
     groups: [
       { id: 'account-appearance', label: '外观', icon: 'sun' },
-      { id: 'data-synonyms', label: '搜索同义词', icon: 'search' },
     ],
   },
   {

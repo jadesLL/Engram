@@ -123,9 +123,12 @@ test('回归：其它未设置的白名单键仍是空串（新增 home_layout �
   const res = await getSettings();
   assert.equal(res.statusCode, 200);
   const settings = (res.json() as { settings: Record<string, string> }).settings;
-  // search_synonyms 是唯一有初值的白名单键（migrate 预置默认同义词表），不列入「未设置」集合。
   for (const key of ['zcode_config', 'ddns_config', 'name_fixes', 'show_ai_workspace']) {
     assert.equal(settings[key], '', `${key} 未设置时仍应是空串`);
   }
-  assert.ok(settings.search_synonyms.length > 0, 'search_synonyms 的默认值来自 migrate，不受本次改动影响');
+  // 搜索同义词已改为 AI 实时扩展 + 只读内置兜底，不再通过 /api/settings 读写
+  assert.equal(settings.search_synonyms, undefined, 'search_synonyms 不再对外暴露');
+  await putSettings({ search_synonyms: '自定义,禁止' });
+  const afterPut = (await getSettings()).json() as { settings: Record<string, string> };
+  assert.equal(afterPut.settings.search_synonyms, undefined, 'search_synonyms 不允许通过设置接口写入');
 });

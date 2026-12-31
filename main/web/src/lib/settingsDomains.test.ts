@@ -51,7 +51,7 @@ test('单职责大类（顺序即导航顺序；2026-11-18 新增「外设接入
     SETTINGS_DOMAINS.map((domain) => [domain.id, domain.label]),
     [
       ['account', '账户与访问'],
-      ['interface', '界面与检索'],
+      ['interface', '界面外观'],
       ['data', '知识库数据'],
       ['sync', '多端同步'],
       ['peripheral', '外设接入'],
@@ -64,7 +64,7 @@ test('单职责大类（顺序即导航顺序；2026-11-18 新增「外设接入
     Object.fromEntries(SETTINGS_DOMAINS.map((domain) => [domain.id, domain.groups.map((group) => group.id)])),
     {
       account: ['account-credentials', 'account-connection'],
-      interface: ['account-appearance', 'data-synonyms'],
+      interface: ['account-appearance'],
       data: ['data-location', 'data-backup', 'storage-trash', 'storage-assets', 'data-danger'],
       sync: ['panel-sync', 'sync-content', 'sync-lan', 'sync-dualstack', 'sync-ddns'],
       peripheral: ['peripheral-speech', 'peripheral-doxent', 'peripheral-feishu'],
@@ -73,10 +73,10 @@ test('单职责大类（顺序即导航顺序；2026-11-18 新增「外设接入
       agent: ['agent-builtin', 'agent-console', 'panel-video', 'agent-dream', 'agent-board', 'agent-target', 'agent-tools'],
     },
   );
-  // 混装桶拆开后的归位：外观不在账户里、搜索同义词不在数据里、版本与卸载不在更新里
+  // 混装桶拆开后的归位：外观不在账户里、搜索同义词已改为 AI 实时扩展+只读内置兜底不再暴露、版本与卸载不在更新里
   const groupDomain = (id: string) => SETTINGS_DOMAINS.find((d) => d.groups.some((g) => g.id === id))?.id;
   assert.equal(groupDomain('account-appearance'), 'interface');
-  assert.equal(groupDomain('data-synonyms'), 'interface');
+  assert.equal(groupDomain('data-synonyms'), undefined);
   assert.equal(groupDomain('app-version'), 'app');
   assert.equal(groupDomain('app-uninstall'), 'app');
   assert.equal(groupDomain('data-danger'), 'data');
@@ -417,7 +417,8 @@ test('锚点 → 大类：设置页内跳转不再靠调用方写死大类', () 
   const domains = visibleSettingsDomains(FULL);
   assert.equal(domainOfAnchor('panel-update-desktop', domains), 'update');
   assert.equal(domainOfAnchor('panel-app', domains), 'app');
-  assert.equal(domainOfAnchor('data-synonyms', domains), 'interface');
+  assert.equal(domainOfAnchor('account-appearance', domains), 'interface');
+  assert.equal(domainOfAnchor('data-synonyms', domains), null);
   assert.equal(domainOfAnchor('nope', domains), null);
 });
 

@@ -658,7 +658,7 @@ class SyncEngine(
 
     private fun syncPreferences() {
         val prefs = SyncPreferences(db)
-        if (!prefs.allowed("preference", "home_layout") && !prefs.allowed("preference", "search_synonyms")) return
+        if (!prefs.allowed("preference", "home_layout") && !prefs.allowed("preference", "theme")) return
         val remote = tolerateMissing { getJson("/api/sync/preferences").optJSONObject("preferences") } ?: return
         for (key in SyncPreferences.keys) {
             if (!prefs.allowed("preference", key)) continue

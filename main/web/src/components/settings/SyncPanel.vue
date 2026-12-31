@@ -640,7 +640,7 @@ const canBeHub = computed(() => capabilities.value.syncRoles.includes('hub'));
 const status = ref<SyncStatus | null>(null);
 const syncCategoryItems = [
   { key: 'homeCards', label: '主页卡片', hint: '卡片种类、顺序和尺寸；默认关闭。' },
-  { key: 'settings', label: '设置', hint: '主题、编辑模式、同义词、AI 工作区偏好，含内置 Agent 模型配置、语音识别 ASR 配置与相关 API Key（明文随群组下发）；默认关闭。' },
+  { key: 'settings', label: '设置', hint: '主题、编辑模式、AI 工作区偏好，含内置 Agent 模型配置、语音识别 ASR 配置与相关 API Key（明文随群组下发）；默认关闭。' },
   { key: 'knowledge', label: '知识库内容', hint: '知识页面、普通附件和收集箱。' },
   { key: 'materials', label: '原始资料', hint: '文档、对话与灵感碎片。' },
   { key: 'customerResearch', label: '客户洞察', hint: '调研记录、报告正文与流程模板；默认开启。' },

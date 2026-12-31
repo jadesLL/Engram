@@ -1106,28 +1106,28 @@ test('三端同步端到端：实时传播、三方合并、冲突最新者胜�
     // 独立开关：默认不传布局/设置；开启后双向同步；关掉会跳过实时变更和全量对账。
     const settingsOf = async (inst: Instance) => (await (await api(inst, 'GET', '/api/settings')).json() as any).settings;
     const originalB = await settingsOf(nodeB);
-    await api(hub, 'PUT', '/api/settings', { home_layout: '{"version":4,"modules":[]}', search_synonyms: '甲=乙', theme: 'dark' });
+    await api(hub, 'PUT', '/api/settings', { home_layout: '{"version":4,"modules":[]}', name_fixes: '甲=乙', theme: 'dark' });
     await api(nodeB, 'POST', '/api/sync/reconcile');
     await waitFor('默认关闭的分类仍不接收', async () => !(await (await api(nodeB, 'GET', '/api/sync/status')).json() as any).reconciling);
     assert.equal((await settingsOf(nodeB)).home_layout, originalB.home_layout);
-    assert.equal((await settingsOf(nodeB)).search_synonyms, originalB.search_synonyms);
+    assert.equal((await settingsOf(nodeB)).name_fixes, originalB.name_fixes);
     await flags(hub, { homeCards: true, settings: true });
     await flags(nodeB, { homeCards: true, settings: true });
-    await waitFor('开启后布局与设置补齐', async () => (await settingsOf(nodeB)).search_synonyms === '甲=乙' && (await settingsOf(nodeB)).home_layout === '{"version":4,"modules":[]}');
-    await api(nodeB, 'PUT', '/api/settings', { search_synonyms: '丙=丁', theme: 'light' });
-    await waitFor('成员设置推回中枢', async () => (await settingsOf(hub)).search_synonyms === '丙=丁' && (await settingsOf(hub)).theme === 'light');
+    await waitFor('开启后布局与设置补齐', async () => (await settingsOf(nodeB)).name_fixes === '甲=乙' && (await settingsOf(nodeB)).home_layout === '{"version":4,"modules":[]}');
+    await api(nodeB, 'PUT', '/api/settings', { name_fixes: '丙=丁', theme: 'light' });
+    await waitFor('成员设置推回中枢', async () => (await settingsOf(hub)).name_fixes === '丙=丁' && (await settingsOf(hub)).theme === 'light');
     await flags(nodeB, { settings: false, knowledge: false });
-    await api(hub, 'PUT', '/api/settings', { search_synonyms: '不接收=远端', home_layout: '{"version":4,"modules":[],"columns":12}' });
+    await api(hub, 'PUT', '/api/settings', { name_fixes: '不接收=远端', home_layout: '{"version":4,"modules":[],"columns":12}' });
     const isolatedPage = await createPage(hub, '分类关闭验证', '这份页面暂不同步');
     await waitFor('主页卡片独立于设置仍接收', async () => (await settingsOf(nodeB)).home_layout.includes('columns'));
     await api(nodeB, 'POST', '/api/sync/reconcile');
     await waitFor('关闭分类对账结束', async () => !(await (await api(nodeB, 'GET', '/api/sync/status')).json() as any).reconciling);
-    assert.equal((await settingsOf(nodeB)).search_synonyms, '丙=丁');
+    assert.equal((await settingsOf(nodeB)).name_fixes, '丙=丁');
     assert.equal(await pageContent(nodeB, isolatedPage), null);
-    await api(nodeB, 'PUT', '/api/settings', { search_synonyms: '本机独立=保留' });
-    assert.equal((await settingsOf(hub)).search_synonyms, '不接收=远端');
+    await api(nodeB, 'PUT', '/api/settings', { name_fixes: '本机独立=保留' });
+    assert.equal((await settingsOf(hub)).name_fixes, '不接收=远端');
     await flags(nodeB, { settings: true, knowledge: true });
-    await waitFor('重新开启补齐知识库并保留较新的本机设置', async () => (await pageContent(nodeB, isolatedPage)) === '这份页面暂不同步' && (await settingsOf(hub)).search_synonyms === '本机独立=保留');
+    await waitFor('重新开启补齐知识库并保留较新的本机设置', async () => (await pageContent(nodeB, isolatedPage)) === '这份页面暂不同步' && (await settingsOf(hub)).name_fixes === '本机独立=保留');
 
     // 专用语音识别（ASR）配置走同一条偏好管道（「设置」分类）：接口地址 / 模型 / **API Key**
     // 都要跨端，状态接口只给 hasKey、任何响应都不出现 Key 明文。这里直接读各自库里的

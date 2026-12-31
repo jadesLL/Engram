@@ -1,6 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { requireAuth } from './auth.js';
-import { hybridSearch } from '../retrieval/hybrid.js';
+import { hybridSearchWithMeta } from '../retrieval/hybrid.js';
 
 /** search 的 limit 默认值（与 UI 现状一致）；上限与旧 MCP search 的 30 条对齐 */
 const SEARCH_LIMIT_DEFAULT = 12;
@@ -22,8 +22,8 @@ export async function searchRoutes(app: FastifyInstance) {
     const query = req.query as { q?: string | string[]; limit?: string | string[] };
     const raw = query.q;
     const q = Array.isArray(raw) ? raw[0] : raw;
-    if (!q?.trim()) return { hits: [] };
-    const hits = await hybridSearch(q.trim(), parseLimit(query.limit));
-    return { hits };
+    if (!q?.trim()) return { hits: [], synonyms: [], synonymSource: 'none' };
+    const result = await hybridSearchWithMeta(q.trim(), parseLimit(query.limit));
+    return result;
   });
 }

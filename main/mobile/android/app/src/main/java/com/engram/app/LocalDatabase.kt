@@ -1158,20 +1158,20 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     /**
-     * 同义词扩展（与 server lib/fts.ts 同口径）：设置里 `search_synonyms` 每行一组、
-     * 用逗号/、分隔；查询**子串命中**组内任一词就把该组其余词一并并入检索词。
-     * 旧实现把这个设置有 UI 却从不读，手机上「同义词存得下、不生效」。
+     * 只读内置同义词兜底（与 server lib/searchSynonyms.ts 同口径）：
+     * 离线或未绑定中枢时本地检索用内置词表扩召回，不再从用户设置读取。
      */
-    private fun synonymExtras(query: String): List<String> {
-        val raw = setting("search_synonyms") ?: return emptyList()
-        val extras = linkedSetOf<String>()
-        for (line in raw.split(Regex("\\r?\\n"))) {
-            val words = line.split(Regex("[,，、]")).map { it.trim() }.filter { it.isNotEmpty() }
-            if (words.size < 2) continue
-            val hit = words.firstOrNull { query.contains(it) } ?: continue
-            words.filter { it != hit }.forEach(extras::add)
-        }
-        return extras.toList()
+    private fun synonymExtras(query: String): List<String> = BuiltinSearchSynonyms.expand(query)
+
+    fun searchWithMeta(query: String): JSONObject {
+        val extras = synonymExtras(query)
+        val hits = search(query)
+        val arr = JSONArray()
+        extras.forEach { arr.put(it) }
+        return JSONObject()
+            .put("hits", hits)
+            .put("synonyms", arr)
+            .put("synonymSource", if (extras.isNotEmpty()) "builtin" else "none")
     }
 
     fun search(query: String): JSONArray = synchronized(lock) {
@@ -1592,7 +1592,6 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(
 
     /** 与 server PUBLIC_SETTINGS 对齐的界面偏好（DDNS / 一键接入 token 不适用）；home_layout 是首页看板布局 */
     fun publicSettings(): JSONObject = JSONObject()
-        .put("search_synonyms", setting("search_synonyms") ?: "")
         .put("name_fixes", setting("name_fixes") ?: "")
         .put("show_ai_workspace", setting("show_ai_workspace") ?: "")
         .put("home_layout", setting("home_layout") ?: "")
