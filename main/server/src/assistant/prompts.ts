@@ -6,8 +6,11 @@
  */
 
 import path from 'node:path';
+import fs from 'node:fs';
 import { findPlaybook, findPlaybookById } from './playbooks.js';
 import { findSkill } from '../content/skills/index.js';
+import { safeJoin } from '../lib/vault.js';
+import { shouldUseChunkedInboxConvert } from '../lib/inboxConvertPlan.js';
 import {
   INBOX_DIR,
   isChatAttachmentPath,
@@ -292,7 +295,7 @@ const NATIVE_SYSTEM_PROMPT = [
   '   - 作业规范与技能：需要完整页面契约或作业流程时先调用 get_guide；专项作业手法用 list_skills / read_skill 按需查阅',
   '   - Wiki 页面：pages_list / pages_read / pages_related / pages_evidence / pages_asset_read / pages_write / pages_rename / pages_move / pages_delete',
   '   - 原始资料：files_list（pending=true 看待提炼）/ files_read / files_add（仅用户明确要求新建原始资料时使用）；原始资料固定三个二级目录：文档、对话、灵感碎片',
-  '   - 收集箱：inbox_list / inbox_read / inbox_video_extract / inbox_write / inbox_add（收集箱内容未入库，不作证据也不建 Wiki 页面）',
+  '   - 收集箱：inbox_list / inbox_read / inbox_convert（大文件/表格走服务端分块转换）/ inbox_video_extract / inbox_write / inbox_add（收集箱内容未入库，不作证据也不建 Wiki 页面）',
   '   - 公司全名核验：names_check / names_propose / names_list / names_audit / names_answer',
   '   - 客户调研：research_begin / research_submit',
   '   - 对话沉积：chat_save（仅在用户明确要求保存本次对话时调用）',
@@ -372,11 +375,27 @@ export function buildNativePromptBundle(
     userParts.push('（引用的知识库文件请用 pages_read / files_read 读取；Wiki 可按规则修改，原始资料默认只读。）');
   }
   if (typeof context?.inboxDistillPath === 'string' && context.inboxDistillPath.trim()) {
-    const skill = findSkill('inbox-semantic-to-md');
-    if (skill) {
+    const distillPath = context.inboxDistillPath.trim();
+    let largeFile = false;
+    try {
+      const stat = fs.statSync(safeJoin(distillPath));
+      largeFile = stat.isFile() && shouldUseChunkedInboxConvert(distillPath, stat.size);
+    } catch {
+      largeFile = false;
+    }
+    if (largeFile) {
+      // 大文件由服务端分块转换（convertInboxItem 已用同一份 inbox-semantic-to-md 规范作 system prompt），
+      // 不再把整份 Skill 注入 Agent 对话，避免重复占用上下文；Agent 只负责读产物、汇报与追问。
       userParts.push(
-        `【本轮内置 Skill：${skill.name}（${skill.title}）】\n（请严格按以下规范整理，并使用内置工具 inbox_read / inbox_video_extract / inbox_write 完成落盘，勿调用外部命令行）\n\n${skill.body}`,
+        '【本轮收集箱大文件】这份原件较大：先用 `inbox_convert` 走服务端分块转换（内置 `inbox-semantic-to-md` 规范由转换管线使用），再读取产物汇报；不要把原件整份读进对话，也不要自己重写全文。',
       );
+    } else {
+      const skill = findSkill('inbox-semantic-to-md');
+      if (skill) {
+        userParts.push(
+          `【本轮内置 Skill：${skill.name}（${skill.title}）】\n（请严格按以下规范整理，并使用内置工具 inbox_read / inbox_video_extract / inbox_write 完成落盘，勿调用外部命令行）\n\n${skill.body}`,
+        );
+      }
     }
   }
   if (playbook) {
