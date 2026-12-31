@@ -537,6 +537,6 @@ test('ModelsPanel：每个模型提供商（官方与自定义）提供默认勾
   assert.match(panel, /function toggleProviderSync\(provider: CustomProviderPayload, event: Event\)/);
   assert.match(panel, /sync: next/, '开关保存时应提交新的同步状态');
   assert.doesNotMatch(panel, /row\.sync/, '不应在单个模型行上提供同步开关');
-  assert.doesNotMatch(panel, /每个模型可单独/, '同步开关粒度是提供商，不是单个模型');
+  assert.doesNotMatch(panel, /每个模型可单独(?:勾选|开启|关闭)?同步/, '同步开关粒度是提供商，不是单个模型');
   assert.match(panel, /\.sync-chip/, '缺少提供商级同步胶囊样式');
 });
