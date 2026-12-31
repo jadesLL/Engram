@@ -61,7 +61,7 @@ class AgentBridge(
     }
 
     /** 调用方在把 inputStream 转发完成后必须 disconnect。 */
-    fun stream(path: String, accept: String = "text/event-stream"): Stream {
+    fun stream(path: String, accept: String = "text/event-stream", range: String? = null): Stream {
         require(configured()) { "请先在多端同步中绑定 Docker 中枢" }
         var failure: Exception? = null
         val urls = baseUrls()
@@ -69,6 +69,7 @@ class AgentBridge(
             val connection = open(base, "GET", path, accept, false)
             try {
                 connection.readTimeout = 0
+                if (!range.isNullOrBlank()) connection.setRequestProperty("Range", range)
                 val status = connection.responseCode
                 if (status in RETRYABLE_STATUSES && index < urls.lastIndex) {
                     connection.errorStream?.close()

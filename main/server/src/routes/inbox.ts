@@ -83,6 +83,55 @@ function normalizeInboxSourceRel(rel: string | undefined | null): string | null 
   return clean;
 }
 
+/** 原文预览的内联媒体类型：只给浏览器可直接渲染的格式，其余返回 octet-stream */
+const INBOX_INLINE_MIME: Record<string, string> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  mp4: 'video/mp4',
+  m4v: 'video/x-m4v',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  ogg: 'audio/ogg',
+  flac: 'audio/flac',
+  amr: 'audio/amr',
+};
+
+function inlineMimeFor(rel: string): string {
+  const ext = path.posix.extname(rel).slice(1).toLowerCase();
+  return INBOX_INLINE_MIME[ext] || 'application/octet-stream';
+}
+
+/** 单区间 Range 解析：支持 bytes=a-b / bytes=a- / bytes=-n；非法或多区间返回 null（按 200 全量响应） */
+function parseInlineRange(value: string | undefined, size: number): { start: number; end: number } | null {
+  const match = /^bytes=(\d*)-(\d*)$/.exec((value || '').trim());
+  if (!match) return null;
+  let start = match[1] ? Number(match[1]) : NaN;
+  let end = match[2] ? Number(match[2]) : NaN;
+  if (!Number.isFinite(start) && Number.isFinite(end)) {
+    start = Math.max(0, size - end);
+    end = size - 1;
+  } else {
+    if (!Number.isFinite(start)) return null;
+    if (!Number.isFinite(end)) end = size - 1;
+  }
+  if (!Number.isFinite(start) || start < 0 || start >= size || end < start) return null;
+  return { start, end: Math.min(end, size - 1) };
+}
+
+/** 原文文本上限：预览只展示前 20 万字（完整长度照常返回，界面提示被截断） */
+const INBOX_SOURCE_TEXT_LIMIT = 200_000;
+
 export async function inboxRoutes(app: FastifyInstance) {
   // 收集箱是「知识库的内容面」，不是中枢的配置面：Android 本地服务只持同步成员令牌（lsync_），
   // 它把收集箱整套窄代理到中枢，挂在 requireAuth 上会让手机端全部 401。这里与 /api/assistant/**
@@ -365,6 +414,128 @@ export async function inboxRoutes(app: FastifyInstance) {
     reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(abs))}`);
     reply.header('Content-Length', stat.size);
     return reply.send(fs.createReadStream(abs));
+  });
+
+  /**
+   * 查看原文（「提炼结果卡」里的预览）：返回可读原文文本 / 图片地址 / 媒体地址 / 视频链接说明。
+   * 只读收集箱原件，不建页面、不进检索；产物入库仍由 /api/inbox/adopt 单独完成。
+   */
+  app.get('/api/inbox/source', async (req, reply) => {
+    const { path: rawRel } = req.query as { path?: string };
+    const rel = normalizeInboxSourceRel(rawRel);
+    if (!rel) return reply.code(400).send({ error: '路径无效' });
+    const abs = safeJoin(rel);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(abs);
+    } catch {
+      return reply.code(404).send({ error: '文件不存在' });
+    }
+    if (!stat.isFile()) return reply.code(404).send({ error: '文件不存在' });
+    const name = path.posix.basename(rel);
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    const [{ inboxCategoryOf }, inboxConvert, { parseVideoLinkMarkdown }] = await Promise.all([
+      import('../lib/inboxItems.js'),
+      import('../pipeline/inboxConvert.js'),
+      import('../lib/videoLink.js'),
+    ]);
+    const capability = inboxConvert.convertCapability(rel);
+    const category = inboxCategoryOf(name);
+    const contentUrl = `/api/inbox/content?path=${encodeURIComponent(rel)}`;
+    const base = {
+      path: rel,
+      name,
+      ext,
+      category,
+      capability,
+      size: stat.size,
+      downloadUrl: `/api/inbox/download?path=${encodeURIComponent(rel)}`,
+    };
+
+    if (category === 'image') {
+      return { ...base, kind: 'image', url: contentUrl, mime: inlineMimeFor(rel) };
+    }
+    if (capability === 'video') {
+      let raw = '';
+      try {
+        raw = fs.readFileSync(abs, 'utf8');
+      } catch {
+        raw = '';
+      }
+      const videoLink = raw ? parseVideoLinkMarkdown(raw) : null;
+      if (videoLink) {
+        return { ...base, kind: 'link', link: videoLink.link || '', title: videoLink.title || name, text: raw };
+      }
+      const mime = inlineMimeFor(rel);
+      return { ...base, kind: mime.startsWith('audio/') ? 'audio' : 'video', url: contentUrl, mime };
+    }
+    if (ext === 'pdf') {
+      return { ...base, kind: 'pdf', url: contentUrl, mime: 'application/pdf' };
+    }
+    if (capability === 'office' || capability === 'text') {
+      try {
+        const full = await inboxConvert.extractInboxText(rel);
+        const truncated = full.length > INBOX_SOURCE_TEXT_LIMIT;
+        return {
+          ...base,
+          kind: 'text',
+          text: truncated ? full.slice(0, INBOX_SOURCE_TEXT_LIMIT) : full,
+          chars: full.length,
+          truncated,
+        };
+      } catch (error: any) {
+        return {
+          ...base,
+          kind: 'unsupported',
+          note: error?.message || inboxConvert.capabilityHint(rel, capability) || '原文暂不支持在线预览',
+        };
+      }
+    }
+    return {
+      ...base,
+      kind: 'unsupported',
+      note: inboxConvert.capabilityHint(rel, capability) || '该格式暂不支持在线预览',
+    };
+  });
+
+  /**
+   * 收集箱原件内联内容：图片 / PDF / 音视频预览用，支持单区间 Range。
+   * 与 /download 的区别只在 Content-Disposition=inline 与正确的 Content-Type。
+   */
+  app.get('/api/inbox/content', async (req, reply) => {
+    const { path: rawRel } = req.query as { path?: string };
+    const rel = normalizeInboxSourceRel(rawRel);
+    if (!rel) return reply.code(400).send({ error: '路径无效' });
+    const abs = safeJoin(rel);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(abs);
+    } catch {
+      return reply.code(404).send({ error: '文件不存在' });
+    }
+    if (!stat.isFile()) return reply.code(404).send({ error: '文件不存在' });
+    const ext = path.posix.extname(rel).slice(1).toLowerCase();
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    const range = parseInlineRange(rangeHeader, stat.size);
+    reply.header('Content-Type', inlineMimeFor(rel));
+    reply.header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(path.posix.basename(rel))}`);
+    reply.header('Accept-Ranges', 'bytes');
+    reply.header('Cache-Control', 'private, no-cache');
+    reply.header('X-Content-Type-Options', 'nosniff');
+    if (ext === 'svg') reply.header('Content-Security-Policy', 'sandbox');
+    if (rangeHeader && !range) {
+      reply.code(416);
+      reply.header('Content-Range', `bytes */${stat.size}`);
+      return reply.send();
+    }
+    if (!range) {
+      reply.header('Content-Length', stat.size);
+      return reply.send(fs.createReadStream(abs));
+    }
+    reply.code(206);
+    reply.header('Content-Range', `bytes ${range.start}-${range.end}/${stat.size}`);
+    reply.header('Content-Length', range.end - range.start + 1);
+    return reply.send(fs.createReadStream(abs, range));
   });
 
   /** 移除：进回收站（可恢复），与知识库删除同一套语义 */

@@ -808,6 +808,11 @@ class EngramLocalServer private constructor(private val context: Context) {
         get("/api/inbox/derived") {
             call.proxyHub("GET", "/api/inbox/derived?path=${encoded(call.request.queryParameters["path"].orEmpty())}")
         }
+        // 查看原文（提炼结果卡的预览）：文本 / 媒体描述走 JSON 窄代理；内联内容单独支持 Range 流式转发
+        get("/api/inbox/source") {
+            call.proxyHub("GET", "/api/inbox/source?path=${encoded(call.request.queryParameters["path"].orEmpty())}")
+        }
+        get("/api/inbox/content") { call.proxyHubInlineContent() }
         post("/api/inbox/adopt") { call.proxyHub("POST", "/api/inbox/adopt", call.receiveText()) }
         post("/api/inbox/convert") { call.proxyHub("POST", "/api/inbox/convert", call.receiveText()) }
         // 视频理解模型：本机没有模型也没有浏览器，状态探测与连通性测试都窄代理到中枢
@@ -1287,6 +1292,61 @@ class EngramLocalServer private constructor(private val context: Context) {
         }
     }
 
+    /** 原文预览的内联内容：本机有原件直接内联返回（支持 Range），否则按相同语义流式代理中枢。 */
+    private suspend fun ApplicationCall.proxyHubInlineContent() {
+        if (!authorize()) return
+        val path = request.queryParameters["path"].orEmpty()
+        if (path.isBlank()) return error("缺少 path", HttpStatusCode.BadRequest)
+        if (!InboxFiles.contains(path)) return error("路径无效", HttpStatusCode.BadRequest)
+        val local = runCatching { db.inboxFile(path) }.getOrNull()
+        if (local != null && local.isFile) {
+            val type = mime(local.extension)
+            val range = request.header(HttpHeaders.Range)?.let { parseRange(it, local.length()) }
+            response.header(HttpHeaders.ContentDisposition, "inline; filename*=UTF-8''${encoded(local.name)}")
+            response.header(HttpHeaders.AcceptRanges, "bytes")
+            response.header(HttpHeaders.CacheControl, "private, no-cache")
+            if (range != null) {
+                response.header(HttpHeaders.ContentRange, "bytes ${range.first}-${range.last}/${local.length()}")
+                response.header(HttpHeaders.ContentLength, (range.last - range.first + 1).toString())
+                respondOutputStream(type, HttpStatusCode.PartialContent) {
+                    FileChannel.open(local.toPath(), StandardOpenOption.READ).use { channel ->
+                        channel.position(range.first)
+                        copyCount(Channels.newInputStream(channel), this, range.last - range.first + 1)
+                    }
+                }
+            } else {
+                response.header(HttpHeaders.ContentLength, local.length().toString())
+                respondOutputStream(type) { local.inputStream().use { it.copyTo(this, 64 * 1024) } }
+            }
+            return
+        }
+        if (!agent.configured()) return error(HUB_REQUIRED, HttpStatusCode.Conflict)
+        val remote = withContext(Dispatchers.IO) {
+            agent.stream("/api/inbox/content?path=${encoded(path)}", "*/*", request.header(HttpHeaders.Range))
+        }
+        val connection = remote.connection
+        try {
+            if (remote.status !in 200..299) {
+                val message = withContext(Dispatchers.IO) {
+                    connection.errorStream?.bufferedReader()?.use { it.readText().take(16_384) }.orEmpty()
+                }
+                return error(message.ifBlank { "中枢返回 HTTP ${remote.status}" }, HttpStatusCode.fromValue(remote.status))
+            }
+            response.header(HttpHeaders.ContentDisposition, "inline")
+            response.header(HttpHeaders.AcceptRanges, "bytes")
+            response.header(HttpHeaders.CacheControl, "private, no-cache")
+            connection.getHeaderField(HttpHeaders.ContentLength)?.let { response.header(HttpHeaders.ContentLength, it) }
+            connection.getHeaderField(HttpHeaders.ContentRange)?.let { response.header(HttpHeaders.ContentRange, it) }
+            withContext(Dispatchers.IO) {
+                respondOutputStream(ContentType.parse(remote.contentType), HttpStatusCode.fromValue(remote.status)) {
+                    connection.inputStream.use { input -> input.copyTo(this, 64 * 1024) }
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     private suspend fun ApplicationCall.proxyAgent(method: String, path: String, requestBody: String? = null) {
         if (!authorize()) return
         val remote = withContext(Dispatchers.IO) { agent.request(method, path, requestBody) }
@@ -1588,7 +1648,13 @@ class EngramLocalServer private constructor(private val context: Context) {
             "html" -> ContentType.Text.Html; "js", "mjs" -> ContentType("application", "javascript"); "css" -> ContentType.Text.CSS
             "json" -> ContentType.Application.Json; "pdf" -> ContentType.Application.Pdf
             "png" -> ContentType.Image.PNG; "jpg", "jpeg" -> ContentType.Image.JPEG; "gif" -> ContentType.Image.GIF
+            "webp" -> ContentType("image", "webp")
             "svg" -> ContentType("image", "svg+xml"); "avif" -> ContentType("image", "avif"); "bmp" -> ContentType("image", "bmp"); "txt", "md", "markdown" -> ContentType.Text.Plain
+            "mp4", "m4v" -> ContentType("video", "mp4"); "mov" -> ContentType("video", "quicktime")
+            "webm" -> ContentType("video", "webm")
+            "mp3" -> ContentType("audio", "mpeg"); "wav" -> ContentType("audio", "wav"); "m4a" -> ContentType("audio", "mp4")
+            "aac" -> ContentType("audio", "aac"); "ogg" -> ContentType("audio", "ogg"); "flac" -> ContentType("audio", "flac")
+            "amr" -> ContentType("audio", "amr")
             "woff" -> ContentType("font", "woff"); "woff2" -> ContentType("font", "woff2")
             "ico" -> ContentType("image", "x-icon"); "webmanifest" -> ContentType.Application.Json
             else -> ContentType.Application.OctetStream
