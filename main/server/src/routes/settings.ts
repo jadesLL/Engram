@@ -59,6 +59,10 @@ const PUBLIC_SETTINGS = [
   // 服务端只按白名单原样存取、不校验 JSON：前端 lib/homeBoard.ts 负责解析与归一化，
   // 缺省（''）或写坏的内容一律由前端回退默认布局，因此这里不做特判。
   'home_layout',
+  // 界面偏好：侧栏各分区排序（JSON：{ concept, entity, archived, files }）。
+  // 存 SQLite 而非只存浏览器 localStorage：软件更新、端口回退（18180→18181）后也能找回。
+  // 缺省（''）由前端回退「创建时间倒序」（created-desc），见 web/lib/sidebarSort.ts。
+  'sidebar_sort',
   'theme',
   'editor_mode',
   // 收集箱「视频链接 → 提炼」的视频理解总开关（JSON：只有 enabled）。

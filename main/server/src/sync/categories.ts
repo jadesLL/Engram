@@ -22,6 +22,9 @@ export const PREFERENCE_KEYS = [
   // 历史对话的自定义分组定义（JSON 数组）：与会话本身一起归「会话」分类（见 categoryFor）。
   // 会话行只存 group_id，分组改名/排序靠这份偏好整体同步。
   'session_groups',
+  // 侧栏各分区排序（JSON：{ concept, entity, archived, files }）：归「设置」分类（默认不同步，
+  // 但始终落本机 SQLite，保证软件更新后不丢）；Android SyncPreferences.keys 同步登记同名 key。
+  'sidebar_sort',
 ] as const;
 
 export function syncCategories(): Record<SyncCategory, boolean> {

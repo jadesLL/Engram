@@ -527,6 +527,7 @@ import {
 } from '../lib/sidebarFull';
 import {
   SIDEBAR_SORT_FIELDS,
+  DEFAULT_SIDEBAR_SORT_MODE,
   parseSidebarSortMode,
   sidebarSortDirIcon,
   sidebarSortLabel,
@@ -534,6 +535,7 @@ import {
   toggleSidebarSortField,
   type SidebarSortField,
   type SidebarSortFieldMeta,
+  type SidebarSortMode,
 } from '../lib/sidebarSort';
 import Icon from './Icon.vue';
 import PageRow from './PageRow.vue';
@@ -594,14 +596,17 @@ const allPages = ref<any[]>([]);
 /** 原始资料「文档」分组：原始资料/文档/ 子树 + 根目录历史资料（服务端 ?section=doc 合并返回） */
 const files = ref<any[]>([]);
 const filter = ref('');
-/** 每个分列独立排序并持久化；AI 整理日志固定按时间倒序。 */
-const legacySortWiki = localStorage.getItem('sortWiki') || 'name-asc';
-const groupSort = ref<Record<string, string>>({
-  concept: localStorage.getItem('sortConcept') || legacySortWiki,
-  entity: localStorage.getItem('sortEntity') || legacySortWiki,
-  archived: localStorage.getItem('sortArchived') || legacySortWiki,
+/**
+ * 每个分列独立排序并持久化；AI 整理日志固定按时间倒序。
+ * 默认「创建时间倒序」（created-desc）：初始值由 app.sidebarSort 给出（已合并 localStorage 与服务端缓存），
+ * 挂载后 app.loadUiPreferences() 再从服务端 settings 拉一次最新持久化值覆盖（跨端口/跨更新找回）。
+ */
+const groupSort = ref<Record<string, SidebarSortMode>>({
+  concept: app.sidebarSort.concept,
+  entity: app.sidebarSort.entity,
+  archived: app.sidebarSort.archived,
 });
-const sortFiles = ref(localStorage.getItem('sortFiles') || 'name-asc');
+const sortFiles = ref(app.sidebarSort.files);
 localStorage.removeItem('sortWiki');
 
 function sortLabel(mode: string) {
@@ -619,7 +624,7 @@ const sortMenu = ref({ open: false, ready: false, left: 0, top: 0, target: '', l
 
 const sortMenuValue = computed(() => {
   if (sortMenu.value.target === 'files') return sortFiles.value;
-  return groupSort.value[sortMenu.value.target.replace(/^group:/, '')] || 'name-asc';
+  return groupSort.value[sortMenu.value.target.replace(/^group:/, '')] || DEFAULT_SIDEBAR_SORT_MODE;
 });
 const activeSortState = computed(() => parseSidebarSortMode(sortMenuValue.value));
 
@@ -1344,7 +1349,7 @@ const activeSortHeading = computed(() =>
 const activeSortMode = computed(() =>
   activeSortTarget.value === 'files'
     ? sortFiles.value
-    : groupSort.value[activeSortTarget.value.replace(/^group:/, '')] || 'name-asc'
+    : groupSort.value[activeSortTarget.value.replace(/^group:/, '')] || DEFAULT_SIDEBAR_SORT_MODE
 );
 
 const activeSortLabel = computed(() => sortLabel(activeSortMode.value));
@@ -1663,15 +1668,29 @@ function toggle(key: string) {
   collapsed.value[key] = !collapsed.value[key];
 }
 
-watch(sortFiles, () => {
-  localStorage.setItem('sortFiles', sortFiles.value);
+watch(sortFiles, (value) => {
+  app.setSidebarSort({ files: value });
 });
 watch(
   groupSort,
   (value) => {
-    localStorage.setItem('sortConcept', value.concept);
-    localStorage.setItem('sortEntity', value.entity);
-    localStorage.setItem('sortArchived', value.archived);
+    app.setSidebarSort({
+      concept: value.concept,
+      entity: value.entity,
+      archived: value.archived,
+    });
+  },
+  { deep: true }
+);
+// 服务端返回的持久化排序（如更新后换了端口、本机 localStorage 为空）到达后同步到当前列表；
+// 与上面两个 watcher 配合时只在值真正不同才改 ref，不会形成回写循环。
+watch(
+  () => app.sidebarSort,
+  (value) => {
+    if (groupSort.value.concept !== value.concept) groupSort.value.concept = value.concept;
+    if (groupSort.value.entity !== value.entity) groupSort.value.entity = value.entity;
+    if (groupSort.value.archived !== value.archived) groupSort.value.archived = value.archived;
+    if (sortFiles.value !== value.files) sortFiles.value = value.files;
   },
   { deep: true }
 );
