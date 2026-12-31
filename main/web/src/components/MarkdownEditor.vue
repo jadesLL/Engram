@@ -637,6 +637,7 @@ import {
   isLocalMediaImageSrc,
   withImageWidth,
 } from '../lib/imageWidth';
+import { contentZoomState } from '../lib/contentZoom';
 import {
   EditorAiStreamError,
   editorAiErrorMessage,
@@ -2037,13 +2038,16 @@ function syncImageResizer() {
   }
   const wrapRect = wrap.getBoundingClientRect();
   const bounds = imageResizeBounds(image);
+  const z = contentZoomState.factor || 1;
+  const maxVisual = Math.max(1, Math.round(bounds.maxWidth * z));
+  const minVisual = Math.min(Math.max(1, Math.round(bounds.minWidth * z)), maxVisual);
   const next: ImageResizerState = {
     top: Math.round(rect.top - wrapRect.top),
     left: Math.round(rect.left - wrapRect.left),
     width: Math.round(rect.width),
     height: Math.round(rect.height),
-    minWidth: bounds.minWidth,
-    maxWidth: bounds.maxWidth,
+    minWidth: minVisual,
+    maxWidth: maxVisual,
   };
   const current = imageResizer.value;
   if (
@@ -2076,8 +2080,9 @@ function selectImageResizer(image: HTMLImageElement) {
 function previewImageWidth(width: number) {
   const image = imageResizerTarget;
   if (!image) return;
+  const logical = Math.max(1, Math.round(width / (contentZoomState.factor || 1)));
   image.dataset.egImagePreview = '1';
-  image.style.width = `${width}px`;
+  image.style.width = `${logical}px`;
   image.style.maxWidth = '100%';
   image.style.height = 'auto';
   scheduleImageResizerSync();
@@ -2136,14 +2141,20 @@ function persistImageWidth(width: number | null) {
   });
 }
 
-function commitImageWidth(width: number) {
+function commitImageWidth(visualWidth: number) {
   const image = imageResizerTarget;
   if (!image) return;
   delete image.dataset.egImagePreview;
+  const width = Math.max(1, Math.round(visualWidth / (contentZoomState.factor || 1)));
   // 拖到原始展示宽度（原图宽与列宽取小）就等同于「没设宽度」：去掉参数，换窗口时继续自适应
   const autoWidth = imageResizeBounds(image).autoWidth;
   persistImageWidth(Math.abs(width - autoWidth) <= 1 ? null : width);
 }
+
+watch(() => contentZoomState.factor, () => {
+  if (imageResizerTarget) scheduleImageResizerSync();
+  if (tableBar.value) scheduleTableBarSync();
+});
 
 function resetImageWidth() {
   const image = imageResizerTarget;

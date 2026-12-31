@@ -468,7 +468,7 @@ import { applyImageWidths } from '../lib/imageWidth';
 import { documentTitleParts } from '../lib/documentTitle';
 import { headingFoldRanges } from '../lib/readingFold';
 import { BP_COMPACT, BP_MOBILE, BP_WIDE } from '../lib/layoutBreakpoints';
-import { contentZoomScale } from '../lib/contentZoom';
+import { contentZoomState } from '../lib/contentZoom';
 import { registerBackHandler } from '../lib/androidBack';
 import {
   ensureVditorKatexStyle,
@@ -677,22 +677,24 @@ const articleColumn = computed(() => (
     ? readingColumnWidth(narrowReader.value ? 1 : preferences.value.widthRatio, availableWidth.value)
     : 0
 ));
-const readingStyle = computed(() => ({
-  /* 正文列宽 = 可用区 × 百分比（可用区没量到前回落到 100%，不闪成 0）；
-     窄屏档恒取 100%，宽档也有 460px 下限——容器不够时不再按比例压成一条缝 */
-  '--reading-width': articleColumn.value > 0 ? `${articleColumn.value}px` : '100%',
-  /* 标题字号跟正文列与正文缩放比例一起走（16px 默认字号时比例为 1，与原值一致） */
-  '--reading-title-size': articleColumn.value > 0
-    ? `${Math.round(readingTitleSize(articleColumn.value) * contentZoomScale(preferences.value.fontSize))}px`
-    : undefined,
-  '--reading-font-size': `${preferences.value.fontSize}px`,
-  '--reading-line-height': String(preferences.value.lineHeight),
-  '--reading-toolbar-height': `${toolbarHeight.value}px`,
-  '--reading-anchor-offset': `${toolbarHeight.value + 28}px`,
-  /* 还没量到阅读容器高度时写 100%（与 CSS 兜底同义：解析不出具体高度就等于不限高）。
-     写 0 会让目录列 max-height 的 calc() 变负、整列塌成 0 高；量到之后就是真实的可视高度 */
-  '--reading-viewport-height': viewportHeight.value > 0 ? `${viewportHeight.value}px` : '100%',
-}));
+const readingStyle = computed(() => {
+  const z = contentZoomState.factor;
+  return {
+    /* 正文列宽 = 可用区 × 百分比（可用区没量到前回落到 100%，不闪成 0）；
+       窄屏档恒取 100%，宽档也有 460px 下限——容器不够时不再按比例压成一条缝 */
+    '--reading-width': articleColumn.value > 0 ? `${articleColumn.value}px` : '100%',
+    /* 标题字号跟正文列走（不是 vw）：列宽没量到时不写，CSS 兜底 clamp(28px, 4vw, 38px) */
+    '--reading-title-size': articleColumn.value > 0 ? `${readingTitleSize(articleColumn.value)}px` : undefined,
+    '--reading-font-size': `${preferences.value.fontSize}px`,
+    '--reading-line-height': String(preferences.value.lineHeight),
+    '--reading-toolbar-height': `${toolbarHeight.value}px`,
+    '--reading-anchor-offset': `${toolbarHeight.value + 28}px`,
+    /* 还没量到阅读容器高度时写 100%（与 CSS 兜底同义：解析不出具体高度就等于不限高）。
+       写 0 会让目录列 max-height 的 calc() 变负、整列塌成 0 高；量到之后就是真实的可视高度 */
+    '--reading-viewport-height': viewportHeight.value > 0 ? `${viewportHeight.value}px` : '100%',
+    ...(Math.abs(z - 1) >= 0.001 ? { '--content-zoom': String(z) } : {}),
+  };
+});
 const typeLabel = computed(() => {
   // 原始资料（灵感碎片等）没有 Wiki 的类型概念，调用方直接给标签（如「灵感碎片」）；
   // 没给就按 Wiki 的页面类型文案（'note' 是「知识页面」的原口径，不带类型信息的旧页面用）
@@ -1063,7 +1065,8 @@ function bindTableScrollHints(root: HTMLElement) {
 function fitWideBlocks(root: HTMLElement) {
   const desktop = !narrowReader.value;
   const articleWidth = articleEl.value?.clientWidth || articleColumn.value || 0;
-  const maxWidth = availableWidth.value || articleWidth;
+  const z = contentZoomState.factor || 1;
+  const maxWidth = availableWidth.value > 0 ? availableWidth.value / z : articleWidth;
   const fontScale = (preferences.value.fontSize * 0.92) / 15;
 
   for (const wrapper of Array.from(root.querySelectorAll<HTMLElement>('.reading-table-scroll'))) {
@@ -1586,9 +1589,9 @@ watch(
   () => void renderMarkdown(),
 );
 
-/* 字号或正文列宽档位变更时，重新计算宽表的外扩宽度与横向溢出提示 */
+/* 字号、正文列宽或内容缩放变更时，重新计算宽表的外扩宽度与横向溢出提示 */
 watch(
-  () => [preferences.value.widthRatio, preferences.value.fontSize],
+  () => [preferences.value.widthRatio, preferences.value.fontSize, contentZoomState.factor],
   () => void nextTick(handleLayoutChange),
 );
 
@@ -2162,6 +2165,7 @@ onBeforeUnmount(() => {
 .reading-article {
   width: min(100%, var(--reading-width));
   margin-inline: auto;
+  zoom: var(--content-zoom, 1);
 }
 .reading-article {
   font-size: var(--reading-font-size);

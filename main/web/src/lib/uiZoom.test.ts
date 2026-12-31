@@ -1,14 +1,15 @@
 /**
- * 缩放能力护栏：全局界面缩放（仅设置页，无快捷键）+ 编辑页/阅读页 Ctrl + 滚轮缩放。
+ * 缩放能力护栏：全局界面缩放（仅设置页，无快捷键）+ 编辑页/阅读页 Ctrl + 滚轮等比内容缩放。
  *
  * 锁住四条核心约束：
- *   ① 全局界面缩放只在桌面端「设置 → 界面与检索 → 外观」调整，不绑定任何 wheel/keydown
+ *   ① 全局界面缩放只在桌面端「设置 → 界面外观 → 外观」调整，不绑定任何 wheel/keydown
  *      或 Electron 菜单缩放快捷键（resetZoom/zoomIn/zoomOut），并禁用 Chromium 捏合整页缩放；
  *   ② 全局缩放系数仍由主进程持久化到 config.json、窗口创建时用 webPreferences.zoomFactor 预置，
  *      桌面标题栏继续按 --ui-zoom-inverse 反缩放；
- *   ③ Ctrl/⌘ + 滚轮专门用于缩放编辑页面与阅读页面（通过共享的 readingPreferences.fontSize），
- *      编辑页标题/正文与阅读页标题/正文同步缩放，非编辑/阅读页或弹窗内不拦截；
- *   ④ 缩放正文后右上角显示「正文缩放 XXX%」与「重置」按钮，1.5 秒自动收起，重置回到 100%（16px）。
+ *   ③ Ctrl/⌘ + 滚轮专门用于缩放编辑页面与阅读页面的整体内容（标题、正文、图片、公式、表格同步等比缩放，
+ *      通过 CSS `zoom: var(--content-zoom, 1)` 实现，独立于阅读字号 `A−/A+`），
+ *      非编辑/阅读页或弹窗内不拦截；编辑器图片拖拽改宽自动按缩放系数换算逻辑宽度；
+ *   ④ 缩放后右上角显示「页面缩放 XXX%」与「重置」按钮，1.5 秒自动收起，重置回到 100%。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,20 +25,20 @@ import {
   zoomPercent,
 } from './uiZoom.ts';
 import {
-  CONTENT_ZOOM_DEFAULT_FONT_SIZE,
-  CONTENT_ZOOM_FONT_STEPS,
+  CONTENT_ZOOM_DEFAULT,
   CONTENT_ZOOM_HINT_MS,
   CONTENT_ZOOM_MAX,
   CONTENT_ZOOM_MIN,
+  CONTENT_ZOOM_STEPS,
   CONTENT_ZOOM_WHEEL_STEP,
-  clampContentFontSize,
+  clampContentZoom,
   contentZoomPercent,
-  contentZoomScale,
   contentZoomState,
   createContentZoomController,
   hideContentZoomHint,
   resetContentZoom,
-  stepContentFontSize,
+  setContentZoom,
+  stepContentZoom,
 } from './contentZoom.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -119,41 +120,33 @@ test('桌面标题栏反缩放与桌面桥持久化仍保持完整', () => {
   assert.match(app, /stopUiZoom\?\.\(\)/, 'App 卸载时没有清理');
 });
 
-test('编辑/阅读内容缩放档位、比例与边界与 readingPreview 口径一致', () => {
-  const readingPreview = read('lib/readingPreview.ts');
-  assert.match(readingPreview, new RegExp(`READING_FONT_SIZE_MIN = ${CONTENT_ZOOM_MIN};`));
-  assert.match(readingPreview, new RegExp(`READING_FONT_SIZE_MAX = ${CONTENT_ZOOM_MAX};`));
-  assert.match(readingPreview, new RegExp(`fontSize: ${CONTENT_ZOOM_DEFAULT_FONT_SIZE},`));
-
+test('编辑/阅读内容等比缩放档位、夹取与百分比计算', () => {
+  assert.deepEqual([...CONTENT_ZOOM_STEPS], [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]);
+  assert.equal(CONTENT_ZOOM_DEFAULT, 1);
   assert.equal(CONTENT_ZOOM_HINT_MS, 1500);
   assert.equal(CONTENT_ZOOM_WHEEL_STEP, 100);
-  assert.ok(CONTENT_ZOOM_FONT_STEPS.includes(16));
-  assert.equal(clampContentFontSize(2), 8);
-  assert.equal(clampContentFontSize(99), 48);
-  assert.equal(clampContentFontSize(Number.NaN), 16);
-  assert.equal(contentZoomScale(16), 1);
-  assert.equal(contentZoomScale(24), 1.5);
-  assert.equal(contentZoomPercent(16), 100);
-  assert.equal(contentZoomPercent(20), 125);
-  assert.equal(contentZoomPercent(8), 50);
 
-  assert.equal(stepContentFontSize(16, 1), 18);
-  assert.equal(stepContentFontSize(16, -1), 15);
-  assert.equal(stepContentFontSize(17, 1), 18);
-  assert.equal(stepContentFontSize(17, -1), 16);
-  assert.equal(stepContentFontSize(CONTENT_ZOOM_MAX, 1), CONTENT_ZOOM_MAX);
-  assert.equal(stepContentFontSize(CONTENT_ZOOM_MIN, -1), CONTENT_ZOOM_MIN);
+  assert.equal(clampContentZoom(0.1), CONTENT_ZOOM_MIN);
+  assert.equal(clampContentZoom(9), CONTENT_ZOOM_MAX);
+  assert.equal(clampContentZoom(Number.NaN), 1);
+  assert.equal(clampContentZoom(1.254), 1.25);
+  assert.equal(contentZoomPercent(1), 100);
+  assert.equal(contentZoomPercent(1.25), 125);
+  assert.equal(contentZoomPercent(0.5), 50);
+
+  assert.equal(stepContentZoom(1, 1), 1.1);
+  assert.equal(stepContentZoom(1, -1), 0.9);
+  assert.equal(stepContentZoom(1.13, 1), 1.25);
+  assert.equal(stepContentZoom(1.13, -1), 1.1);
+  assert.equal(stepContentZoom(CONTENT_ZOOM_MAX, 1), CONTENT_ZOOM_MAX);
+  assert.equal(stepContentZoom(CONTENT_ZOOM_MIN, -1), CONTENT_ZOOM_MIN);
 });
 
 test('编辑/阅读内容缩放控制器：仅在激活态响应 Ctrl+滚轮，忽略弹窗/Alt/普通滚轮并支持重置', () => {
   let active = true;
-  let fontSize = 16;
+  setContentZoom(1, { showHint: false });
   const ctrl = createContentZoomController({
     isActive: () => active,
-    getFontSize: () => fontSize,
-    setFontSize: (next) => {
-      fontSize = next;
-    },
   });
 
   const makeWheel = (overrides: Record<string, unknown> = {}) => {
@@ -177,77 +170,75 @@ test('编辑/阅读内容缩放控制器：仅在激活态响应 Ctrl+滚轮，�
     // 1. 普通滚轮（无 Ctrl/⌘）不拦截
     const plain = makeWheel({ ctrlKey: false });
     ctrl.onWheel(plain.ev);
-    assert.equal(fontSize, 16);
+    assert.equal(contentZoomState.factor, 1);
     assert.equal(plain.isPrevented(), false);
 
     // 2. Ctrl+Alt+滚轮不拦截
     const withAlt = makeWheel({ altKey: true });
     ctrl.onWheel(withAlt.ev);
-    assert.equal(fontSize, 16);
+    assert.equal(contentZoomState.factor, 1);
     assert.equal(withAlt.isPrevented(), false);
 
     // 3. 弹窗内不拦截
     const inDialog = makeWheel({ target: { closest: (sel: string) => (sel.includes('dialog') ? {} : null) } });
     ctrl.onWheel(inDialog.ev);
-    assert.equal(fontSize, 16);
+    assert.equal(contentZoomState.factor, 1);
     assert.equal(inDialog.isPrevented(), false);
 
     // 4. 非编辑/阅读态（例如首页/文件预览）不拦截
     active = false;
     const inactive = makeWheel();
     ctrl.onWheel(inactive.ev);
-    assert.equal(fontSize, 16);
+    assert.equal(contentZoomState.factor, 1);
     assert.equal(inactive.isPrevented(), false);
 
     // 5. 激活态 Ctrl + 向上滚轮 = 放大，显示提示；向下滚轮 = 缩小
     active = true;
     const zoomIn = makeWheel({ deltaY: -100 });
     ctrl.onWheel(zoomIn.ev);
-    assert.equal(fontSize, 18);
+    assert.equal(contentZoomState.factor, 1.1);
     assert.equal(zoomIn.isPrevented(), true);
     assert.equal(zoomIn.isStopped(), true);
     assert.equal(contentZoomState.visible, true);
-    assert.equal(contentZoomState.fontSize, 18);
 
-    // 单次超大 delta 最多步进 3 档：18 -> 20 -> 22 -> 24
+    // 单次超大 delta 最多步进 3 档：1.1 -> 1.25 -> 1.5 -> 1.75
     const bigBurst = makeWheel({ deltaY: -900 });
     ctrl.onWheel(bigBurst.ev);
-    assert.equal(fontSize, 24);
+    assert.equal(contentZoomState.factor, 1.75);
 
-    // 向下滚轮缩小：24 -> 22
+    // 向下滚轮缩小：1.75 -> 1.5
     const zoomOut = makeWheel({ deltaY: 100 });
     ctrl.onWheel(zoomOut.ev);
-    assert.equal(fontSize, 22);
+    assert.equal(contentZoomState.factor, 1.5);
 
-    // 6. 重置回到 16px（100%）
+    // 6. 重置回到 1（100%）
     resetContentZoom();
-    assert.equal(fontSize, 16);
-    assert.equal(contentZoomState.fontSize, 16);
+    assert.equal(contentZoomState.factor, 1);
   } finally {
     ctrl.dispose();
+    setContentZoom(1, { showHint: false });
     hideContentZoomHint();
   }
 });
 
-test('编辑页、阅读页与 ToastHost 接线：Ctrl+滚轮联动正文与标题缩放并可重置', () => {
+test('编辑页、阅读页、图片调整器与 ToastHost 接线：使用 CSS zoom 等比缩放整页内容（含图片）', () => {
   const editor = read('views/EditorView.vue');
   assert.match(editor, /createContentZoomController/, 'EditorView 没有接入 contentZoom 控制器');
   assert.match(editor, /viewEl\.value\.addEventListener\('wheel', contentZoom\.onWheel, \{ passive: false, capture: true \}\)/, 'EditorView 未在自身容器挂载非 passive wheel 监听');
   assert.match(editor, /viewEl\.value\?\.removeEventListener\('wheel', contentZoom\.onWheel, true\)/, 'EditorView 卸载未移除 wheel 监听');
-  assert.match(editor, /style\['--editor-font-size'\] = `\$\{app\.readingPreferences\.fontSize\}px`/, 'EditorView 桌面端未输出 --editor-font-size');
-  assert.match(editor, /style\['--editor-content-scale'\]/, 'EditorView 未输出 --editor-content-scale 缩放标题');
-  assert.match(editor, /font-size:\s*var\(--editor-font-size,\s*16px\)/, 'EditorView 编辑器正文未消费 --editor-font-size');
-  assert.match(editor, /calc\(30px \* var\(--editor-content-scale,\s*1\)\)/, 'EditorView 标题未随内容缩放比例放大');
+  assert.match(editor, /style\['--content-zoom'\] = String\(z\)/, 'EditorView 未输出 --content-zoom 变量');
+  assert.match(editor, /\.page-head\s*\{[^}]*zoom:\s*var\(--content-zoom,\s*1\)/, 'EditorView 页头未应用 CSS zoom');
+  assert.match(editor, /\.editor-area :deep\(\.vditor-content\)\s*\{[^}]*zoom:\s*var\(--content-zoom,\s*1\)/, 'EditorView 编辑器画布未应用 CSS zoom（图片不会随正文缩放）');
 
-  const docTitle = read('components/DocumentTitle.vue');
-  assert.match(docTitle, /calc\(30px \* var\(--editor-content-scale,\s*1\)\)/, '原始资料标题未随内容缩放比例放大');
+  const mdEditor = read('components/MarkdownEditor.vue');
+  assert.match(mdEditor, /contentZoomState\.factor/, 'MarkdownEditor 图片拖拽调整器未按内容缩放比例换算逻辑宽度');
 
   const reading = read('components/ReadingPreview.vue');
-  assert.match(reading, /contentZoomScale\(preferences\.value\.fontSize\)/, 'ReadingPreview 标题未随内容缩放比例放大');
-  assert.match(reading, /'--reading-font-size': `\$\{preferences\.value\.fontSize\}px`/, 'ReadingPreview 正文未绑定 --reading-font-size');
+  assert.match(reading, /'--content-zoom':\s*String\(z\)/, 'ReadingPreview 未输出 --content-zoom 变量');
+  assert.match(reading, /\.reading-article\s*\{[^}]*zoom:\s*var\(--content-zoom,\s*1\)/, 'ReadingPreview 阅读内容区未应用 CSS zoom（图片不会随正文缩放）');
 
   const toast = read('components/ui/ToastHost.vue');
   assert.match(toast, /contentZoomState\.visible/, '缩放提示未接到 contentZoomState');
-  assert.match(toast, /contentZoomPercent\(contentZoomState\.fontSize\)/, '缩放提示未显示正文缩放百分比');
+  assert.match(toast, /contentZoomPercent\(contentZoomState\.factor\)/, '缩放提示未显示页面缩放百分比');
   assert.match(toast, /@click\.stop="resetContentZoom"[\s\S]{0,20}重置/, '缩放提示缺少重置按钮');
 });

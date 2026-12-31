@@ -11,8 +11,8 @@
             <Icon name="zoom-in" :size="15" />
           </span>
           <div class="toast-body zoom-body">
-            <span class="zoom-text">正文缩放 <strong class="zoom-value">{{ contentZoomPercent(contentZoomState.fontSize) }}%</strong></span>
-            <button type="button" class="zoom-reset" v-tooltip="'重置正文缩放到 100%（Ctrl+0）'" @click.stop="resetContentZoom">重置</button>
+            <span class="zoom-text">页面缩放 <strong class="zoom-value">{{ contentZoomPercent(contentZoomState.factor) }}%</strong></span>
+            <button type="button" class="zoom-reset" v-tooltip="'重置页面缩放到 100%（Ctrl+0）'" @click.stop="resetContentZoom">重置</button>
           </div>
         </div>
       </Transition>
