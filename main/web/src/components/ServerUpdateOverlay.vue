@@ -25,9 +25,12 @@
           <div v-if="logs.length" class="su-logs" aria-live="polite">
             <div v-for="(line, i) in logs" :key="i">{{ line }}</div>
           </div>
-          <p class="su-hint">
-            {{ !reachable ? '服务器正在重启，等待恢复… 恢复后本页会自动显示更新结果。' : '更新期间暂时无法访问。请不要关闭本页，完成后会自动恢复。' }}
-          </p>
+          <p class="su-hint">{{ runningHint }}</p>
+          <div v-if="canMinimizeWindow" class="su-actions">
+            <button type="button" class="su-btn ghost" @click="minimizeWindow">
+              <Icon name="minimize" :size="14" />最小化窗口
+            </button>
+          </div>
         </template>
 
         <template v-else-if="result">
@@ -64,9 +67,10 @@
  * 服务器更新的全屏进度 / 结果页（全局唯一入口，网页与桌面端共用）。
  *
  * 用户 2027-01-01 反馈：更新时不该还能继续逛旧网页，要给明确的进度条；成功/失败要说清楚；
- * 网页点的更新桌面端也要看得到。状态来自 stores/serverUpdateStatus（服务端落盘、客户端轮询）：
- *  - 有进行中任务 → 全屏阻断展示进度条/步骤/日志；
- *  - 任务刚结束 → 全屏显示成功或失败结果，直到用户点「进入应用 / 重新加载 / 知道了」。
+ * 网页点的更新桌面端也要看得到；更新遮罩期间仍要能把窗口最小化（只遮页面，不遮标题栏窗口按钮）。
+ * 状态来自 stores/serverUpdateStatus（服务端落盘、客户端轮询）：
+ *  - 有进行中任务 → 阻断展示进度条/步骤/日志（桌面壳从标题栏下沿铺起，保留最小化/还原/关闭与拖拽）；
+ *  - 任务刚结束 → 阻断显示成功或失败结果，直到用户点「进入应用 / 重新加载 / 知道了」。
  */
 import { computed, onMounted, onUnmounted } from 'vue';
 import Icon from './Icon.vue';
@@ -81,10 +85,13 @@ import {
 import { useServerUpdateStatusStore } from '../stores/serverUpdateStatus';
 
 const store = useServerUpdateStatusStore();
+const desktopBridge = (window as any).wikiDesktop;
+const canMinimizeWindow = Boolean(desktopBridge?.windowMinimize);
 
 const job = computed(() => (store.active ? store.activeJob : null));
 const result = computed(() => store.result);
-const blocking = computed(() => Boolean(job.value) || Boolean(result.value));
+// 与 App.vue 标题栏锁定共用同一个 blocking 判断，避免「遮罩显示了但标题栏没让位」的时序分叉
+const blocking = computed(() => store.blocking);
 const reachable = computed(() => store.reachable);
 
 const isHub = computed(() => store.target === 'hub');
@@ -101,6 +108,11 @@ const runningSubtitle = computed(() => (
   isHub.value
     ? '同步服务器更新期间，这里的页面会暂停访问；完成后自动恢复。'
     : '更新期间页面已暂停访问，完成后自动恢复。'
+));
+const runningHint = computed(() => (
+  !reachable.value
+    ? '服务器正在重启，等待恢复… 可以最小化窗口稍后再看，恢复后这里会自动显示更新结果。'
+    : '更新期间页面暂时无法访问；可以最小化窗口去处理别的事，更新会在后台继续，完成后会自动恢复。'
 ));
 const resultTitleOk = computed(() => `${who.value}更新成功`);
 const resultTitleFailed = computed(() => `${who.value}更新失败`);
@@ -138,6 +150,9 @@ function enterApp(): void {
   store.dismissResult();
   // 服务端换容器后旧页面资源可能已过期：重新加载取得新版本前端
   location.reload();
+}
+function minimizeWindow(): void {
+  void desktopBridge?.windowMinimize?.();
 }
 
 onMounted(() => {
@@ -329,6 +344,10 @@ onUnmounted(() => {
   margin-top: 18px;
 }
 .su-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   border: 1px solid transparent;
   border-radius: var(--radius-control);
   padding: 8px 16px;
@@ -364,6 +383,19 @@ onUnmounted(() => {
   }
   .server-update-card {
     padding: 22px 20px 20px;
+  }
+}
+</style>
+
+<!-- 非 scoped：遮罩被 Teleport 到 body，要配合 html.desktop-frame 全局选择器；
+     scoped 里的 :global(...) 只会把括号内部分全局化、丢掉后面的 .server-update-screen（实测编译成 html.desktop-frame{top:...}）。 -->
+<style>
+html.desktop-frame .server-update-screen {
+  top: var(--win-titlebar-h, 46px);
+}
+@media (max-width: 768px) {
+  html.desktop-frame .server-update-screen {
+    padding-top: calc(24px + var(--safe-top));
   }
 }
 </style>

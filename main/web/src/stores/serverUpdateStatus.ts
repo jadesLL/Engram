@@ -102,6 +102,8 @@ export const useServerUpdateStatusStore = defineStore('serverUpdateStatus', () =
     return null;
   });
   const active = computed(() => Boolean(activeJob.value));
+  /** 是否处于阻断遮罩态（进行中或结果待确认）：ServerUpdateOverlay 与桌面标题栏共用这一判断 */
+  const blocking = computed(() => active.value || Boolean(shownResult.value));
 
   /** 全局遮罩要显示的结果（仅本次/近期且用户未忽略的） */
   const result = computed<UpdateResultView | null>(() => shownResult.value);
@@ -287,7 +289,11 @@ export const useServerUpdateStatusStore = defineStore('serverUpdateStatus', () =
   async function start(): Promise<void> {
     if (started) return;
     started = true;
-    if (typeof window !== 'undefined') window.addEventListener('engram:server-updating', onBlockedEvent);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('engram:server-updating', onBlockedEvent);
+      // 窗口最小化后再还原回来：有些壳恢复焦点早于 visibilitychange，focus 也补一次立即刷新
+      window.addEventListener('focus', onVisibilityChange);
+    }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
     if (!capabilitiesLoaded.value) {
       try { await loadCapabilities(); } catch { /* 用缺省能力兜底 */ }
@@ -311,7 +317,10 @@ export const useServerUpdateStatusStore = defineStore('serverUpdateStatus', () =
       clearTimeout(optTimer);
       optTimer = null;
     }
-    if (typeof window !== 'undefined') window.removeEventListener('engram:server-updating', onBlockedEvent);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('engram:server-updating', onBlockedEvent);
+      window.removeEventListener('focus', onVisibilityChange);
+    }
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange);
   }
 
@@ -390,6 +399,7 @@ export const useServerUpdateStatusStore = defineStore('serverUpdateStatus', () =
     optimistic,
     activeJob,
     active,
+    blocking,
     result,
     shownResult,
     lastSuccess,

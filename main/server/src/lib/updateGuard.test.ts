@@ -58,6 +58,12 @@ test('escapeHtml 转义脚本与引号，进度页内联错误文案不拼 HTML'
   assert.match(html, /服务器更新成功/);
   assert.match(html, /服务器更新失败/);
   assert.match(html, /目标版本：v1\.5\.29/);
+  // 更新期间支持最小化：提示不再写「请不要关闭本页」，独立进度页也带最小化按钮与 Electron 窗口控制桥
+  assert.match(html, /可以|你可以最小化窗口/);
+  assert.match(html, /id="min-window"/);
+  assert.match(html, /id="wb-min"/);
+  assert.match(html, /bridge\.windowMinimize\(\)/);
+  assert.doesNotMatch(html, /请不要关闭本页/);
   // 步骤文本不应作为原始 HTML 注入（只出现在 escapeHtml 后/JS JSON 中）
   const xss = renderUpdateBlockingPage({
     busy: true,

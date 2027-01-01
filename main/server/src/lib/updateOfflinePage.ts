@@ -125,9 +125,54 @@ export function renderUpdateBlockingPage(status: PublicUpdateStatus): string {
   .error-box { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: 12.8px; line-height: 1.55; overflow-wrap: anywhere; }
   .ok-box { margin-top: 14px; display: grid; gap: 4px; font-size: 12.8px; color: var(--muted); }
   .hidden { display: none !important; }
+  /* Electron 无边框壳（有 wikiDesktop 桥时）展示顶部拖拽与窗口按钮：更新拦截页上也能最小化/关闭 */
+  .winbar {
+    position: fixed;
+    top: 0; left: 0; right: 0;
+    height: 46px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 10px 0 14px;
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    -webkit-app-region: drag;
+    user-select: none;
+    z-index: 10;
+  }
+  .winbar[hidden] { display: none; }
+  .winbar-name { font-size: 13px; font-weight: 600; color: var(--text); }
+  .winbar-sub { font-size: 12px; color: var(--muted); }
+  .winbar-spacer { flex: 1; }
+  .winbar-controls { display: flex; align-items: center; gap: 4px; -webkit-app-region: no-drag; }
+  .winbar-controls button {
+    width: 32px; height: 28px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid transparent; border-radius: 7px;
+    background: transparent; color: var(--muted); cursor: pointer;
+  }
+  .winbar-controls button:hover { background: var(--track); color: var(--text); }
+  body.has-winbar { padding-top: 70px; }
+  .win-btn-min { display: inline-flex; align-items: center; gap: 6px; }
 </style>
 </head>
 <body>
+  <div class="winbar" id="winbar" hidden>
+    <span class="winbar-name">Engram</span>
+    <span class="winbar-sub">服务器更新中</span>
+    <span class="winbar-spacer"></span>
+    <span class="winbar-controls">
+      <button type="button" id="wb-min" aria-label="最小化">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><path d="M3.25 7.25h7.5" /></svg>
+      </button>
+      <button type="button" id="wb-max" aria-label="最大化">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><rect x="2.75" y="2.75" width="8.5" height="8.5" rx="2.1" /></svg>
+      </button>
+      <button type="button" id="wb-close" aria-label="关闭">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.48" stroke-linecap="round" aria-hidden="true"><path d="M3.6 3.6l6.8 6.8M10.4 3.6l-6.8 6.8" /></svg>
+      </button>
+    </span>
+  </div>
   <main class="card" id="card" data-phase="${escapeHtml(current?.phase || 'preparing')}">
     <div class="brand"><span class="brand-dot"></span>ENGRAM</div>
     <div class="icon" id="icon" aria-hidden="true">
@@ -146,7 +191,10 @@ export function renderUpdateBlockingPage(status: PublicUpdateStatus): string {
         <div class="bar" id="bar"><i id="bar-fill" style="width:${initialPercent}%"></i></div>
       </div>
       <div class="logs" id="logs" aria-live="polite"></div>
-      <p class="hint" id="hint">更新期间页面已暂停访问；请不要关闭本页，服务恢复后这里会显示结果。</p>
+      <p class="hint" id="hint">更新期间页面已暂停访问；你可以最小化窗口稍后再看，服务恢复后这里会显示结果。</p>
+      <div class="actions" id="min-action" style="display:none">
+        <button type="button" id="min-window" class="win-btn-min">最小化窗口</button>
+      </div>
     </section>
 
     <section id="success" class="hidden">
@@ -213,9 +261,9 @@ export function renderUpdateBlockingPage(status: PublicUpdateStatus): string {
     });
     logsEl.classList.toggle('hidden', logs.length === 0);
     if (disconnected) {
-      $('hint').textContent = '服务器正在重启，等待恢复… 恢复后本页会自动显示更新结果。';
+      $('hint').textContent = '服务器正在重启，等待恢复… 可以最小化窗口稍后再看，恢复后这里会自动显示更新结果。';
     } else {
-      $('hint').textContent = '更新期间页面已暂停访问；请不要关闭本页，服务恢复后这里会显示结果。';
+      $('hint').textContent = '更新期间页面已暂停访问；你可以最小化窗口稍后再看，服务恢复后这里会显示结果。';
     }
   }
   function showSuccess(status) {
@@ -268,21 +316,44 @@ export function renderUpdateBlockingPage(status: PublicUpdateStatus): string {
     if (cur.phase === 'failed') { if (!done) showFailed(status); return; }
     renderRunning(status);
   }
+  var pollInFlight = false;
   function poll() {
-    if (done) return;
+    if (done || pollInFlight) return;
+    pollInFlight = true;
     fetch('/api/update/status', { cache: 'no-store' })
       .then(function (res) { if (!res.ok) throw new Error('bad status'); return res.json(); })
       .then(apply)
       .catch(function () {
         disconnected = true;
-        $('hint').textContent = '服务器正在重启，等待恢复… 恢复后本页会自动显示更新结果。';
+        $('hint').textContent = '服务器正在重启，等待恢复… 可以最小化窗口稍后再看，恢复后这里会自动显示更新结果。';
         $('bar').classList.add('indeterminate');
         $('pct').textContent = '重启中';
       })
-      .finally(function () { if (!done) setTimeout(poll, 1200); });
+      .finally(function () {
+        pollInFlight = false;
+        if (!done) setTimeout(poll, 1200);
+      });
   }
   $('enter-app').addEventListener('click', function () { location.replace('/'); });
   $('back-app').addEventListener('click', function () { location.replace('/'); });
+  var bridge = window.wikiDesktop;
+  if (bridge && typeof bridge.windowMinimize === 'function') {
+    // Electron 无边框窗口：即使被更新拦截页接管（没有 Vue 标题栏），也能拖动与最小化窗口
+    document.body.classList.add('has-winbar');
+    $('winbar').hidden = false;
+    $('min-action').style.display = 'flex';
+    $('wb-min').addEventListener('click', function () { bridge.windowMinimize(); });
+    $('min-window').addEventListener('click', function () { bridge.windowMinimize(); });
+    if (typeof bridge.windowToggleMaximize === 'function') {
+      $('wb-max').addEventListener('click', function () { bridge.windowToggleMaximize(); });
+    } else {
+      $('wb-max').style.display = 'none';
+    }
+    $('wb-close').addEventListener('click', function () {
+      if (typeof bridge.windowClose === 'function') bridge.windowClose();
+    });
+  }
+  window.addEventListener('focus', function () { if (!done) poll(); });
   poll();
 })();
 </script>
