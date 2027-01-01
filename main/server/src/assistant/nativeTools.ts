@@ -792,7 +792,7 @@ function buildAllTools(): NativeToolSpec[] {
     defineNativeTool({
       name: 'inbox_read',
       timeoutMs: 60_000,
-      description: '读取收集箱原件或本轮对话附件（文档/表格/PDF/网页返回提取正文并支持 offset/limit 分段读取，图片直接返回视觉图像；音视频与视频链接请改用 inbox_video_extract）。',
+      description: '读取收集箱原件或本轮对话附件（文档/表格/PDF/网页返回提取正文并支持 offset/limit 分段读取，图片直接返回视觉图像）。音视频文件与视频链接占位稿（带 frontmatter 类型: video-link 的 .md）不是正文，不要用本工具读取，直接调用 inbox_video_extract。',
       schema: z.object({
         path: z.string().describe('收集箱相对路径，如 收集箱/合同.pdf 或 收集箱/.对话附件/...'),
         offset: z.number().int().optional().describe('可选字符起始偏移（默认 0，超长文件分段续读时使用）'),
@@ -816,8 +816,8 @@ function buildAllTools(): NativeToolSpec[] {
           const { convertCapability, extractInboxText } = await import('../pipeline/inboxConvert.js');
           if (convertCapability(rel) === 'video') {
             return {
-              ok: false,
-              text: `${rel} 是音视频或视频链接：请调用 inbox_video_extract 提取字幕/语音转写或视频观看笔记，再由你整理后通过 inbox_write 落盘。`,
+              ok: true,
+              text: `${rel} 不是文本正文（音视频或视频链接占位稿，未读取）：请直接调用 inbox_video_extract（参数 path: "${rel}"）提取字幕/语音转写或视频观看笔记，再由你整理后通过 inbox_write 落盘。`,
             };
           }
           const text = await extractInboxText(rel);
@@ -847,7 +847,7 @@ function buildAllTools(): NativeToolSpec[] {
       name: 'inbox_video_extract',
       readOnlyParallel: false,
       timeoutMs: 600_000,
-      description: '提取收集箱音视频文件或 B站 / 抖音视频链接的素材证据（优先字幕 / 语音转写；需要观看画面时优先使用具备视频能力的当前 Agent 模型，否则自动回退保留的视频理解模型）。提取后由你整理成文并调用 inbox_write 落盘。',
+      description: '提取收集箱音视频文件或 B站 / 抖音视频链接的素材证据（优先字幕 / 语音转写；需要观看画面时优先使用具备视频能力的当前 Agent 模型，否则自动回退保留的视频理解模型）。视频链接的 .md 占位稿直接传本工具即可，无需先调用 inbox_read。提取后由你整理成文并调用 inbox_write 落盘。',
       schema: z.object({
         path: z.string().describe('收集箱音视频或视频链接占位稿路径'),
       }),

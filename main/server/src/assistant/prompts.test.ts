@@ -155,3 +155,14 @@ test('buildNativePromptBundle：带 inboxDistillPath 时自动注入内置 inbox
   assert.equal(weekly.userContent.includes('engram files list'), false);
   assert.equal(weekly.userContent.includes('如提及旧 engram CLI 命令'), false);
 });
+
+test('buildNativePromptBundle：视频提炼不再引导 inbox_read，明确要求直接调用 inbox_video_extract', () => {
+  const bundle = buildNativePromptBundle('请提炼视频', {
+    inboxDistillPath: '收集箱/产品演示.mp4',
+    inboxFiles: [{ path: '收集箱/产品演示.mp4', name: '产品演示.mp4', source: 'inbox' }],
+  });
+  assert.match(bundle.userContent, /不要调用 inbox_read/);
+  assert.match(bundle.userContent, /直接调用 inbox_video_extract/);
+  assert.equal(bundle.userContent.includes('（收集箱文件请用 inbox_read'), false, '视频条目不应再提示用 inbox_read 读原件');
+  assert.match(bundle.userContent, /本轮内置 Skill：inbox-semantic-to-md/);
+});

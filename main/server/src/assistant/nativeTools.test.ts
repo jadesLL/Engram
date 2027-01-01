@@ -247,6 +247,24 @@ test('收集箱原生工具：inbox_read 支持 offset/limit 分段读取，暴�
   assert.equal(page2.text.includes('还有'), false);
 });
 
+test('inbox_read 遇到视频链接占位稿：返回非失败指引，引导直接调用 inbox_video_extract', async () => {
+  const rel = '收集箱/视频占位.md';
+  writeRaw(rel, [
+    '---',
+    '类型: video-link',
+    '平台: bilibili',
+    '链接: https://www.bilibili.com/video/BV18WUAzPE8m',
+    '标题: 测试视频',
+    '---',
+    '',
+    '视频链接：https://www.bilibili.com/video/BV18WUAzPE8m',
+  ].join('\n'));
+  const res = await execTool('inbox_read', { path: rel });
+  assert.equal(res.ok, true, '定向指引不应显示为失败');
+  assert.match(res.text, /inbox_video_extract/);
+  assert.match(res.text, /未读取/);
+});
+
 test('inbox_write 分段落盘：more:true 只暂存不落盘，最后一段自动拼接并落盘，不同轮次草稿互不混淆', async () => {
   nativeTools.clearInboxWriteDrafts();
   const registry = nativeTools.resolveNativeToolRegistry();
