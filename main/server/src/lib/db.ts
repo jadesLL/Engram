@@ -844,6 +844,9 @@ export function migrate() {
   // 成员设备上报的节点 id（连上事件流时带上）：老会话行的来源记的是这个节点 id，
   // 而广播里记的是成员 id——补设备名时两种 id 都要能认出来
   ensureColumn('sync_peers', 'node_id', `TEXT NOT NULL DEFAULT ''`);
+  // 协议协商：记录成员最近一次上报的同步协议版本 / 支持的类型（空 = 未协商的旧成员）
+  ensureColumn('sync_peers', 'protocol', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn('sync_peers', 'supported_kinds', `TEXT NOT NULL DEFAULT ''`);
 
   dropLegacyVecChunks();
 

@@ -1,0 +1,130 @@
+import { api, ssePost } from '../api';
+import { confirmDialog } from './confirm';
+import { serverUpdatePrecheck } from './applyUpdate';
+import { notify } from './notify';
+import { useServerUpdateStore } from '../stores/serverUpdate';
+
+/**
+ * 成员端一键更新同步中枢：设置页「服务器更新」、多端同步横幅、首页更新面板共用这一份流程。
+ *  - 先检查中枢是否已是最新（含 main 通道「有新源码但镜像未构建」的准确提示，不谎报已是最新）；
+ *  - 确认 → 触发中枢拉镜像重建容器（SSE 进度透传）→ 代等中枢恢复 → 对比恢复前后版本/提交号；
+ *  - 更新期间经 serverUpdate store 让侧栏/首页连接状态显示「服务器更新中」。
+ */
+export interface HubUpdateOptions {
+  /** 中枢主机名（提示「哪台服务器」用） */
+  hubHost: string;
+  /** 更新前的中枢状态，用于恢复后对比是否真的换到了新版本 */
+  currentState?: any;
+  log?: (line: string) => void;
+  onCheck?: (check: any) => void;
+  onState?: (state: any) => void;
+  /** false = 调用方已自行确认（不重复弹确认框） */
+  confirm?: boolean;
+}
+
+export interface HubUpdateResult {
+  ok: boolean;
+  cancelled?: boolean;
+  skipped?: boolean;
+  sourcePending?: boolean;
+  timeout?: boolean;
+  error?: string;
+  message?: string;
+  state?: any;
+}
+
+function identityText(version: string, commit: string): string {
+  const commitPart = commit ? ` · ${commit}` : '';
+  return version ? `（v${version}${commitPart}）` : '';
+}
+
+export async function runHubRemoteUpdate(opts: HubUpdateOptions): Promise<HubUpdateResult> {
+  const log = opts.log || (() => {});
+  if (opts.confirm !== false) {
+    const ok = await confirmDialog({
+      title: '更新同步服务器',
+      message: `将在服务器（${opts.hubHost}）上拉取最新镜像并重建容器，服务中断约 1–3 分钟（数据不受影响；期间本端同步短暂断开，恢复后自动重连）。更新失败会自动回滚旧版本。继续？`,
+      confirmText: '开始更新',
+    });
+    if (!ok) return { ok: false, cancelled: true };
+  }
+  const serverUpdate = useServerUpdateStore();
+  log('正在确认同步服务器是否已是最新版本…');
+  try {
+    const { data } = await api.post('/api/sync/hub-update/check', {});
+    opts.onCheck?.(data);
+    const pre = serverUpdatePrecheck(data);
+    if (pre.state === 'latest') {
+      log('同步服务器已是最新版本，无需重复更新。');
+      notify.success('同步服务器已是最新版本' + identityText(
+        String(data.currentVersion || opts.currentState?.currentVersion || ''),
+        String(data.commit || opts.currentState?.commit || ''),
+      ) + '，无需重复更新');
+      return { ok: true, skipped: true, state: opts.currentState };
+    }
+    if (pre.state === 'source-pending') {
+      const message = pre.message || '主分支已有新源码，但远端 main 镜像尚未构建完成；请等 CI 构建完成后再重试';
+      log(message);
+      notify.info(message);
+      return { ok: true, sourcePending: true, message };
+    }
+  } catch (e: any) {
+    const reason = e.response?.data?.error || e?.message || '未知错误';
+    log('无法确认同步服务器是否已是最新（' + reason + '），继续按原流程更新');
+  }
+
+  let terminal = false;
+  let result: HubUpdateResult = { ok: false };
+  serverUpdate.begin({ target: 'hub', hubHost: opts.hubHost });
+  try {
+    await ssePost('/api/sync/hub-update/apply', {}, {
+      onEvent: (event, data) => {
+        if (event === 'progress' && data?.text) log(String(data.text));
+        else if (event === 'done') log(String(data?.message || '更新流程已移交'));
+        else if (event === 'error') {
+          const error = String(data?.error || '未知错误');
+          log(`更新失败: ${error}`);
+          terminal = true;
+          result = { ok: false, error };
+          serverUpdate.finish();
+        } else if (event === 'recovered') {
+          const prev = opts.currentState;
+          const st = data?.state;
+          if (st) opts.onState?.(st);
+          const changed = !st || !prev || st.commit !== prev.commit || st.currentVersion !== prev.currentVersion;
+          terminal = true;
+          if (changed) {
+            log('服务器已恢复，远程更新完成');
+            serverUpdate.finish();
+            notify.success('同步服务器更新完成' + identityText(
+              String(st?.currentVersion || ''),
+              String(st?.commit || ''),
+            ));
+            result = { ok: true, state: st };
+          } else {
+            const message = '服务器已恢复，但版本未变化——更新可能已自动回滚，或远端镜像尚未构建完成；可稍后点「检查更新」复核';
+            log(message);
+            serverUpdate.finish();
+            result = { ok: true, state: st, message };
+          }
+        } else if (event === 'timeout') {
+          terminal = true;
+          result = { ok: false, timeout: true, error: '更新后等待服务器恢复超时，请稍后检查服务器是否已恢复。' };
+          serverUpdate.finish();
+        }
+      },
+    });
+    if (!terminal) {
+      const error = '与本地服务的连接中断，更新可能仍在服务器端执行；稍后点「检查更新」确认版本。';
+      log(error);
+      serverUpdate.finish();
+      return { ok: false, error };
+    }
+    return result;
+  } catch (e: any) {
+    serverUpdate.finish();
+    const error = e?.message || '连接中断';
+    log(`连接中断: ${error}`);
+    return { ok: false, error };
+  }
+}

@@ -8,7 +8,7 @@ import { LocalStore } from './LocalStore';
 import { Session } from './Session';
 import { Prefs } from './Prefs';
 import { HubClient, HubError } from './HubClient';
-import { SyncService, SyncBackgroundState } from './SyncService';
+import { SyncService, SyncBackgroundState, SyncHubInfo } from './SyncService';
 import { SyncLog } from './SyncLog';
 import { normalizeHubUrl, parseInviteLink } from './AppLinks';
 import { FileMeta, PageDetail, PageMeta, InboxCounts, InboxItem, TrashRestoreResult } from './Models';
@@ -274,6 +274,12 @@ interface SyncStatusBody {
   lastError: string;
   categories: Record<string, boolean>;
   background: SyncBackgroundState;
+  /** 同步协议协商：本端协议/支持类型 + 本机版本 + 中枢身份 */
+  protocol: number;
+  supportedKinds: string[];
+  localVersion: string;
+  localCommit: string;
+  hub?: SyncHubInfo;
 }
 
 interface SyncJoinBody {
@@ -2074,8 +2080,16 @@ export class WebAppScheme {
     lastSyncAt: lastSyncAt,
     lastError: state === 'error' ? detail : '',
     categories: await SyncService.syncCategories(),
-    background: SyncService.backgroundState()
+    background: SyncService.backgroundState(),
+    protocol: SyncService.SYNC_PROTOCOL_VERSION,
+    supportedKinds: SyncService.SYNC_KINDS,
+    localVersion: '',
+    localCommit: ''
   };
+  if (role === 'member') {
+    const hubInfo = SyncService.currentHubInfo();
+    if (hubInfo !== null) payload.hub = hubInfo;
+  }
   return payload;
 }
 

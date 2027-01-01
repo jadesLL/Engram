@@ -50,7 +50,7 @@ Engram 不是一个产品抄三份，而是**一套产品内核 + 三个运行�
 5. **平台差异必须显式**：差异只能落在五类显式契约上——能力位、窗口尺寸档、整页分叉、原生桥、同步协议；禁止用 UA / 平台字符串 / "宽度猜设备"制造隐式分叉。
 6. **能力位要三处同改**：`main/web/src/lib/capabilities.ts`（前端类型与缺省）、`main/server/src/routes/runtime.ts`（server/desktop 返值）、`EngramLocalServer.kt`（Android 返值）。漏 Kotlin 会 **fail-open**（前端合并缺省值后把桌面功能显示在手机上）。
 7. **手机没有"立即通道"**：不跑滚动预发布 APK，只能发版装 APK。因此采用三层节奏：**每次合并登记影响 → 每周对齐窗口 → 每次发版全量清零**（见 §5）。
-8. **手机最高危的差异在同步数据面，不只在 UI**：新增 SyncKind / 字段语义 / 回放规则如果只改 server 与 web，手机会走 `else` 分支记 warn 并推进水位——**内容静默缺失**，UI 上什么都看不出来。
+8. **手机最高危的差异在同步数据面，不只在 UI**：新增 SyncKind / 字段语义 / 回放规则如果只改 server 与 web，手机会走 `else` 分支记警告并推进水位——**内容静默缺失**。协议 v2 起中枢按成员上报的协议能力过滤广播与补拉，且手机/桌面遇到未知 op 会告警并触发对账兜底，但**新增 SyncKind 仍必须递增协议版本并同步更新 Android/鸿蒙识别表，否则旧端收不到或只能告警**。
 9. **门禁自动化**：本次在 verify 内新增静态契约测试（版本号、能力位、桥、内嵌构建链、设置域可达性、滞后清单），并配套 `main/scripts/platform-parity-check.sh` 做发版/每周巡检；不靠记性。
 10. **分支模型**：trunk-based + 短命 `feat/*` 分支；**不设长期 `mobile` / `android` 分支**（必然漂移）。跨端改动尽量在同一分支完成；确实滞后的登记滞后清单，最迟下次发版前清零。
 
@@ -295,8 +295,9 @@ Windows 窗口可自由缩放，因此桌面/浏览器形态也要在 640/768/10
 
 ### 3.4 同步协议兼容契约（Android 与中枢）
 
-- 同步对象（`SyncKind`）：`page`、`file`、`delete`、`move`、`session`、`board`、`preference`、`research`。手机镜像 `page/file/delete/move/preference`；`session/board/research` 不落本地副本，读走窄代理。
-- **未知 kind**：手机记 warn 并**照常推进水位**（不卡死，但内容会静默缺失）→ **新增 SyncKind 必须同时改手机 `SyncEngine.applyOp`，否则旧 APK 会"看得见同步成功、看不见内容"**。
+- 同步对象（`SyncKind`）：`page`、`file`、`delete`、`move`、`session`、`board`、`preference`、`research`。手机镜像 `page/file/delete/move/preference`；`session/board/research` 读走窄代理不落本地副本；鸿蒙镜像 `page/file/delete/move`。手机在 `/api/sync/changes` 与 `/api/sync/hub-info` 请求里上报 `protocol=2&kinds=...`（Android `SyncProtocol.kt`，鸿蒙 `SyncService` 常量），中枢把对端能力写入成员表并按能力过滤广播/补拉。
+- **协议协商（2027-01-01，协议 v2）**：中枢新增 `GET /api/sync/hub-info` 返回 `version/commit/protocol/supportedKinds`，`/api/sync/snapshot` 也带 `hubInfo`；成员状态 `/api/sync/status` 暴露 `protocol/supportedKinds/localVersion/localCommit/hub`（含 `legacy/unsupportedKinds/heldKinds`）。未知同步类型推送由中枢返回结构化 400 `{ code: 'hub-unsupported-kind' }`；桌面/Android/鸿蒙遇到旧中枢 400 会暂存并保留本机改动，待中枢升级（重新拿到 hub-info 能力）后自动补推，不再当永久失败丢弃。
+- **未知 kind**：本端不认识的 op 不再静默跳过——桌面/Android/鸿蒙都会告警并触发全量对账兜底（仍推进水位避免卡住后续变更）；新中枢按对端 `supportedKinds` 过滤，旧成员端不会收到其未声明的类型。**新增 SyncKind 必须递增 `SYNC_PROTOCOL_VERSION`、更新 `PROTOCOL_1_KINDS` 快照（不得往旧基线里加新类型）并同步 Android/鸿蒙识别表**。
 - 字段兼容：只增不改语义；手机对未知键跳过（`skipValue`）；服务端对旧手机降级（`missing`、`resync`、快照字段）。
 - **preference 新键（2026-11）**：`agent_model_config`（内置 Agent 的提供商目录、官方目录与相关 API Key，JSON 字符串）与 `video_config`（视频理解总开关）都归「设置」分类，走既有 preference 管道。**默认模型与对话选择不在其中**：默认模型每端自己选（取消某提供商同步都不会改写它），对话模型/思考强度的全局记忆存在本机 SQLite `settings.chat_model_preference`（不写入同步载荷，`/api/assistant/models` 的 `preference` 字段下发，`PUT /api/assistant/chat-preference` 写入；旧会话行 `model_route` 仅兼容读写）。**提供商级同步开关（2026-12-31）**：自定义提供商配置与官方 DeepSeek 配置可选 `sync: false`，表示该提供商及其全部模型 / Key 只留本机、不上传；取消同步时复用提供商墓碑 `removedProviders`（官方 key 为 `deepseek-official`），其它端据此移除已同步的整个提供商（同时保留对端自己的 `sync:false` 提供商）。Android 对未知 preference key 按现有逻辑跳过、不落盘（手机不持有模型 Key，视频提炼与聊天都在中枢执行），**因此本功能 `平台影响: B,F`、Kotlin 零改动**；新增 preference 键不得要求手机侧改 `SyncEngine` 才算兼容。办公本接入的 `doxent_config`（类型）与 `doxent_session`（官方 CLI 登录会话）同样归「设置」分类；`doxent_session` 是敏感凭据，只走服务端偏好，不进 `/api/settings`、日志或前端，Android 不登记、不落盘。内置 Agent 会话的自动归档规则 `agent_session_policy`（JSON：`{autoArchiveDays}`）同样归「设置」分类：Android 只经 `/api/assistant/sessions` 的 `sessionPolicy` 字段读中枢口径（新增 `POST /api/assistant/sessions/bulk` 与 `PUT /api/assistant/session-policy` 两条窄代理），不落偏好副本。会话级模型选择（2026-11-29；2027-01-01 起升级为全局记住）只存中枢，手机经 `GET /api/assistant/models` 读 `preference`、经新增 `PUT /api/assistant/chat-preference` 窄代理写中枢（`EngramLocalServer.kt` 加一行 `proxyAgent`）；旧 `PATCH /api/assistant/sessions/:id` 的 `model` 字段继续兼容并同步全局记忆。**收集箱默认提炼模型（2027-01-01）**存 `inbox_distill_config.modelRoute`（JSON 字段；缺省 / `null` = 跟随对话模型，视频引导选择的单次模型随运行上下文 `modelRoute` 落库），仍归「设置」同步偏好，手机经既有 `GET/PUT /api/inbox/config` 窄代理读写同一份中枢配置，Kotlin 零改动。
 - **删除语义**：preference 合并按并集；内置 Agent 模型配置的「删除 / 取消同步提供商」例外——载荷带提供商墓碑（`removedProviders`，包含取消同步的官方 `deepseek-official`），其它端会同步移除该提供商及其不再引用的 Key（2026-12-06 删除语义、2026-12-31 增加取消同步）；本机 `sync:false` 的提供商与默认模型不被删除。其它键的删除仍不跨端；群组里未升级的一端仍会按并集把旧内容推回来，升级后语义完整。
@@ -305,8 +306,8 @@ Windows 窗口可自由缩放，因此桌面/浏览器形态也要在 640/768/10
 - 文件与页面冲突：页面由中枢三方合并；**文件不可合并，按 mtime 较新者胜**（全量清单条目带 `mtime`，成员有未推送改动时仍以本端为准推送；旧中枢不带该字段时退回旧行为）。
 - 增量回放：`sync_oplog` 的 file op 带内容 `hash`；compact 回放的 page op 也带**当前正文** hash（成员端据此跳过本地已一致的页面，旧客户端不识别时照旧拉正文；旧中枢不带这个字段时成员端无条件拉一次）。
 - 标记清单：`/api/sync/distilled` 只回中枢仍存在的来源路径、不按中枢同步分类过滤（各成员按自己的分类开关采纳）；成员收到空清单不清本地标记。
-- **破坏性变更**（改字段语义、改 op 语义、删字段）：必须走「发版 + 首次连接提示升级」或引入新端点/协议版本字段；禁止静默改变语义。
-- 现状缺口：没有显式 `syncProtocol` 版本号，靠「多读少写 + 未知跳过 + 能力位」做增量兼容。后续建议增加只读协议版本字段（阶段三，§8）。
+- **破坏性变更**（改字段语义、改 op 语义、删字段）：必须走「发版 + 首次连接提示升级」或递增协议版本 `SYNC_PROTOCOL_VERSION`；禁止静默改变语义。新增协议能力必须同步补 `protocol.ts` 单测与新旧组合测试。
+- 版本兼容展示：共享 Web `lib/hubCompatibility.ts` 依据 `status.hub` 计算中枢是否落后 / 协议是否不兼容 / 暂不可用与暂存待补推类型；成员端「设置 → 多端同步」与首页更新入口展示差异并可一键远程更新中枢（手机端提示到桌面端/服务器更新）；本机更新完成后若中枢仍落后会提醒一次。
 
 ### 3.5 版本与产物契约
 
@@ -562,7 +563,7 @@ bash main/scripts/platform-parity-check.sh --strict         # 发版前：自动
 1. **Kotlin 编译门禁**：ci.yml 在 main 推送且改动含 `main/mobile/**` 时，用 `mobile/Dockerfile.ci` 跑 `testDebugUnitTest`（gradle 依赖已预热，离线可行）。
 2. **产物身份戳**：Web 构建写 `build-info.json {version, sha, builtAt}`，prepare 脚本复制后断言版本一致；exe/APK 内可读，解决"APK 是否来自本次提交"无法验证的问题。
 3. ~~**release.json 自动生成**~~（2026-11-09 已落地：`main/scripts/release/archive.mjs` 核对附件并生成带 schema 的收据；CI 产物清单仍以 Release 附件为准）。
-4. **协议版本字段**：`/api/sync/snapshot` 增加只读 `syncProtocol`，手机可提示"中枢协议较新，请升级 App"。
+4. ~~**协议版本字段**~~（2027-01-01 已落地协议 v2：`hub-info` + 成员 `protocol/kinds` 上报 + 能力过滤 + 兼容性提示；见 §3.4）。
 5. **桌面桥契约测试**：preload 暴露方法与 Web 调用集合的双向校验（先做 warning）。
 6. **设计令牌 debt 清理**：补 spacing/type/motion 标尺，收敛 322 处 hex / 854 处裸 px；统一 768 与 600/840 两套断点。
 
@@ -607,7 +608,7 @@ bash main/scripts/platform-parity-check.sh --strict         # 发版前：自动
 
 ### 阶段三（可选，按需）
 
-- 同步协议版本字段与手机升级提示。
+- ~~同步协议版本字段与手机升级提示~~（2027-01-01 已随协议 v2 落地：中枢 `protocol/supportedKinds` + 成员上报 + 共享 Web 兼容性横幅/一键更新中枢）。
 - 统一断点口径（页面级 768 → 600/840），清理历史设计债。
 - 设计令牌标尺（spacing/type/motion）与 hex/裸 px 门禁。
 - 评估"手机滚动预发布通道"：**默认不做**（系统安装确认不可省、版本比较与签名成本高），维持发版 APK。

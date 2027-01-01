@@ -34,7 +34,7 @@
           </button>
         </div>
         <div class="update-notice-checked"><span class="update-notice-ok" />已自动检查 · {{ checkedLabel }}</div>
-        <div class="update-notice-body">
+        <div v-if="localHasUpdate" class="update-notice-body">
           <div class="update-notice-caption">本次更新内容</div>
           <!-- 按「更新 / 优化 / 修复」分组：只展示用户能看懂的条目，不显示提交标题、Merge 记录或平台影响标记 -->
           <div class="update-notice-groups">
@@ -48,6 +48,26 @@
               </ul>
             </div>
           </div>
+        </div>
+        <!-- 同步中枢落后/协议不兼容：本机已是最新也要提示；桌面/服务端成员可一键更新中枢 -->
+        <div v-if="hubNeedsUpdate && hubCompat" class="update-notice-hub" :class="{ busy: hubBusy }">
+          <div class="update-notice-hub-copy">
+            <strong>{{ hubCompat.title }}</strong>
+            <span>{{ hubCompat.detail }}</span>
+            <span v-if="hubCompat.unsupportedKindsText">{{ hubCompat.unsupportedKindsText }}</span>
+            <span v-if="hubCompat.heldKindsText">{{ hubCompat.heldKindsText }}</span>
+            <span v-if="hubLog" class="update-notice-hub-log">{{ hubLog }}</span>
+          </div>
+          <button
+            v-if="canRemoteUpdateHub"
+            type="button"
+            class="update-notice-go"
+            :disabled="hubBusy || applying"
+            @click="runHubUpdate"
+          >
+            {{ hubBusy ? '正在更新中枢…' : '更新中枢' }}
+          </button>
+          <span v-else class="update-notice-hub-hint">请到桌面端或服务器更新同步中枢</span>
         </div>
         <!-- 一键更新按下后就地显示进度：源码/安装包形态会随即重启应用，服务端形态会等服务恢复后自动刷新。
              自动更新正在后台下载/安装时也常驻这一块：用户点右上角图标就能直接看到后台进度，
@@ -74,7 +94,7 @@
             <button type="button" class="update-notice-later" :disabled="applying" @click="snooze">稍后提醒</button>
             <button type="button" class="update-notice-link" @click="goToUpdate">查看详情</button>
           </div>
-          <button type="button" class="update-notice-go" :disabled="applying || Boolean(autoBusyPhase)" @click="runUpdate">{{ applyLabel }}</button>
+          <button v-if="localHasUpdate" type="button" class="update-notice-go" :disabled="applying || Boolean(autoBusyPhase)" @click="runUpdate">{{ applyLabel }}</button>
         </div>
       </section>
     </div>
@@ -86,6 +106,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useUpdateStore } from '../stores/update';
 import { useAppUpdateStore } from '../stores/appUpdate';
+import { useSyncStore } from '../stores/sync';
 import { useRuntimeCapabilities } from '../lib/capabilities';
 import { appUpdateCheckedLabel, appUpdateStatusText } from '../lib/appUpdate';
 import { releaseNoteSections } from '../lib/releaseNotes';
@@ -100,11 +121,13 @@ import {
   applyServerUpdate,
   applySourceUpdate,
   friendlyApplyError,
-  isServerAlreadyLatest,
+  serverUpdatePrecheck,
   type ApplyResult,
 } from '../lib/applyUpdate';
 import { api } from '../api';
-import { notify } from '../lib/notify';
+import { notify, pushToast } from '../lib/notify';
+import { hubCompatibilityView } from '../lib/hubCompatibility';
+import { runHubRemoteUpdate } from '../lib/hubUpdateAction';
 import { markServerUpdatePending } from '../lib/serverUpdateFeedback';
 import { useServerUpdateStore } from '../stores/serverUpdate';
 import Icon from './Icon.vue';
@@ -133,6 +156,13 @@ const router = useRouter();
 const updateStore = useUpdateStore();
 /** 手机端（Android App）的应用内更新：下载 APK → 调起系统安装器，见 stores/appUpdate.ts */
 const appUpdate = useAppUpdateStore();
+/** 成员端 ↔ 中枢兼容状态：中枢落后时本机即使已是最新，也要在更新入口提示并给出更新中枢入口 */
+const sync = useSyncStore();
+const hubCompat = computed(() => hubCompatibilityView(sync.status as any));
+const hubNeedsUpdate = computed(() => Boolean(hubCompat.value?.needsHubUpdate));
+const canRemoteUpdateHub = computed(() => Boolean(capabilities.value.features.serverUpdate));
+const hubBusy = ref(false);
+const hubLog = ref('');
 /** 服务器更新中：连接状态（侧栏胶囊 / 首页状态条）据此显示「服务器更新中」 */
 const serverUpdate = useServerUpdateStore();
 const { capabilities, load: loadCapabilities } = useRuntimeCapabilities();
@@ -149,6 +179,8 @@ const sourceState = ref<SourceUpdateState>({});
 const applyPhase = ref<ApplyPhase>('idle');
 const applyLog = ref<string[]>([]);
 const applyError = ref('');
+/** 预检判定为「主分支有新源码但镜像未构建」时的说明（借用 skipped 阶段展示，不能谎报已是最新） */
+const skipMessage = ref('');
 const applyPercent = ref<number | null>(null);
 /**
  * 安装包形态的自动更新状态（主进程 autoState）：后台下载时也要能在这里看到进度，
@@ -185,21 +217,26 @@ const sourceHasUpdate = computed(() => sourceMode.value && sourceState.value.pha
 /** 手机端：有新版本或安装包已下好（待安装）都要挂着绿色图标提示 */
 const apkHasUpdate = computed(() => apkMode.value && (appUpdate.hasUpdate || appUpdate.installPending));
 const releaseHasUpdate = computed(() => !sourceMode.value && !apkMode.value && updateStore.hasNewVersion);
-/** 有更新就一直挂着这枚绿色图标：不再自动弹面板，也没有「把入口藏起来」的忽略态 */
-const hasUpdate = computed(() => sourceHasUpdate.value || apkHasUpdate.value || releaseHasUpdate.value);
+/** 本机自身是否有更新（与「中枢需要更新」分开，面板里各自给出动作） */
+const localHasUpdate = computed(() => sourceHasUpdate.value || apkHasUpdate.value || releaseHasUpdate.value);
+/** 有更新就一直挂着这枚绿色更新图标：本机或中枢任一需要更新都亮 */
+const hasUpdate = computed(() => localHasUpdate.value || hubNeedsUpdate.value);
 const mainImageUpdate = computed(() => !sourceMode.value && !apkMode.value && isSourceChannel(updateStore.lastResult) && Boolean(updateStore.lastResult?.hasUpdate));
 
 /** 图标按钮的读屏文案：图标本身不写字，用 aria-label 说清「有什么更新」 */
 const triggerHint = computed(() => {
+  if (!localHasUpdate.value && hubNeedsUpdate.value) return '同步中枢需要更新';
   if (apkMode.value) return appUpdate.installPending ? '新版本已下载，可以去安装' : '有新版本可下载';
   if (sourceMode.value) return `有更新：远端领先 ${Number(sourceState.value.behind) || 0} 个新提交`;
   return updateStore.lastResult ? serverUpdateTitle(updateStore.lastResult) : '有可用新版本';
 });
 const title = computed(() => {
+  if (!localHasUpdate.value && hubNeedsUpdate.value && hubCompat.value) return hubCompat.value.title;
   if (apkMode.value) return appUpdate.installPending ? '新版本已下载' : 'Engram 有新版本';
   return sourceMode.value ? '源码有新更新' : serverUpdateTitle(updateStore.lastResult);
 });
 const subtitle = computed(() => {
+  if (!localHasUpdate.value && hubNeedsUpdate.value && hubCompat.value) return hubCompat.value.detail;
   if (apkMode.value) {
     return appUpdate.info.latestVersion
       ? `v${appUpdate.info.latestVersion} 已可更新 · 当前 v${appUpdate.info.currentVersion}`
@@ -268,7 +305,7 @@ const progressLabel = computed(() => {
       : `自动更新正在后台下载${v} ${autoBusyPercent.value}%，完成后会自动安装`;
   }
   if (applyPhase.value === 'error') return '更新失败';
-  if (applyPhase.value === 'skipped') return '已是最新版本';
+  if (applyPhase.value === 'skipped') return skipMessage.value || '已是最新版本';
   if (applyPhase.value === 'waiting') return '更新已提交，服务正在重启…';
   if (applyPhase.value === 'done') {
     if (shellKind.value === 'apk') {
@@ -287,18 +324,18 @@ const progressLines = computed(() => {
 });
 
 /**
- * 「已经是最新」预检：更新成功后再次点更新入口时给成功提示，而不是重复重建容器
- * （与设置页同一判定，见 lib/applyUpdate 的 isServerAlreadyLatest）。
+ * 点击更新前的三态预检（与设置页同一判定，见 lib/applyUpdate 的 serverUpdatePrecheck）：
+ * latest=已是最新；source-pending=main 有新源码但镜像尚未构建；update=走更新流程。
  * 检查失败不拦更新，日志写清原因后按原流程继续。
  */
-async function serverUpdateAlreadyLatest(log: (line: string) => void): Promise<boolean> {
+async function serverUpdatePrecheckForNotice(log: (line: string) => void): Promise<ReturnType<typeof serverUpdatePrecheck>> {
   try {
     const { data } = await api.post('/api/update/check', {});
-    return isServerAlreadyLatest(data);
+    return serverUpdatePrecheck(data);
   } catch (e: any) {
     const reason = e.response?.data?.error || e.response?.data?.warning || e?.message || '未知错误';
     log('无法确认是否已是最新（' + reason + '），继续按原流程更新');
-    return false;
+    return { state: 'update' };
   }
 }
 
@@ -326,6 +363,7 @@ async function runUpdate() {
   applyPhase.value = 'running';
   applyLog.value = [];
   applyError.value = '';
+  skipMessage.value = '';
   applyPercent.value = null;
   const log = (line: string) => { applyLog.value = [...applyLog.value, line]; };
   if (shellKind.value === 'apk') {
@@ -344,10 +382,18 @@ async function runUpdate() {
     });
   } else {
     log('正在确认是否已是最新版本…');
-    if (await serverUpdateAlreadyLatest(log)) {
+    const pre = await serverUpdatePrecheckForNotice(log);
+    if (pre.state === 'latest') {
       applyPhase.value = 'skipped';
       log('已是最新版本，无需更新。');
       notify.success('已是最新版本，无需更新');
+      return;
+    }
+    if (pre.state === 'source-pending') {
+      applyPhase.value = 'skipped';
+      skipMessage.value = pre.message || '主分支已有新源码，但远端 main 镜像尚未构建完成；请等 CI 构建完成后再重试';
+      log(skipMessage.value);
+      notify.info(skipMessage.value);
       return;
     }
     await markPendingBeforeApply();
@@ -547,6 +593,66 @@ async function goToUpdate() {
   if (alreadyInSettings) window.dispatchEvent(new CustomEvent('engram:settings-target', { detail: { anchor } }));
 }
 
+/** 跳设置页「同步群组」：成员端在那里看中枢版本/协议兼容提示并一键更新中枢（手机端给升级说明） */
+async function goToHubUpdate() {
+  panelOpen.value = false;
+  const anchor = 'panel-sync';
+  const alreadyInSettings = router.currentRoute.value.path === '/settings';
+  await router.push({ path: '/settings', query: { section: 'sync', anchor } });
+  if (alreadyInSettings) window.dispatchEvent(new CustomEvent('engram:settings-target', { detail: { anchor } }));
+}
+
+/** 首页更新面板里直接一键更新中枢（桌面/Docker 成员端）；结果由共享流程弹出提示 */
+async function runHubUpdate() {
+  if (hubBusy.value || applying.value) return;
+  hubBusy.value = true;
+  hubLog.value = '';
+  try {
+    let hubHost = sync.status?.hubUrl || '';
+    try {
+      hubHost = new URL(hubHost).host || hubHost;
+    } catch { /* 保留原始地址 */ }
+    const result = await runHubRemoteUpdate({
+      hubHost,
+      currentState: {
+        currentVersion: sync.status?.hub?.version || '',
+        commit: sync.status?.hub?.commit || '',
+      },
+      log: (line) => { hubLog.value = line; },
+    });
+    if (result.timeout) notify.error(result.error || '更新后等待服务器恢复超时，请稍后检查。');
+    else if (!result.ok && !result.cancelled) notify.error(result.error || '更新失败');
+    await sync.refresh();
+  } finally {
+    hubBusy.value = false;
+  }
+}
+
+/**
+ * 中枢落后时弹一次提示（同一中枢版本+提交+协议只提醒一次，localStorage 去重）：
+ * 本机自动更新完成后重启页面，若中枢仍停在旧版本，这里会提醒一次并给出直达入口。
+ */
+const HUB_PROMPT_STORAGE_PREFIX = 'engram:hubUpdatePrompted:';
+watch(hubCompat, (view) => {
+  if (!view?.needsHubUpdate) return;
+  const hub = sync.status?.hub;
+  if (!hub) return;
+  const key = `${HUB_PROMPT_STORAGE_PREFIX}${hub.version || ''}:${hub.commit || ''}:${hub.protocol || 1}`;
+  try {
+    if (localStorage.getItem(key)) return;
+    localStorage.setItem(key, '1');
+  } catch {
+    return; // 浏览器禁用 localStorage 时不反复打扰
+  }
+  pushToast({
+    kind: 'info',
+    title: '同步中枢需要更新',
+    text: view.detail,
+    duration: 9000,
+    actions: [{ label: '查看', primary: true, onClick: () => { void goToHubUpdate(); } }],
+  });
+}, { immediate: true });
+
 function onPointerDown(event: PointerEvent) {
   if (noticeEl.value && !noticeEl.value.contains(event.target as Node)) panelOpen.value = false;
 }
@@ -557,6 +663,7 @@ function onKeyDown(event: KeyboardEvent) {
 onMounted(async () => {
   document.addEventListener('pointerdown', onPointerDown);
   document.addEventListener('keydown', onKeyDown);
+  sync.subscribe();
   await loadCapabilities();
   // 手机端形态：拉一次状态，绿色图标按「有新版本 / 待安装」亮起来（桌面/服务端走各自的检测）
   if (apkMode.value) await appUpdate.refresh();
@@ -586,6 +693,7 @@ onMounted(async () => {
 onUnmounted(() => {
   document.removeEventListener('pointerdown', onPointerDown);
   document.removeEventListener('keydown', onKeyDown);
+  sync.unsubscribe();
   if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
   offSourceState?.();
   offAutoState?.();
@@ -649,6 +757,15 @@ onUnmounted(() => {
 .update-notice-progress.failed .update-notice-progress-log { color: var(--danger); }
 /* 安装位置 / 安装失败等说明：与进度块同层级，不抢标题的注意力 */
 .update-notice-note { margin: 0; padding: 10px 18px; border-top: 1px solid var(--border); color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.5; overflow-wrap: anywhere; }
+/* 同步中枢落后/协议不兼容块：与更新正文同层级，清楚区分「本机更新」与「中枢更新」 */
+.update-notice-hub { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--border); padding: 12px 18px 13px; background: var(--accent-soft); }
+.update-notice-hub-copy { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.update-notice-hub-copy strong { color: var(--text); font-size: var(--fs-small); }
+.update-notice-hub-copy span { color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; }
+.update-notice-hub-copy .update-notice-hub-log { color: var(--accent-text); }
+.update-notice-hub-hint { flex: none; max-width: 110px; color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.4; }
+.update-notice-hub .update-notice-go { flex: none; border-radius: 6px; padding: 6px 10px; font-size: var(--fs-small); font-weight: 600; }
+.update-notice-hub .update-notice-go:disabled { opacity: 0.6; cursor: default; }
 .update-notice-note.err { color: var(--danger); }
 .update-notice-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 18px; border-top: 1px solid var(--border); background: var(--bg-secondary); }
 .update-notice-foot button { border-radius: 6px; padding: 6px 10px; font-size: var(--fs-small); font-weight: 600; }

@@ -33,6 +33,12 @@
               <span class="value-label">同步服务器版本</span>
               <span class="value-text">{{ hubVersionText }}</span>
             </li>
+            <li v-if="hubCompat" class="value-row">
+              <span class="value-label">同步协议</span>
+              <span class="value-text" :class="{ 'tone-warn': hubCompat.protocolMismatch }">
+                中枢 v{{ syncStatus?.hub?.protocol ?? '—' }} · 本机 v{{ syncStatus?.protocol ?? '—' }}
+              </span>
+            </li>
             <li v-if="hubState?.imageTag" class="value-row">
               <span class="value-label">更新通道</span>
               <span class="value-text is-muted">{{ hubState.imageTag }}</span>
@@ -42,6 +48,9 @@
               <span class="value-text">{{ hubLatest.value }}</span>
             </li>
           </ul>
+          <p v-if="hubCompat?.attention" class="setting-note" :class="hubCompat.tone === 'danger' ? 'tone-danger' : 'tone-warn'">
+            {{ hubCompat.summary }}
+          </p>
 
           <div class="setting-row">
             <div class="setting-copy">
@@ -625,7 +634,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
-import { api, ssePost } from '../../api';
+import { api } from '../../api';
 import AppSpinner from '../ui/AppSpinner.vue';
 import AppSelect from '../ui/AppSelect.vue';
 import HelpTip from '../ui/HelpTip.vue';
@@ -660,10 +669,12 @@ import {
   applyServerUpdate,
   applySourceUpdate,
   friendlyApplyError,
-  isServerAlreadyLatest,
+  serverUpdatePrecheck,
   type UpdateSourceCfg,
 } from '../../lib/applyUpdate';
 import { markServerUpdatePending, shortCommit } from '../../lib/serverUpdateFeedback';
+import { hubCompatibilityView } from '../../lib/hubCompatibility';
+import { runHubRemoteUpdate } from '../../lib/hubUpdateAction';
 import { useServerUpdateStore } from '../../stores/serverUpdate';
 import { useUpdateStore } from '../../stores/update';
 
@@ -770,11 +781,11 @@ async function checkAlreadyLatest(log: (line: string) => void) {
     const { data } = await api.post('/api/update/check', {});
     checkResult.value = data;
     updateStore.acceptResult(data);
-    return { latest: isServerAlreadyLatest(data), data };
+    return { ...serverUpdatePrecheck(data), data };
   } catch (e: any) {
     const reason = e.response?.data?.error || e.response?.data?.warning || e?.message || '未知错误';
     log('无法确认是否已是最新（' + reason + '），继续按原流程更新');
-    return { latest: false, data: null as any };
+    return { state: 'update' as const, data: null as any };
   }
 }
 
@@ -877,7 +888,17 @@ const sourceRemoteForm = reactive({
 // （归属「本机应用」大类），本组件只剩版本相关的分组。
 
 // ---- 同步中枢远程更新（本地模式绑定多端同步后可用，转发走本地内嵌 server） ----
-const syncStatus = ref<{ role: string; enabled: boolean; hubUrl: string } | null>(null);
+const syncStatus = ref<{
+  role: string;
+  enabled: boolean;
+  hubUrl: string;
+  protocol?: number;
+  supportedKinds?: string[];
+  localVersion?: string;
+  localCommit?: string;
+  hub?: any;
+} | null>(null);
+const hubCompat = computed(() => hubCompatibilityView(syncStatus.value as any));
 /** 已绑定且启用的同步中枢才渲染远程更新块——后端 memberHub() 同一判定
  *  （解除绑定/停用后 hub_url 故意残留供重连，role 仍报 member，须再看 enabled） */
 const syncHubUrl = computed(() =>
@@ -920,6 +941,7 @@ const serverBadge = computed<{ text: string; tone: 'ok' | 'warn' | 'muted' | 'ac
   const results = [hubCheckResult.value, checkResult.value].filter(Boolean);
   if (results.some((r) => r.hasUpdate)) return { text: '有新版', tone: 'warn' };
   if (results.some((r) => sourceBehind(r))) return { text: '新源码', tone: 'warn' };
+  if (hubCompat.value?.needsHubUpdate) return { text: '中枢落后', tone: 'warn' };
   if (results.some((r) => serverCheckTone(r) === 'tone-muted')) return { text: '待确认', tone: 'muted' };
   if (results.length) return { text: '已是最新', tone: 'ok' };
   return { text: '', tone: 'muted' };
@@ -978,82 +1000,20 @@ async function doHubCheck() {
 }
 
 async function confirmHubApply() {
-  const ok = await confirmDialog({
-    title: '更新同步服务器',
-    message: `将在服务器（${syncHubHost.value}）上拉取最新镜像并重建容器，服务中断约 1–3 分钟（数据不受影响；期间本端同步短暂断开，恢复后自动重连）。更新失败会自动回滚旧版本。继续？`,
-    confirmText: '开始更新',
-  });
-  if (!ok) return;
   hubUpdating.value = true;
   hubTimeout.value = false;
   hubLog.value = [];
-  // ① 已是最新就不再远程重建：直接给成功提示（更新成功后再次点击走这条）
-  hubLog.value.push('正在确认同步服务器是否已是最新版本…');
-  try {
-    const { data } = await api.post('/api/sync/hub-update/check', {});
-    hubCheckResult.value = data;
-    if (isServerAlreadyLatest(data)) {
-      hubUpdating.value = false;
-      hubLog.value.push('同步服务器已是最新版本，无需重复更新。');
-      notify.success('同步服务器已是最新版本' + identityText(
-        String(data.currentVersion || hubState.value?.currentVersion || ''),
-        String(hubState.value?.commit || ''),
-      ) + '，无需重复更新');
-      return;
-    }
-  } catch (e: any) {
-    const reason = e.response?.data?.error || e?.message || '未知错误';
-    hubLog.value.push('无法确认同步服务器是否已是最新（' + reason + '），继续按原流程更新');
-  }
-  // ② 远程更新期间连接状态统一显示「服务器更新中」（中枢服务会被重建）
-  serverUpdate.begin({ target: 'hub', hubHost: syncHubHost.value });
-  try {
-    await ssePost('/api/sync/hub-update/apply', {}, {
-      onEvent: (event, data) => {
-        if (event === 'progress' && data?.text) hubLog.value.push(String(data.text));
-        else if (event === 'done') hubLog.value.push(String(data?.message || '更新流程已移交'));
-        else if (event === 'error') {
-          hubLog.value.push(`更新失败: ${data?.error || '未知错误'}`);
-          hubUpdating.value = false;
-          serverUpdate.finish();
-        } else if (event === 'recovered') {
-          // 对比恢复前后的提交号/版本号：没变化说明更新已回滚或远端镜像与本地一致，
-          // 不能再报「更新完成」误导用户以为已升级
-          const prev = hubState.value;
-          const st = data?.state;
-          if (st) hubState.value = st;
-          const changed = !st || !prev || st.commit !== prev.commit || st.currentVersion !== prev.currentVersion;
-          if (changed) {
-            hubLog.value.push('服务器已恢复，远程更新完成');
-            hubUpdating.value = false;
-            hubCheckResult.value = null;
-            serverUpdate.finish();
-            notify.success('同步服务器更新完成' + identityText(
-              String(st?.currentVersion || ''),
-              String(st?.commit || ''),
-            ));
-          } else {
-            hubLog.value.push('服务器已恢复，但版本未变化——更新可能已自动回滚，或远端镜像与本地一致；可稍后点「检查更新」复核');
-            hubUpdating.value = false;
-            serverUpdate.finish();
-          }
-        } else if (event === 'timeout') {
-          hubTimeout.value = true;
-          hubUpdating.value = false;
-          serverUpdate.finish();
-        }
-      },
-    });
-    // 流正常结束时必有终态事件；仍停在更新中说明本地连接中途断流（更新在服务端继续执行）
-    if (hubUpdating.value) {
-      hubLog.value.push('与本地服务的连接中断，更新可能仍在服务器端执行；稍后点「检查更新」确认版本。');
-      hubUpdating.value = false;
-      serverUpdate.finish();
-    }
-  } catch (e: any) {
-    hubLog.value.push(`连接中断: ${e?.message || e}`);
-    hubUpdating.value = false;
-    serverUpdate.finish();
+  const result = await runHubRemoteUpdate({
+    hubHost: syncHubHost.value,
+    currentState: hubState.value,
+    log: (line) => hubLog.value.push(line),
+    onCheck: (data) => { hubCheckResult.value = data; },
+    onState: (st) => { hubState.value = st; },
+  });
+  hubUpdating.value = false;
+  if (result.timeout) hubTimeout.value = true;
+  if (result.ok && !result.skipped && !result.sourcePending && !result.cancelled) {
+    hubCheckResult.value = null;
   }
 }
 
@@ -1285,10 +1245,17 @@ async function confirmApply() {
   // ① 是否已经是最新：是就弹成功提示、不再重建容器（更新成功后再次点击也走这条）
   log('正在确认是否已是最新版本…');
   const check = await checkAlreadyLatest(log);
-  if (check.latest) {
+  if (check.state === 'latest') {
     updating.value = false;
     log('已是最新版本，无需重复更新。');
     notify.success('已是最新版本' + currentIdentity(check.data) + '，无需重复更新');
+    return;
+  }
+  if (check.state === 'source-pending') {
+    updating.value = false;
+    const message = check.message || '主分支已有新源码，但远端 main 镜像尚未构建完成；请等 CI 构建完成后再重试';
+    log(message);
+    notify.info(message);
     return;
   }
   // ② 落一条跨刷新标记：页面在新容器起来后自动刷新，刷新回来据此弹「更新成功」

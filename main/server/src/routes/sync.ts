@@ -36,11 +36,23 @@ import {
   listPeers,
   maxOplogSeq,
   needsResync,
+  recordPeerProtocol,
   revokePeer,
   touchPeer,
   type SyncOp,
   type SyncPeer,
 } from '../sync/store.js';
+import {
+  hubInfoPayload,
+  HUB_UNSUPPORTED_KIND_CODE,
+  legacyCapabilities,
+  normalizeCapabilities,
+  peerCapabilities,
+  SYNC_KINDS,
+  SYNC_PROTOCOL_VERSION,
+  UnsupportedSyncKindError,
+  type SyncCapabilities,
+} from '../sync/protocol.js';
 import { collectEvidenceForPage, collectEvidenceForPath } from '../sync/rows.js';
 import { collectResearchSnapshot, researchContentHash, researchManifest } from '../sync/research.js';
 import {
@@ -189,6 +201,7 @@ export async function requireSyncAccess(req: FastifyRequest, reply: FastifyReply
 
 function peerView(peer: SyncPeer) {
   const online = connectedPeerIds().has(peer.id);
+  const caps = peerCapabilities(peer);
   return {
     id: peer.id,
     name: peer.name,
@@ -197,9 +210,35 @@ function peerView(peer: SyncPeer) {
     last_seen_at: peer.last_seen_at,
     last_seq: peer.last_seq,
     created_at: peer.created_at,
+    /** 对端上报的同步协议能力：owner 界面据此看出成员端/本机谁更旧 */
+    protocol: caps.protocol,
+    supportedKinds: caps.supportedKinds,
+    legacyProtocol: caps.legacy,
     // owner 鉴权面：完整令牌随时可查（前端默认掩码显示，点击展开）
     token: peer.token,
   };
+}
+
+/**
+ * 本次请求对端声明的协议能力：
+ *  - 显式带 protocol= 查询参数（新成员端）→ 按声明解析并回写成员记录；
+ *  - 没带（旧成员端/owner 通道）→ 优先用成员表里最近一次握手的记录，没有就按协议 1 基线。
+ */
+function requestCapabilities(req: FastifyRequest): { caps: SyncCapabilities; explicit: boolean } {
+  const q = (req.query || {}) as { protocol?: string; kinds?: string };
+  if (q.protocol !== undefined && String(q.protocol).trim() !== '') {
+    return { caps: normalizeCapabilities(q.protocol, q.kinds), explicit: true };
+  }
+  return {
+    caps: req.syncPeer ? peerCapabilities(req.syncPeer) : legacyCapabilities(),
+    explicit: false,
+  };
+}
+
+/** 把显式握手写入成员记录（中枢成员列表/后续无 query 请求都按它过滤） */
+function rememberCapabilities(req: FastifyRequest, caps: SyncCapabilities, explicit: boolean): void {
+  if (!explicit || !req.syncPeer) return;
+  recordPeerProtocol(req.syncPeer.id, caps.protocol, caps.supportedKinds);
 }
 
 /** 补拉与订阅交接使用同一份载荷与分类门禁。 */
@@ -270,6 +309,12 @@ export async function syncRoutes(app: FastifyInstance) {
   // 注意不用 addHook：同一插件内多个 addHook 会叠加作用于全部路由
 
   app.get('/api/sync/status', { preHandler: requireAuth }, async () => status());
+
+  /**
+   * 中枢身份与同步协议能力（成员端启动/重连时拉取，用于展示「中枢版本/是否落后」
+   * 与决定哪些同步类型可以推送）。旧中枢没有这个端点（404），新成员端按旧中枢降级处理。
+   */
+  app.get('/api/sync/hub-info', { preHandler: requireSyncAccess }, async () => hubInfoPayload());
 
   /**
    * 同步详情（设置页「查看同步详情」打开的抽屉用它）：
@@ -370,7 +415,7 @@ export async function syncRoutes(app: FastifyInstance) {
     reply.header('Cache-Control', 'no-store');
     if (currentRole() !== 'hub') return reply.code(409).send({ error: '目标设备当前不是同步中枢' });
     if (!req.syncPeer) return reply.code(403).send({ error: '请使用中枢生成的成员邀请链接' });
-    return { ok: true, name: req.syncPeer.name };
+    return { ok: true, name: req.syncPeer.name, hub: hubInfoPayload() };
   });
 
   app.post('/api/sync/pairing/join', { preHandler: requireAuth }, async (req, reply) => {
@@ -500,12 +545,14 @@ export async function syncRoutes(app: FastifyInstance) {
 
   /** 成员 SSE 下行：接续游标后的变更，再实时广播；断开时反注册 */
   app.get('/api/sync/events', { preHandler: requireSyncAccess }, async (req, reply) => {
-    const query = req.query as { node_id?: string; name?: string; since?: string };
+    const query = req.query as { node_id?: string; name?: string; since?: string; protocol?: string; kinds?: string };
     const since = query.since === undefined ? undefined : Number(query.since);
     if (since !== undefined && (!Number.isSafeInteger(since) || since < 0)) return reply.code(400).send({ error: 'since 必须是非负整数' });
     const peer = req.syncPeer;
     const device = String(query.name || '');
     const connectedAt = Date.now();
+    const { caps, explicit } = requestCapabilities(req);
+    rememberCapabilities(req, caps, explicit);
     if (peer) {
       // 节点 id 也要记：会话行的来源端记的是它（广播里记的是成员 id），补设备名时两种都得认
       touchPeer(peer.id, { nodeLabel: device, nodeId: String(query.node_id || '') });
@@ -515,7 +562,13 @@ export async function syncRoutes(app: FastifyInstance) {
         detail: `成员「${peer.name}」已连接${different}`,
         scope: 'hub',
         peer: peer.name,
-        data: { peerId: peer.id, device, nodeId: String(query.node_id || '') },
+        data: {
+          peerId: peer.id,
+          device,
+          nodeId: String(query.node_id || ''),
+          protocol: caps.protocol,
+          legacyProtocol: caps.legacy,
+        },
       });
     }
     const peerId = peer?.id || String(query.node_id || 'owner-client');
@@ -523,6 +576,7 @@ export async function syncRoutes(app: FastifyInstance) {
     let keepalive: ReturnType<typeof setInterval> | null = null;
     const unsubscribe = addNodeSubscriber({
       peerId,
+      capabilities: caps,
       send: stream.send,
       // 撤权时中枢主动关流：close 由 removeNodeSubscribers 调用
       close: () => {
@@ -535,12 +589,21 @@ export async function syncRoutes(app: FastifyInstance) {
     // 后续提交则由订阅接住，不能漏掉重连期间生成的冲突副本。
     if (since !== undefined) {
       let cursor = since;
+      let skipped = 0;
       for (;;) {
         const ops = getOpsSince(cursor, 500);
-        for (const op of ops) stream.send('sync', enrichReplayOp(op));
+        if (!ops.length) break;
+        for (const op of ops) {
+          cursor = op.seq;
+          // 旧成员端不认识的新类型不补发：发了它也只是静默跳过并推进水位
+          if (!caps.supportedKinds.includes(op.kind)) { skipped += 1; continue; }
+          stream.send('sync', enrichReplayOp(op));
+        }
         if (ops.length < 500) break;
-        cursor = ops[ops.length - 1].seq;
       }
+      // 被能力过滤掉的 op 不会发给对端，但游标仍要安全越过它们，否则每次重连都从旧水位重放。
+      // 只在真的过滤过时补发，避免给旧客户端/现有测试增加无意义的事件帧。
+      if (skipped > 0) stream.send('sync-tail', { cursor, protocol: SYNC_PROTOCOL_VERSION });
       if (needsResync(since)) stream.send('sync-scope-changed', {});
     }
     // 15s：低于常见反代上游读超时（Lucky 默认 30s），留一倍余量避免心跳与超时同刻竞争
@@ -577,12 +640,29 @@ export async function syncRoutes(app: FastifyInstance) {
       logPushResult(req.syncPeer, push, result);
       return result;
     } catch (error: any) {
+      const unsupported = error instanceof UnsupportedSyncKindError;
       logSyncEvent('error', 'push-rejected', {
-        detail: `${peerLabel(req.syncPeer)}推送的 ${push?.kind}「${String(push?.target || '')}」被中枢拒绝：${error?.message || error}`,
+        detail: unsupported
+          ? `${peerLabel(req.syncPeer)}推送的同步类型「${String(error?.kind || push?.kind || '')}」不被当前中枢版本支持（旧中枢）`
+          : `${peerLabel(req.syncPeer)}推送的 ${push?.kind}「${String(push?.target || '')}」被中枢拒绝：${error?.message || error}`,
         scope: 'hub',
         peer: req.syncPeer?.name,
-        data: { kind: push?.kind, path: push?.target, error: error?.message || String(error) },
+        data: {
+          kind: push?.kind,
+          path: push?.target,
+          error: error?.message || String(error),
+          ...(unsupported ? { code: HUB_UNSUPPORTED_KIND_CODE } : {}),
+        },
       });
+      if (unsupported) {
+        return reply.code(400).send({
+          error: error?.message || '中枢不支持该同步类型',
+          code: HUB_UNSUPPORTED_KIND_CODE,
+          kind: error?.kind || String(push?.kind || ''),
+          protocol: SYNC_PROTOCOL_VERSION,
+          supportedKinds: [...SYNC_KINDS],
+        });
+      }
       return reply.code(400).send({ error: error?.message || '推送应用失败' });
     }
   });
@@ -706,7 +786,13 @@ export async function syncRoutes(app: FastifyInstance) {
     const requestedLimit = Number(query.limit || 500);
     const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(500, Math.trunc(requestedLimit))) : 500;
     const compact = query.compact === '1' || query.compact === 'true';
-    const ops = getOpsSince(since, limit) as SyncOp[];
+    const { caps, explicit } = requestCapabilities(req);
+    rememberCapabilities(req, caps, explicit);
+    const allOps = getOpsSince(since, limit) as SyncOp[];
+    // 按对端协议能力过滤：旧端不认识的新类型不补发；游标仍推进到最后一条被考察的 op，
+    // 新成员端用响应里的 cursor / hasMore 分页，旧端不看这两个字段也照旧按 ops.length 分页。
+    const ops = allOps.filter((op) => caps.supportedKinds.includes(op.kind));
+    const consideredCursor = allOps.length ? allOps[allOps.length - 1].seq : since;
     // 同一批里同一路径可能重复（AIWorks 系统页每轮重写）：正文 hash 只读一次；会话墓碑与看板只查一次
     const pageHashes = new Map<string, string>();
     const hasSessionOp = ops.some((op) => op.kind === 'session');
@@ -720,6 +806,9 @@ export async function syncRoutes(app: FastifyInstance) {
       ops: enriched,
       resync: needsResync(since),
       compact,
+      cursor: consideredCursor,
+      hasMore: allOps.length >= limit,
+      protocol: SYNC_PROTOCOL_VERSION,
     };
   });
 
@@ -763,6 +852,8 @@ export async function syncRoutes(app: FastifyInstance) {
       // 同步群组共用的更新源（中枢「更新源配置」里的仓库地址，不带凭据）：手机端没手填地址时
       // 就用这一份检查 APK 更新，免得多端各填一遍；成员端手填的地址优先（见 AppUpdateConfig）
       updateSource: updateSourceForSync(),
+      // 中枢身份 + 协议能力：新成员端随对账一起拿到，不必单独请求 hub-info（旧端忽略该字段）
+      hubInfo: hubInfoPayload(),
     };
   });
 

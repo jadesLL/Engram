@@ -265,6 +265,10 @@ export interface SyncPeer {
   last_seq: number;
   revoked: number;
   created_at: string;
+  /** 成员最近一次上报的同步协议版本（0 = 未协商的旧成员） */
+  protocol: number;
+  /** 成员上报支持的类型（逗号分隔；空 = 未协商） */
+  supported_kinds: string;
 }
 
 export function createPeer(name: string, token: string): SyncPeer {
@@ -291,6 +295,26 @@ export function listPeers(): SyncPeer[] {
 
 export function revokePeer(id: string): void {
   db.prepare(`UPDATE sync_peers SET revoked = 1 WHERE id = ?`).run(id);
+}
+
+const lastPeerProtocol = new Map<string, string>();
+
+/**
+ * 成员上报协议能力（SSE / changes 握手时带 protocol + kinds）：
+ * 只有内容变化才写库，避免每轮重连都刷盘；供中枢按对端能力过滤广播与补拉。
+ */
+export function recordPeerProtocol(id: string, protocol: number, supportedKinds: readonly string[]): void {
+  const kinds = [...new Set(supportedKinds)].join(',');
+  const next = `${protocol}:${kinds}`;
+  if (lastPeerProtocol.get(id) === next) return;
+  const peer = getPeer(id);
+  if (!peer) return;
+  if (Number(peer.protocol || 0) === protocol && String(peer.supported_kinds || '') === kinds) {
+    lastPeerProtocol.set(id, next);
+    return;
+  }
+  db.prepare(`UPDATE sync_peers SET protocol = ?, supported_kinds = ? WHERE id = ?`).run(protocol, kinds, id);
+  lastPeerProtocol.set(id, next);
 }
 
 const TOUCH_PEER_THROTTLE_MS = 30_000;

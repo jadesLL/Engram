@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyDesktopInstallerUpdate, applyServerUpdate, isServerAlreadyLatest } from './applyUpdate.ts';
+import { applyDesktopInstallerUpdate, applyServerUpdate, isServerAlreadyLatest, serverUpdatePrecheck } from './applyUpdate.ts';
 
 function stubFetch(impl: () => Promise<unknown>): () => void {
   const original = globalThis.fetch;
@@ -62,6 +62,28 @@ test('「已是最新」只认「版本没落后 + 镜像 digest 一致」，未
   assert.equal(isServerAlreadyLatest({ hasUpdate: true, digestMatch: true }), false);
   assert.equal(isServerAlreadyLatest(null), false);
   assert.equal(isServerAlreadyLatest(undefined), false);
+});
+
+test('main 通道有新源码但远端镜像未构建：不能报「已是最新」，应给明确等待提示', () => {
+  const pending = {
+    hasUpdate: false,
+    digestMatch: true,
+    imageTag: 'main',
+    commit: '3edf97c',
+    latestCommit: 'ffc7c34',
+  };
+  assert.equal(isServerAlreadyLatest(pending), false);
+  assert.equal(serverUpdatePrecheck(pending).state, 'source-pending');
+  assert.match(String(serverUpdatePrecheck(pending).message), /3edf97c.*ffc7c34/);
+  // 已是最新（提交号一致）仍按 latest 处理
+  assert.equal(isServerAlreadyLatest({ ...pending, latestCommit: '3edf97c' }), true);
+  assert.equal(serverUpdatePrecheck({ ...pending, latestCommit: '3edf97c' }).state, 'latest');
+  // 非源码通道（latest）不受 commit 字段影响
+  assert.equal(serverUpdatePrecheck({ hasUpdate: false, digestMatch: true }).state, 'latest');
+  // digest 不一致或未知：走正常更新，不做 source-pending 拦截
+  assert.equal(serverUpdatePrecheck({ ...pending, digestMatch: false }).state, 'update');
+  assert.equal(serverUpdatePrecheck({ ...pending, digestMatch: null }).state, 'update');
+  assert.equal(serverUpdatePrecheck(null).state, 'update');
 });
 
 /** 临时挂上桌面桥（Node 里没有 window；结束后必须摘掉，避免影响其他测试） */

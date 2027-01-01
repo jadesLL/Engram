@@ -174,6 +174,12 @@ class SyncEngine(
     private var announcedLanCache: List<String>? = null
     /** 本端不认识的同步类型（每种只记一条，避免刷屏） */
     private val unknownKinds = mutableSetOf<String>()
+    /** 中枢身份 + 协议能力（/api/sync/hub-info；旧中枢没有该端点时按协议 1 兼容） */
+    @Volatile private var hubInfo: JSONObject? = null
+    @Volatile private var hubInfoFetchedAt = 0L
+    /** 被旧中枢以 400「未知同步类型」拒绝过的类型（保留 outbox，等中枢更新后自动补推） */
+    private val hubRejectedKinds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val hubUnsupportedLogged: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** 中枢还没有连接通告端点时只提醒一条，别每轮刷屏 */
     private var announceMissingLogged = false
     /** 中枢还没有「已提炼标记」端点（旧中枢）时只记一条 */
@@ -233,6 +239,98 @@ class SyncEngine(
             BackgroundSyncPolicy.inGrace(now, deadline),
             BackgroundSyncPolicy.remainingMs(now, deadline),
         )
+    }
+
+    /**
+     * 中枢身份与协议能力（`/api/sync/status` 的 `hub` 字段）：
+     * 给共享 Web 界面判断「中枢是否落后 / 协议是否兼容 / 哪些类型暂存待补推」。
+     */
+    fun hubStatus(): JSONObject? {
+        val info = hubInfo ?: return null
+        val copy = JSONObject(info.toString())
+        val supported = mutableSetOf<String>()
+        info.optJSONArray("supportedKinds")?.let { arr ->
+            for (i in 0 until arr.length()) supported.add(arr.optString(i))
+        }
+        val unsupported = JSONArray()
+        for (kind in SyncProtocol.KINDS) {
+            if (!supported.contains(kind) || hubRejectedKinds.contains(kind)) unsupported.put(kind)
+        }
+        copy.put("unsupportedKinds", unsupported)
+        val held = JSONArray()
+        for (kind in hubRejectedKinds) {
+            if (SyncProtocol.KINDS.contains(kind)) held.put(kind)
+        }
+        copy.put("heldKinds", held)
+        return copy
+    }
+
+    /** 解析中枢 info / snapshot.hubInfo（兼容旧中枢缺端点的降级由调用方补 protocol=0） */
+    private fun applyHubInfoJson(obj: JSONObject) {
+        val protocol = obj.optInt("protocol", 0)
+        val modern = protocol >= SyncProtocol.VERSION
+        val kinds = JSONArray()
+        val arr = obj.optJSONArray("supportedKinds")
+        if (modern && arr != null) {
+            for (i in 0 until arr.length()) {
+                val kind = arr.optString(i)
+                if (SyncProtocol.supports(kind)) kinds.put(kind)
+            }
+        }
+        if (modern) {
+            // 中枢明确声明能力后解除旧中枢 400 推断出的拒绝标记（中枢升级后自动恢复补推）
+            val nowSupported = mutableSetOf<String>()
+            for (i in 0 until kinds.length()) nowSupported.add(kinds.optString(i))
+            val iterator = hubRejectedKinds.iterator()
+            while (iterator.hasNext()) {
+                if (nowSupported.contains(iterator.next())) iterator.remove()
+            }
+            hubUnsupportedLogged.clear()
+        }
+        val normalizedKinds = if (modern && kinds.length() > 0) kinds else JSONArray(SyncProtocol.KINDS)
+        hubInfo = JSONObject()
+            .put("version", obj.optString("version"))
+            .put("commit", obj.optString("commit"))
+            .put("protocol", if (modern) protocol else SyncProtocol.LEGACY_VERSION)
+            .put("supportedKinds", normalizedKinds)
+            .put("legacy", !modern)
+            .put("fetchedAt", Instant.now().toString())
+    }
+
+    /**
+     * 拉中枢身份与协议能力（节流 60 秒）：老中枢没有 /api/sync/hub-info 时按协议 1 兼容，
+     * 并尽量从 /api/update/state 补版本号（旧版可能只允许 owner，取不到就留空）。
+     */
+    private fun refreshHubInfo(force: Boolean = false) {
+        if (db.setting("sync_role") != "member" || db.setting("sync_enabled") != "1") return
+        val now = System.currentTimeMillis()
+        if (!force && now - hubInfoFetchedAt < 60_000L) return
+        hubInfoFetchedAt = now
+        try {
+            try {
+                val obj = getJson("/api/sync/hub-info?${SyncProtocol.query()}")
+                if (obj.optInt("protocol", 0) >= SyncProtocol.VERSION) {
+                    applyHubInfoJson(obj)
+                    return
+                }
+            } catch (e: HttpStatusException) {
+                if (e.code != 404 && e.code != 405) throw e
+            }
+            var version = ""
+            var commit = ""
+            try {
+                val st = getJson("/api/update/state")
+                version = st.optString("currentVersion")
+                commit = st.optString("commit")
+            } catch (_: Exception) {
+                // 旧版 hub 的 update/state 可能只允许 owner；版本号留空不影响兼容处理
+            }
+            applyHubInfoJson(JSONObject().put("version", version).put("commit", commit).put("protocol", 0))
+        } catch (e: Cancelled) {
+            throw e
+        } catch (_: Exception) {
+            // 身份探测失败不阻断同步；保留上次结果，下一轮重试
+        }
     }
 
     /** 没有可继续的工作（或同步未启用）：与旧行为一致，立刻停 */
@@ -414,6 +512,8 @@ class SyncEngine(
                 syncProgress = "正在连接中枢"
                 // 先择优一条路（局域网优先），再开始同步：否则首轮会先绕一次公网才发现内网可直连
                 maybeProbeLink()
+                // 先探中枢身份/协议能力：决定哪些同步类型可以安全收发，也供界面显示版本差
+                refreshHubInfo()
                 val cursor = db.setting("sync_cursor")?.toLongOrNull() ?: 0L
                 if (cursor <= 0L) {
                     // 首次绑定直接按轻量清单逐项对账，避免从游标 0 一次解析数百条内嵌正文的历史 op。
@@ -540,6 +640,11 @@ class SyncEngine(
     fun resetCursor(reason: String) {
         val previous = db.setting("sync_cursor")?.toLongOrNull() ?: 0L
         db.setSetting("sync_cursor", "0")
+        // 换中枢/重新绑定：旧中枢的身份与拒绝记录不再成立
+        hubInfo = null
+        hubInfoFetchedAt = 0L
+        hubRejectedKinds.clear()
+        hubUnsupportedLogged.clear()
         // 标记核对的节流时刻一起归零：换中枢后要立刻重新核对「已提炼」标记，不能等 5 分钟窗口
         db.setSetting(ledgerMarksAtSetting, "0")
         // 自愈对账也归零：新中枢的目录必须马上核一遍，不能等 15 分钟周期
@@ -677,12 +782,34 @@ class SyncEngine(
             // 否则界面一直停在「正在补齐改动」，看起来就是卡住（用户 2026-11-22 报障）。
             val subject = item.optString("target")
             syncProgress = "正在推送本机改动（${index + 1}/${items.size}）：${subject.take(48)}"
+            if (hubRejectedKinds.contains(item.optString("kind"))) {
+                // 已确认旧中枢不支持该类型：本轮不再反复撞 400，保留 outbox 等中枢升级后补推
+                pushDeferred = true
+                return@forEachIndexed
+            }
             try {
                 pushItem(item)
             } catch (e: Cancelled) {
                 throw e
             } catch (error: Exception) {
                 val path = item.optString("target")
+                if (SyncPushErrorPolicy.isHubUnsupportedKind(error)) {
+                    // 旧中枢不认识这个同步类型（400 未知同步类型）：不是本机数据坏，不能丢 outbox。
+                    // 留在队列里等中枢升级后自动补推；同类型只记一条日志，避免每轮重试刷屏。
+                    val kind = item.optString("kind")
+                    if (kind.isNotBlank()) hubRejectedKinds.add(kind)
+                    if (kind.isBlank() || hubUnsupportedLogged.add(kind)) {
+                        val label = if (kind == "preference") "设置" else kind
+                        db.log(
+                            "warn",
+                            "hub-unsupported-kind",
+                            "中枢版本较旧，暂不支持「$label」同步：本机改动已保留，待中枢更新后自动补推",
+                            toJson(mapOf("kind" to kind, "path" to path)),
+                        )
+                    }
+                    pushDeferred = true
+                    return@forEachIndexed
+                }
                 if (SyncPushErrorPolicy.isPermanent(error)) {
                     // 永久拒绝（如超 200MB / 路径非法 4xx）：出队避免毒条目堵死 outbox 并反复触发后台宽限服务
                     db.ackOutbox(item.getLong("id"))
@@ -875,7 +1002,7 @@ class SyncEngine(
             syncProgress = "正在补齐改动（已处理 $processed 项）"
             val cursor = db.setting("sync_cursor")?.toLongOrNull() ?: 0L
             val response = try {
-                getJson("/api/sync/changes?since=$cursor&limit=$CHANGE_BATCH&compact=1")
+                getJson("/api/sync/changes?since=$cursor&limit=$CHANGE_BATCH&compact=1&${SyncProtocol.query()}")
             } catch (_: JsonResponseTooLarge) {
                 // 旧中枢会忽略 limit/compact，历史正文可能远超手机堆。改走逐项全量对账，
                 // 完成后推进快照水位；本地已同步后的修改仍按既有冲突规则保留。
@@ -997,7 +1124,15 @@ class SyncEngine(
                 }
             }
             processed += batch.size
-            if (ops.length() < CHANGE_BATCH) break
+            // 新中枢按协议能力过滤后 ops 可能变少但后面还有：用 cursor/hasMore 安全分页；
+            // 旧中枢没有这两个字段 → 退回按 ops.length 分页（与原行为一致）。
+            val consideredCursor = response.optLong("cursor", 0L)
+            val currentCursor = db.setting("sync_cursor")?.toLongOrNull() ?: 0L
+            if (consideredCursor > currentCursor) db.setSetting("sync_cursor", consideredCursor.toString())
+            val hasMore = if (response.has("hasMore")) response.optBoolean("hasMore") else ops.length() >= CHANGE_BATCH
+            if (!hasMore) break
+            val nextCursor = db.setting("sync_cursor")?.toLongOrNull() ?: 0L
+            if (nextCursor <= cursor) break
         }
         if (gap) {
             reconcile()
@@ -1115,10 +1250,12 @@ class SyncEngine(
             "session", "board", "research" -> Unit
             else -> {
                 // 协议比本端新：既不能瞎套页面逻辑，也不能吞得无声无息。
-                // 水位仍然推进（否则后续 op 永远卡在它后面），但同步详情里留下一条 warn 可查。
+                // 告警 + 触发下一轮全量对账兜底；游标仍推进（否则后续可识别变更会被卡住）。
                 if (unknownKinds.add(kind)) {
-                    db.log("warn", "sync-unknown-kind", SyncOpText.describeUnknownKind(kind), JSONObject().put("kind", kind))
+                    db.log("warn", "sync-unknown-kind", SyncOpText.describeUnknownKind(kind) + "（已跳过并触发全量对账；请更新本端）", JSONObject().put("kind", kind))
                 }
+                gapDetected = true
+                db.setSetting(healAtSetting, "0")
             }
         }
         db.setSetting("sync_cursor", seq.toString())

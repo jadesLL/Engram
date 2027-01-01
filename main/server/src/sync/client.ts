@@ -77,6 +77,17 @@ import {
   setPageSyncRevision,
   type SyncKind,
 } from './store.js';
+import {
+  capabilitiesSupportKind,
+  HUB_UNSUPPORTED_KIND_CODE,
+  isSyncKind,
+  legacyCapabilities,
+  normalizeCapabilities,
+  parseSyncProtocol,
+  SYNC_KINDS,
+  SYNC_PROTOCOL_VERSION,
+  type SyncCapabilities,
+} from './protocol.js';
 
 /**
  * 节点端同步客户端：
@@ -86,6 +97,26 @@ import {
  *  - 断网期间本端照常工作；队列在内存中，重启丢失的未推改动由全量对账补推
  *  所有文件读写均先经 safeJoin 限定在 brain 根目录内。
  */
+
+export interface HubConnectionInfo {
+  /** 中枢版本号（旧中枢取不到时为空串） */
+  version: string;
+  /** 中枢构建提交号（短） */
+  commit: string;
+  /** 中枢同步协议版本（旧中枢按 1 处理） */
+  protocol: number;
+  /** 中枢声明支持的同步类型 */
+  supportedKinds: SyncKind[];
+  /** true = 旧中枢，没有提供协议协商端点 */
+  legacy: boolean;
+  fetchedAt: string;
+  /** 本端支持但中枢不支持的同步类型（当前无法同步） */
+  unsupportedKinds: SyncKind[];
+  /** 因中枢版本较旧而暂存、等中枢更新后自动补推的类型 */
+  heldKinds: SyncKind[];
+  /** 最近一次拉取中枢身份失败的原因（成功时为空串） */
+  error?: string;
+}
 
 export interface ClientStatus {
   enabled: boolean;
@@ -102,6 +133,11 @@ export interface ClientStatus {
   pendingPulls: number;
   lastSyncAt: string | null;
   lastError: string | null;
+  /** 本端声明的同步协议版本与支持类型 */
+  protocol: number;
+  supportedKinds: SyncKind[];
+  /** 成员端：中枢身份与协议能力（未绑定/未探测到时为 null） */
+  hub: HubConnectionInfo | null;
   /** 当前连接通道（局域网 / IPv6 / IPv4 / 断开）与候选探测明细；未启用同步时为 null */
   link: SyncLinkStatus | null;
   log: SyncLogEntry[];
@@ -142,6 +178,36 @@ const queue: QueueItem[] = [];
 const pendingTargets = new Set<string>();
 /** 推送在途期间收到的同页广播（等 ack 后按版本决定是否应用） */
 const stashed = new Map<string, { seq: number; kind: SyncKind; target: string; old_path: string; revision: number; content?: string; evidence?: EvidenceSnapshot }>();
+
+/**
+ * 中枢协议能力与「旧中枢不支持的类型」暂存队列：
+ * 旧中枢收到新 SyncKind 会返回 400「未知同步类型」。以前这被当永久失败直接丢弃，
+ * 本机改动就永远不会同步。现在这类条目进 heldQueue 保留在内存（page/file 等本来就
+ * 持久化在 outbox），等中枢升级后重新拉到 hub-info / 能力变化时自动补推。
+ */
+type StoredHubInfo = Omit<HubConnectionInfo, 'unsupportedKinds' | 'heldKinds'>;
+let hubIdentity: StoredHubInfo | null = null;
+let hubInfoFetchedAt = 0;
+let hubInfoError = '';
+let hubInfoLastLogged = '';
+let hubInfoTimer: ReturnType<typeof setInterval> | null = null;
+const heldQueue: QueueItem[] = [];
+const hubRejectedKinds = new Set<SyncKind>();
+const heldKindsLogged = new Set<SyncKind>();
+const unknownOpKinds = new Set<string>();
+let unknownOpReconcileTimer: ReturnType<typeof setTimeout> | null = null;
+const HUB_INFO_REFRESH_MS = 5 * 60_000;
+
+const SYNC_KIND_LABELS: Record<SyncKind, string> = {
+  page: '页面',
+  file: '文件',
+  delete: '删除',
+  move: '改名',
+  session: '内置 Agent 会话',
+  board: '任务看板',
+  preference: '设置',
+  research: '客户洞察',
+};
 
 let running = false;
 /**
@@ -698,9 +764,256 @@ async function postJson(pathname: string, body: unknown): Promise<any> {
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`hub 返回 ${res.status}: ${text.slice(0, 200)}`);
+    // 保留原有 message 形状（isPermanentPushError 用正则匹配状态码），另挂结构化 code/body：
+    // 新版中枢对「未知同步类型」返回 code=hub-unsupported-kind，旧枢纽则从错误文本里识别。
+    let code = '';
+    try {
+      const parsed = JSON.parse(text) as { code?: unknown };
+      code = String(parsed?.code || '');
+    } catch { /* 非 JSON 错误体 */ }
+    const err = new Error(`hub 返回 ${res.status}: ${text.slice(0, 200)}`) as Error & {
+      status?: number; code?: string; body?: string;
+    };
+    err.status = res.status;
+    err.code = code;
+    err.body = text.slice(0, 2000);
+    throw err;
   }
   return res.json();
+}
+
+/** 中枢协议能力协商请求参数（SSE / changes / hub-info 共用） */
+function hubProtocolQuery(): string {
+  return `protocol=${SYNC_PROTOCOL_VERSION}&kinds=${encodeURIComponent(SYNC_KINDS.join(','))}`;
+}
+
+/** 当前生效的中枢能力：优先中枢声明，叠加运行时被旧中枢 400 拒绝过的类型 */
+function currentHubCapabilities(): SyncCapabilities | null {
+  if (!hubIdentity) return null;
+  let kinds = [...hubIdentity.supportedKinds];
+  if (hubRejectedKinds.size) kinds = kinds.filter((kind) => !hubRejectedKinds.has(kind));
+  return { protocol: hubIdentity.protocol, supportedKinds: kinds, legacy: hubIdentity.legacy };
+}
+
+function hubSupportsKind(kind: SyncKind): boolean {
+  const caps = currentHubCapabilities();
+  // 还没探测到中枢能力时乐观发送：旧中枢不认识的类型会由 400 识别并暂存，不会丢
+  return caps ? capabilitiesSupportKind(caps, kind) : true;
+}
+
+function unsupportedHubKinds(): SyncKind[] {
+  const caps = currentHubCapabilities();
+  if (!caps) return [];
+  return SYNC_KINDS.filter((kind) => !capabilitiesSupportKind(caps, kind));
+}
+
+function heldHubKinds(): SyncKind[] {
+  const seen = new Set<SyncKind>();
+  for (const item of heldQueue) seen.add(item.kind);
+  return SYNC_KINDS.filter((kind) => seen.has(kind));
+}
+
+function hubInfoForStatus(): HubConnectionInfo | null {
+  if (!syncConfigEnabled() || !hubIdentity) return null;
+  return {
+    ...hubIdentity,
+    supportedKinds: [...hubIdentity.supportedKinds],
+    unsupportedKinds: unsupportedHubKinds(),
+    heldKinds: heldHubKinds(),
+    error: hubInfoError || undefined,
+  };
+}
+
+/** 旧中枢/版本未知时的保守能力：支持协商引入前已有的类型（PROTOCOL_1_KINDS） */
+function applyLegacyHubInfo(version: string, commit: string, source: string): void {
+  const caps = legacyCapabilities();
+  applyHubInfo({
+    version,
+    commit,
+    protocol: caps.protocol,
+    supportedKinds: caps.supportedKinds,
+    legacy: true,
+  }, source);
+}
+
+/** 应用中枢身份/能力；能力变化时释放暂存队列并记录一条可读日志 */
+function applyHubInfo(raw: Partial<StoredHubInfo> | null | undefined, source: string): void {
+  if (!raw) return;
+  const parsedProtocol = parseSyncProtocol(raw.protocol);
+  let next: StoredHubInfo;
+  if (parsedProtocol !== null && parsedProtocol >= 2) {
+    const caps = normalizeCapabilities(parsedProtocol, raw.supportedKinds);
+    next = {
+      version: String(raw.version || ''),
+      commit: String(raw.commit || ''),
+      protocol: caps.protocol,
+      supportedKinds: caps.supportedKinds,
+      legacy: false,
+      fetchedAt: new Date().toISOString(),
+    };
+  } else {
+    const caps = legacyCapabilities();
+    next = {
+      version: String(raw.version || ''),
+      commit: String(raw.commit || ''),
+      protocol: caps.protocol,
+      supportedKinds: raw.supportedKinds?.length ? [...raw.supportedKinds] : caps.supportedKinds,
+      legacy: true,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+  const prev = hubIdentity;
+  hubIdentity = next;
+  hubInfoError = '';
+  // 中枢能力声明覆盖旧中枢 400 的推断：只有中枢明确声明支持时才解除拒绝标记
+  if (!next.legacy) {
+    for (const kind of Array.from(hubRejectedKinds)) {
+      if (next.supportedKinds.includes(kind)) hubRejectedKinds.delete(kind);
+    }
+  }
+  const signature = `${next.version}|${next.commit}|${next.protocol}|${next.supportedKinds.join(',')}|${next.legacy}`;
+  if (signature !== hubInfoLastLogged) {
+    hubInfoLastLogged = signature;
+    const versionText = next.version ? `v${next.version}${next.commit ? ` · ${next.commit}` : ''}` : '版本未知';
+    if (next.legacy) {
+      logEvent('warn', 'hub-legacy', `中枢 ${versionText} 未提供同步协议协商（旧版本中枢）：已按协议 1 保守兼容，部分较新功能可能不可用`, {
+        hubVersion: next.version || undefined,
+        commit: next.commit || undefined,
+        source,
+      });
+    } else {
+      logEvent('info', 'hub-info', `中枢 ${versionText} · 同步协议 v${next.protocol}（支持 ${next.supportedKinds.length} 类同步）`, {
+        hubVersion: next.version || undefined,
+        commit: next.commit || undefined,
+        protocol: next.protocol,
+        source,
+      });
+    }
+  }
+  const capsChanged = !prev
+    || prev.legacy !== next.legacy
+    || prev.protocol !== next.protocol
+    || prev.supportedKinds.join(',') !== next.supportedKinds.join(',');
+  if (capsChanged) releaseHeldQueue();
+  void source;
+}
+
+/** 拉取中枢身份与协议能力；旧中枢没有 /api/sync/hub-info（404）时尝试从 update/state 补版本 */
+async function refreshHubInfo(force = false): Promise<void> {
+  if (!syncConfigEnabled()) return;
+  if (!force && Date.now() - hubInfoFetchedAt < 15_000) return;
+  try {
+    const res = await hubRequest(`/api/sync/hub-info?${hubProtocolQuery()}`, {
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    hubInfoFetchedAt = Date.now();
+    if (res.ok) {
+      const data = await res.json() as Partial<StoredHubInfo>;
+      if (data && typeof data === 'object' && parseSyncProtocol(data.protocol) !== null) {
+        applyHubInfo(data, 'hub-info');
+      } else {
+        applyLegacyHubInfo('', '', 'hub-info-invalid');
+      }
+      return;
+    }
+    if (res.status === 404 || res.status === 405) {
+      // 旧中枢不认识 hub-info：版本号尽量从 /api/update/state 获取（旧版可能仅 owner 可用）
+      let version = '';
+      let commit = '';
+      try {
+        const st = await hubRequest('/api/update/state', {
+          headers: authHeaders(),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (st.ok) {
+          const state = await st.json() as { currentVersion?: string; commit?: string };
+          version = String(state?.currentVersion || '');
+          commit = String(state?.commit || '');
+        }
+      } catch { /* 取不到版本号就留空，不影响按旧中枢兼容处理 */ }
+      applyLegacyHubInfo(version, commit, 'legacy-fallback');
+      return;
+    }
+    hubInfoError = `中枢身份接口返回 ${res.status}`;
+  } catch (error: any) {
+    hubInfoError = String(error?.message || error);
+  }
+}
+
+/** 把因中枢版本较旧而暂存的条目放回推送队列（中枢能力变化 / 升级后调用） */
+function releaseHeldQueue(): void {
+  if (!heldQueue.length) return;
+  const remaining: QueueItem[] = [];
+  let released = 0;
+  for (const item of heldQueue) {
+    if (hubSupportsKind(item.kind)) {
+      queue.push(item);
+      released += 1;
+    } else {
+      remaining.push(item);
+    }
+  }
+  heldQueue.length = 0;
+  heldQueue.push(...remaining);
+  if (!released) return;
+  heldKindsLogged.clear();
+  logEvent('info', 'hub-unsupported-released', `中枢已支持此前暂存的 ${released} 项同步改动，继续补推`, {
+    released,
+    remaining: heldQueue.length,
+  });
+  void pushLoop();
+}
+
+/** 因中枢不支持该类型而暂存一条改动（不删除本机 outbox，等中枢升级后自动重试） */
+function holdUnsupportedItem(item: QueueItem, reason: string): void {
+  if (!heldQueue.some((held) => held.kind === item.kind
+    && held.target === item.target
+    && Boolean(held.deleted) === Boolean(item.deleted))) {
+    heldQueue.push(item);
+  }
+  if (heldKindsLogged.has(item.kind)) return;
+  heldKindsLogged.add(item.kind);
+  logEvent('warn', 'hub-unsupported-kind', `中枢版本较旧，暂不支持「${SYNC_KIND_LABELS[item.kind] || item.kind}」同步：本机改动已保留，待中枢更新后自动补推`, {
+    kind: item.kind,
+    target: item.target,
+    reason,
+    held: heldQueue.length,
+  });
+}
+
+/** 中枢明确拒绝「未知同步类型」（新版带 code，旧版看文本）：不是永久失败，是中枢版本旧 */
+export function isHubUnsupportedKindError(error: unknown): boolean {
+  const e = error as { code?: string; body?: string; message?: string } | null;
+  if (!e) return false;
+  if (e.code === HUB_UNSUPPORTED_KIND_CODE) return true;
+  const text = `${e.body || ''} ${e.message || ''}`;
+  return /未知同步类型|hub-unsupported-kind/.test(text);
+}
+
+/** 中枢发来本端不认识的同步类型：告警一次并触发全量对账兜底（不再静默吞掉） */
+function noteUnknownOpKind(kind: string, seq: number, target: string): void {
+  const first = !unknownOpKinds.has(kind);
+  unknownOpKinds.add(kind);
+  if (first) {
+    logEvent('error', 'unknown-op-kind', `中枢发来本端不认识的同步类型「${kind}」：可能是中枢比本端新，已跳过该条并触发全量对账；请升级本端`, {
+      kind,
+      seq,
+      target,
+      protocol: SYNC_PROTOCOL_VERSION,
+    });
+  }
+  if (unknownOpReconcileTimer) return;
+  unknownOpReconcileTimer = setTimeout(() => {
+    unknownOpReconcileTimer = null;
+    if (running) void reconcile('heal').catch(() => { /* reconcile 内部已记日志 */ });
+  }, 1000);
+  unknownOpReconcileTimer.unref?.();
+}
+
+/** 协议能力查询串里本端支持的 kinds（供旧中枢/新中枢校验） */
+function localSupportedKinds(): SyncKind[] {
+  return [...SYNC_KINDS];
 }
 
 /** 原子写远端页面并同步索引（不触发 recordLocalChange，防止回声） */
@@ -919,7 +1232,17 @@ function applyRemoteOp(op: any, source: 'live' | 'replay' = 'live'): void {
   const seq = Number(op.seq || 0);
   if (seq <= getCursor()) return;
   const target = String(op.target || '');
-  if (!syncAllowed(String(op.kind), target, String(op.old_path || ''))) { setCursor(seq); return; }
+  const kind = String(op.kind || '');
+  // 中枢按分类关闭的占位 op（enrichReplayOp 把 kind 改成 disabled）：只推进水位
+  if (kind === 'disabled') { setCursor(seq); return; }
+  // 先于分类门禁识别未知类型：categoryFor(未知类型) 返回 null，syncAllowed 会 false，
+  // 若放在后面就会被当成「分类关闭」静默跳过并推进水位——必须在这里告警 + 触发对账。
+  if (!isSyncKind(kind)) {
+    noteUnknownOpKind(kind, seq, target);
+    setCursor(seq);
+    return;
+  }
+  if (!syncAllowed(kind, target, String(op.old_path || ''))) { setCursor(seq); return; }
   /** 本端是否真的落盘应用了这条变更（页面被暂存、文件改走异步拉取时不算） */
   let applied = false;
   /** 应用了什么（文件名 + 增量），批次记录逐项展示用 */
@@ -1443,6 +1766,11 @@ async function runPushLoop(): Promise<void> {
     while (queue.length > 0 && syncConfigEnabled()) {
       // 先出队再推送：推送在途时同目标的新写入仍可入队（否则最新内容会被去重吞掉）
       const item = queue.shift()!;
+      // 中枢已声明不支持的同步类型：直接暂存，不再拿它去撞旧中枢的 400
+      if (!hubSupportsKind(item.kind)) {
+        holdUnsupportedItem(item, 'hub-capabilities');
+        continue;
+      }
       try {
         const outcome = await pushOne(item);
         removePendingOp(item.dbId);
@@ -1463,6 +1791,13 @@ async function runPushLoop(): Promise<void> {
         }
         if (item.kind === 'file' && !isRegularFileRel(item.target)) {
           removePendingOp(item.dbId);
+          continue;
+        }
+        if (isHubUnsupportedKindError(error)) {
+          // 旧中枢返回 400「未知同步类型」：这是中枢版本旧，不是本机数据错。
+          // 不能当永久失败丢掉——记住该类型并暂存本条，等中枢更新后自动补推；其余类型继续推。
+          if (isSyncKind(item.kind)) hubRejectedKinds.add(item.kind);
+          holdUnsupportedItem(item, String(error?.message || error));
           continue;
         }
         if (isPermanentPushError(error)) {
@@ -1560,7 +1895,8 @@ async function syncMissedChanges(): Promise<void> {
   // 与删除语义，而且应用后游标会推过保留区起点，缺口判据随之消失，不会每轮重连都触发对账。
   let gap = false;
   for (;;) {
-    const res = await getJson(`/api/sync/changes?since=${getCursor()}`);
+    const beforeCursor = getCursor();
+    const res = await getJson(`/api/sync/changes?since=${beforeCursor}&${hubProtocolQuery()}`);
     connected = true;
     markConnected('补拉远端变更');
     if (res?.resync) gap = true;
@@ -1590,7 +1926,13 @@ async function syncMissedChanges(): Promise<void> {
       });
     }
     for (const op of ops) applyRemoteOp(op, 'replay');
-    if (ops.length < 500) break;
+    // 新中枢带 cursor/hasMore：被协议能力过滤掉的 op 也能让游标安全越过去；
+    // 旧中枢没有这两个字段时退回按 ops.length 分页。
+    const consideredCursor = Number(res?.cursor || 0);
+    if (Number.isFinite(consideredCursor) && consideredCursor > getCursor()) setCursor(consideredCursor);
+    const hasMore = typeof res?.hasMore === 'boolean' ? res.hasMore : ops.length >= 500;
+    if (!hasMore) break;
+    if (getCursor() <= beforeCursor) break; // 防御：中枢没有前进时不空转
   }
   if (gap) {
     logEvent('info', 'oplog-trimmed', `落后超过保留窗口，补一次全量对账补齐内容与提炼账本（cursor=${getCursor()}）`, {
@@ -1619,7 +1961,7 @@ async function consumeStream(): Promise<void> {
   // 成员列表与同步日志里，用户要看到的是「书房电脑」而不是这台机器的主机名
   const deviceName = deviceLabel();
   const url = `/api/sync/events?node_id=${encodeURIComponent(currentNodeId())}`
-    + `&name=${encodeURIComponent(deviceName)}&since=${getCursor()}`;
+    + `&name=${encodeURIComponent(deviceName)}&since=${getCursor()}&${hubProtocolQuery()}`;
   const res = await hubRequest(url, { headers: authHeaders(), signal: streamAbort.signal });
   if (!res.ok || !res.body) throw new Error(`事件流连接失败: ${res.status}`);
   connected = true;
@@ -1648,6 +1990,12 @@ async function consumeStream(): Promise<void> {
       res.body,
       (_event, data) => {
         if (_event === 'sync-scope-changed') { void reconcile('manual'); return; }
+        // 新中枢重放被协议能力过滤的 op 后会补发游标终点，避免旧水位反复重放
+        if (_event === 'sync-tail' && data && typeof data === 'object') {
+          const cursor = Number((data as { cursor?: unknown }).cursor || 0);
+          if (Number.isFinite(cursor) && cursor > getCursor()) setCursor(cursor);
+          return;
+        }
         if (data && typeof data === 'object') applyRemoteOp(data);
       },
       { onActivity: resetIdleWatchdog },
@@ -1677,6 +2025,8 @@ export async function reconcile(reason: ReconcileReason = 'manual'): Promise<voi
     // 中枢已应答即视为已连接：首次接入的全量对账可能持续数分钟，此前不能显示「未连接」
     connected = true;
     markConnected('全量对账');
+    // 中枢身份/协议能力随快照一起下发（旧中枢没有 hubInfo 字段，保持原有探测结果）
+    if (snap?.hubInfo && typeof snap.hubInfo === 'object') applyHubInfo(snap.hubInfo as Partial<StoredHubInfo>, 'snapshot');
     // 本机叫什么由中枢说了算：用户在中枢给这台设备起的成员名随清单回来（旧中枢不给这个字段，
     // 那就不动——设备名继续用主机名兜底，别的什么都不受影响）
     const named = learnDeviceLabelFromHub(snap?.device);
@@ -2247,6 +2597,8 @@ async function runLoop(): Promise<void> {
     try {
       // 每轮连接前先择优一次（内部有 20 秒节流）：刚开机/刚换网络时第一轮就试对地址
       await probeLinkChannel();
+      // 先探一次中枢身份/协议能力：旧中枢→新成员的推送要据此判断哪些类型能推
+      await refreshHubInfo();
       await syncMissedChanges();
       await pushLoop();
       await retryPendingFilePulls();
@@ -2278,6 +2630,18 @@ async function runLoop(): Promise<void> {
 /** 换中枢 / 解除绑定：清掉只对旧关系成立的运行期状态（队列、暂存、补拉、退避） */
 export function resetClientRuntime(clearOutbox = true): void {
   queue.length = 0;
+  heldQueue.length = 0;
+  hubRejectedKinds.clear();
+  heldKindsLogged.clear();
+  unknownOpKinds.clear();
+  hubIdentity = null;
+  hubInfoFetchedAt = 0;
+  hubInfoError = '';
+  hubInfoLastLogged = '';
+  if (unknownOpReconcileTimer) {
+    clearTimeout(unknownOpReconcileTimer);
+    unknownOpReconcileTimer = null;
+  }
   pendingTargets.clear();
   stashed.clear();
   pendingFilePulls.clear();
@@ -2342,6 +2706,13 @@ export function startClient(): void {
     void reconcile('heal').catch(() => { /* reconcile 内部已记日志 */ });
   }, HEAL_INTERVAL_MS);
   healTimer.unref();
+  // 定期重探中枢身份/协议：中枢升级后即使 SSE 没断，也能及时解除「版本较旧」限制并释放暂存改动
+  if (hubInfoTimer) clearInterval(hubInfoTimer);
+  hubInfoTimer = setInterval(() => {
+    if (!running) return;
+    void refreshHubInfo(true);
+  }, HUB_INFO_REFRESH_MS);
+  hubInfoTimer.unref();
   // 定期复探：从公司回到家、或局域网恢复后自动升回局域网直连
   if (linkTimer) clearInterval(linkTimer);
   linkTimer = setInterval(() => {
@@ -2375,6 +2746,10 @@ export function stopClient(): void {
     clearInterval(linkTimer);
     linkTimer = null;
   }
+  if (hubInfoTimer) {
+    clearInterval(hubInfoTimer);
+    hubInfoTimer = null;
+  }
   // 唤醒可能在退避 sleep 中的后台循环，让它立即观察到 running=false
   try {
     sleepAbort?.();
@@ -2406,10 +2781,13 @@ export function clientStatus(): ClientStatus {
     hubToken: hubToken(),
     nodeId: currentNodeId(),
     cursor: getCursor(),
-    pending: queue.length,
+    pending: queue.length + heldQueue.length,
     pendingPulls: pendingFilePulls.size,
     lastSyncAt,
     lastError,
+    protocol: SYNC_PROTOCOL_VERSION,
+    supportedKinds: localSupportedKinds(),
+    hub: hubInfoForStatus(),
     link: linkStatus(),
     // 兼容旧口径：/api/sync/status 仍带一段日志尾巴（首页状态条与「立即同步」只认最新事件时间，
     // 状态日志尾巴 60 条足够）；完整分页/筛选走 /api/sync/log。首轮全量对账期间界面每 5 秒轮询一次
