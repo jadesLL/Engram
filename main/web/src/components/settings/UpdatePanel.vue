@@ -723,6 +723,7 @@ import { runHubRemoteUpdate } from '../../lib/hubUpdateAction';
 import { formatUpdateTime, shortUpdateCommit, versionIdentityText, type AvailableVersionItem } from '../../lib/serverUpdateStatus';
 import { useServerUpdateStore } from '../../stores/serverUpdate';
 import { useServerUpdateStatusStore } from '../../stores/serverUpdateStatus';
+import { useSyncStore } from '../../stores/sync';
 import { useUpdateStore } from '../../stores/update';
 
 interface UpdateStateInfo {
@@ -941,7 +942,7 @@ const sourceRemoteForm = reactive({
 // （归属「本机应用」大类），本组件只剩版本相关的分组。
 
 // ---- 同步中枢远程更新（本地模式绑定多端同步后可用，转发走本地内嵌 server） ----
-const syncStatus = ref<{
+interface PanelSyncStatus {
   role: string;
   enabled: boolean;
   hubUrl: string;
@@ -950,7 +951,17 @@ const syncStatus = ref<{
   localVersion?: string;
   localCommit?: string;
   hub?: any;
-} | null>(null);
+}
+const syncStore = useSyncStore();
+const localSyncStatus = ref<PanelSyncStatus | null>(null);
+/**
+ * 直接跟随全局共享 sync store（与标题栏更新图标、多端同步横幅同一份状态）：
+ * 中枢更新完成、点「检查更新」或重连刷新中枢身份后，本面板的「中枢落后」徽标与
+ * 「本机与中枢版本不一致」横幅会立即自动清除，不再停留在这页挂载时的旧快照。
+ */
+const syncStatus = computed<PanelSyncStatus | null>(() =>
+  ((syncStore.status as any) ?? localSyncStatus.value) as PanelSyncStatus | null
+);
 const hubCompat = computed(() => hubCompatibilityView(syncStatus.value as any));
 /** 已绑定且启用的同步中枢才渲染远程更新块——后端 memberHub() 同一判定
  *  （解除绑定/停用后 hub_url 故意残留供重连，role 仍报 member，须再看 enabled） */
@@ -1116,15 +1127,24 @@ const desktopBadge = computed<{ text: string; tone: 'ok' | 'warn' | 'muted' | 'a
   if (r?.ok) return { text: '已是最新', tone: 'ok' };
   return { text: '', tone: 'muted' };
 });
-async function loadSync() {
-  try {
-    const { data } = await api.get('/api/sync/status');
-    syncStatus.value = data;
-  } catch {
-    syncStatus.value = null;
+async function refreshPanelSyncStatus() {
+  await syncStore.refresh();
+  if (!syncStore.status) {
+    try {
+      const { data } = await api.get('/api/sync/status');
+      localSyncStatus.value = data;
+    } catch {
+      localSyncStatus.value = null;
+    }
   }
+}
+async function loadSync() {
+  await refreshPanelSyncStatus();
   if (!syncHubUrl.value) return;
-  await Promise.all([loadHubState(), loadHubVersions()]);
+  // 先读中枢实时状态（服务端发现提交号变化时会立即重探中枢身份），再刷新共享同步状态与版本列表
+  await loadHubState();
+  await refreshPanelSyncStatus();
+  await loadHubVersions();
 }
 
 async function loadHubState() {
@@ -1151,8 +1171,9 @@ async function doHubCheck() {
   try {
     const { data } = await api.post('/api/sync/hub-update/check', {});
     hubCheckResult.value = data;
-    // 中枢可达且检查成功：清掉上次「更新超时」徽标，避免恢复后仍显示红字
+    // 中枢可达且检查成功：清掉上次「更新超时」标记与可能残留的兼容性旧提示
     hubTimeout.value = false;
+    await refreshPanelSyncStatus();
   } catch (e: any) {
     hubCheckResult.value = null;
     hubCheckError.value = e.response?.data?.error || '检查失败，请确认同步服务器可访问';
@@ -1177,9 +1198,8 @@ async function confirmHubApply() {
   if (result.ok && !result.skipped && !result.sourcePending && !result.cancelled) {
     hubCheckResult.value = null;
   }
-  // 更新结束（成功/失败/回滚）后刷新概览与版本列表（成功时版本已变）
-  void loadHubState();
-  void loadHubVersions();
+  // 更新结束（成功/失败/回滚）后刷新概览、版本列表与共享同步状态（清掉可能残留的中枢落后提示）
+  void loadSync();
 }
 
 /** 选择某个具体版本安装到同步中枢（版本选择器入口；跳过「已是最新」预检） */
@@ -1200,8 +1220,7 @@ async function confirmHubInstallVersion(item: AvailableVersionItem) {
   hubUpdating.value = false;
   if (result.timeout) hubTimeout.value = true;
   if (result.ok && !result.cancelled) hubCheckResult.value = null;
-  void loadHubState();
-  void loadHubVersions();
+  void loadSync();
 }
 
 // 设置分区激活态：本面板随大类切换只做 v-show（不卸载），但可能在隐藏期间被别的入口改过状态，
@@ -1231,8 +1250,7 @@ watch(
     }
     if (!prev) return;
     if (statusStore.target === 'hub') {
-      void loadHubState();
-      void loadHubVersions();
+      void loadSync();
     } else if (state.value.supported && !state.value.desktop) {
       void load();
       void loadVersions();
@@ -1786,6 +1804,7 @@ function fmtSize(bytes: number): string {
 }
 
 onMounted(() => {
+  syncStore.subscribe();
   void load().then(() => {
     if (state.value.supported && !state.value.desktop) void loadVersions();
   });
@@ -1857,6 +1876,7 @@ onUnmounted(() => {
   offProgress?.();
   offAutoState?.();
   offSourceState?.();
+  syncStore.unsubscribe();
 });
 </script>
 

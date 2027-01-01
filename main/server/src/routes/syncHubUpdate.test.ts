@@ -29,6 +29,16 @@ let hubUrl = '';
 const seenAuth: Record<string, string> = {};
 /** 模拟中枢切换窗口起点：apply 后 1s 旧容器才停（此前 /health 一直 200），停 4s 后新容器接管 */
 let hubRestartAt = 0;
+/** 模拟「中枢已被别的端更新到另一个构建」：临时覆盖 fake hub 当前提交号（空串 = 用切换模拟值） */
+let hubExternalCommit = '';
+
+function fakeHubIdentity(): { version: string; commit: string } {
+  const restarted = hubRestartAt > 0 && Date.now() >= hubRestartAt + 4000;
+  return {
+    version: restarted ? '9.9.10' : '9.9.9',
+    commit: hubExternalCommit || (restarted ? 'def5678' : 'abc1234'),
+  };
+}
 
 before(async () => {
   const dbModule = await import('../lib/db.js');
@@ -42,8 +52,9 @@ before(async () => {
 
   hubServer = http.createServer((req, res) => {
     const url = req.url || '';
-    seenAuth[url.split('?')[0]] = String(req.headers.authorization || '');
-    if (url === '/health') {
+    const pathname = url.split('?')[0];
+    seenAuth[pathname] = String(req.headers.authorization || '');
+    if (pathname === '/health') {
       // done 发出时旧容器还活着（第一轮探测必得 200）；waitHubHealthy 必须先观察到
       // 下线、再等到恢复，否则会把切换前的旧 state 当恢复结果
       const down = hubRestartAt > 0 && Date.now() >= hubRestartAt && Date.now() < hubRestartAt + 4000;
@@ -56,19 +67,31 @@ before(async () => {
       res.end(JSON.stringify({ error: '未授权' }));
       return;
     }
-    if (url === '/api/update/state') {
+    if (pathname === '/api/update/state') {
       // 恢复后版本号/提交号变化：断言 recovered 携带的是恢复后的新 state
-      const restarted = hubRestartAt > 0 && Date.now() >= hubRestartAt + 4000;
+      const identity = fakeHubIdentity();
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ supported: true, desktop: false, currentVersion: restarted ? '9.9.10' : '9.9.9', commit: restarted ? 'def5678' : 'abc1234', imageTag: 'main', busy: false }));
+      res.end(JSON.stringify({ supported: true, desktop: false, currentVersion: identity.version, commit: identity.commit, imageTag: 'main', busy: false }));
       return;
     }
-    if (url === '/api/update/check') {
+    if (pathname === '/api/sync/hub-info') {
+      const identity = fakeHubIdentity();
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ hasUpdate: true, latestVersion: '9.9.10', imageTag: 'main' }));
+      res.end(JSON.stringify({
+        version: identity.version,
+        commit: identity.commit,
+        protocol: 2,
+        supportedKinds: ['page', 'file', 'delete', 'move', 'session', 'board', 'preference', 'research'],
+      }));
       return;
     }
-    if (url === '/api/update/apply') {
+    if (pathname === '/api/update/check') {
+      const identity = fakeHubIdentity();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ hasUpdate: true, latestVersion: '9.9.10', imageTag: 'main', currentVersion: identity.version, commit: identity.commit }));
+      return;
+    }
+    if (pathname === '/api/update/apply') {
       hubRestartAt = Date.now() + 1000;
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
       res.write('event: progress\ndata: {"text":"拉取镜像…"}\n\n');
@@ -144,7 +167,38 @@ test('state/check 转发到中枢并透传结果，成员令牌随请求带上',
   assert.equal(seenAuth['/api/update/check'], `Bearer ${HUB_TOKEN}`);
 });
 
-test('apply 透传中枢 SSE 事件并代等恢复（recovered 附新 state）', async () => {
+test('中枢已换新提交时：读取 state / 点检查更新都会立即重探 hub-info，对齐本端缓存的中枢身份', async () => {
+  const { clientStatus } = await import('../sync/client.js');
+  // 先读一次 state：缓存里的中枢身份初始为空 → 重探后对齐到当前（旧）提交 abc1234
+  const initial = await fetch(`${base()}/api/sync/hub-update/state`, { headers: { authorization: `Bearer ${ownerToken}` } });
+  assert.equal(initial.status, 200);
+  assert.equal(clientStatus().hub?.commit, 'abc1234');
+  assert.equal(seenAuth['/api/sync/hub-info'], `Bearer ${HUB_TOKEN}`);
+
+  // 模拟中枢已被别的端更新（SSE 尚未重连、本端 apply 没参与）：外部把 hub 提交号改成 fedcba9
+  hubExternalCommit = 'fedcba9';
+  try {
+    const st = await fetch(`${base()}/api/sync/hub-update/state`, { headers: { authorization: `Bearer ${ownerToken}` } });
+    assert.equal(st.status, 200);
+    assert.equal(((await st.json()) as any).commit, 'fedcba9');
+    assert.equal(clientStatus().hub?.commit, 'fedcba9', 'state 发现中枢提交号变化后必须立即刷新本端缓存');
+
+    // 再变一次，不读 state，直接点「检查更新」也应立即对齐缓存
+    hubExternalCommit = 'cba9876';
+    const check = await fetch(`${base()}/api/sync/hub-update/check`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(check.status, 200);
+    assert.equal(clientStatus().hub?.commit, 'cba9876', '检查更新后本端中枢身份缓存必须立即对齐最新提交');
+  } finally {
+    hubExternalCommit = '';
+  }
+});
+
+test('apply 透传中枢 SSE 事件并代等恢复（recovered 附新 state 且中枢身份缓存已刷新）', async () => {
+  const { clientStatus } = await import('../sync/client.js');
   const res = await fetch(`${base()}/api/sync/hub-update/apply`, {
     method: 'POST',
     headers: { authorization: `Bearer ${ownerToken}` },
@@ -164,6 +218,8 @@ test('apply 透传中枢 SSE 事件并代等恢复（recovered 附新 state）',
   assert.equal(events[recoveredIdx].data.state.commit, 'def5678');
   assert.ok(names.indexOf('recovered') > names.indexOf('done'), 'recovered 应在 done 之后');
   assert.equal(seenAuth['/api/update/apply'], `Bearer ${HUB_TOKEN}`);
+  // 发送 recovered 之前已重探 hub-info：随后前端刷新 sync/status 读到的新身份不再是旧提交
+  assert.equal(clientStatus().hub?.commit, 'def5678', 'apply 恢复后本端缓存的中枢提交号必须已换成新构建');
 });
 
 test('中枢拒绝成员令牌（401）时返回可读错误并提示重新绑定', async () => {

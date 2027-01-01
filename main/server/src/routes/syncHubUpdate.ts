@@ -4,7 +4,7 @@ import { sse } from '../lib/sse.js';
 import { consumeSseStream } from '../lib/sseStream.js';
 import { describeError } from '../lib/describeError.js';
 import { currentRole, syncConfigEnabled } from '../sync/index.js';
-import { activeHubBase, hubUrl, hubToken } from '../sync/client.js';
+import { activeHubBase, clientStatus, hubUrl, hubToken, refreshHubInfoNow } from '../sync/client.js';
 import { dualStackConfig, dualStackFetch } from '../sync/dualStack.js';
 
 /**
@@ -26,6 +26,20 @@ let applying = false;
 
 /** 最近一次从枢纽拿到的更新状态：中枢重启不可达期间桌面端仍能展示上次进度 */
 let lastHubStatus: { payload: any; fetchedAt: number } | null = null;
+/** 最近一次从 status 轮询观察到中枢是否在更新中：由忙碌转空闲（更新刚结束）时立即重探中枢身份 */
+let lastHubBusy = false;
+
+/**
+ * 中枢回报的提交号与本端 `sync/status` 缓存的中枢提交号不一致（或还没拿到）时，立即重探 hub-info。
+ * 否则用户更新完中枢进来会看到「同步服务器版本已是新提交、下方却写着本机与中枢版本不一致（旧提交号）」。
+ */
+async function refreshHubIdentityIfStale(liveCommit: unknown): Promise<void> {
+  const commit = String(liveCommit || '').trim();
+  if (!commit) return;
+  const cached = String(clientStatus().hub?.commit || '').trim();
+  if (cached === commit) return;
+  await refreshHubInfoNow().catch(() => {});
+}
 
 /**
  * 成员端可用的中枢目标。用 syncConfigEnabled（enabled=1 且地址/令牌齐全）而非
@@ -153,6 +167,8 @@ export async function hubUpdateRoutes(app: FastifyInstance) {
         return reply.code(502).send({ error: hubErrorMessage(res.status, body) });
       }
       const data = (await res.json()) as any;
+      // 若中枢已是新提交而本端身份缓存仍是旧提交，先刷新身份再返回，随后读取 sync/status 拿到一致版本
+      await refreshHubIdentityIfStale(data?.commit);
       if (data && typeof data === 'object' && data.current !== undefined) {
         lastHubStatus = { payload: { ...data, identity: { currentVersion: data.currentVersion, commit: data.commit } }, fetchedAt: Date.now() };
       }
@@ -169,7 +185,10 @@ export async function hubUpdateRoutes(app: FastifyInstance) {
   app.get('/api/sync/hub-update/status', { preHandler: requireAuth }, async (_req, reply) => {
     reply.header('cache-control', 'no-store');
     const hub = memberHub();
-    if (!hub) return reply.send({ configured: false, reachable: false, source: 'hub', current: null, lastSuccess: null, lastResult: null, busy: false });
+    if (!hub) {
+      lastHubBusy = false;
+      return reply.send({ configured: false, reachable: false, source: 'hub', current: null, lastSuccess: null, lastResult: null, busy: false });
+    }
     try {
       const res = await hubFetch(`${hub.url}/api/update/status`, {
         headers: { authorization: `Bearer ${hub.token}` },
@@ -180,8 +199,16 @@ export async function hubUpdateRoutes(app: FastifyInstance) {
       if (!data || typeof data !== 'object' || !('current' in data)) {
         throw new Error('中枢版本过旧，不支持更新状态查询');
       }
+      // 即使更新不是本页触发的（另一台端或浏览器发起），轮询状态发现中枢已换新提交或刚结束也立即重探身份
+      const wasBusy = lastHubBusy;
+      lastHubBusy = Boolean(data.busy);
+      const liveCommit = String(data.identity?.commit ?? data.commit ?? '').trim();
+      const cachedCommit = String(clientStatus().hub?.commit || '').trim();
+      if ((wasBusy && !lastHubBusy) || (liveCommit && liveCommit !== cachedCommit)) {
+        await refreshHubInfoNow().catch(() => {});
+      }
       lastHubStatus = { payload: data, fetchedAt: Date.now() };
-      return reply.send({ ...data, configured: true, reachable: true, source: 'hub' });
+      return reply.send({ ...data, configured: true, reachable: true, source: 'hub', hubInfo: clientStatus().hub });
     } catch (e) {
       const cached = lastHubStatus?.payload || null;
       return reply.send({
@@ -235,6 +262,8 @@ export async function hubUpdateRoutes(app: FastifyInstance) {
           error: res.status === 401 ? hubErrorMessage(401, String((body as any)?.error || '')) : String((body as any)?.error || hubErrorMessage(res.status, '')),
         });
       }
+      // 点「检查更新」时顺带对齐本端缓存的中枢身份：中枢已经是最新就不能还挂着旧的「中枢落后/版本不一致」
+      await refreshHubIdentityIfStale((body as any)?.commit);
       return reply.send(body);
     } catch (e) {
       return reply.code(502).send({ error: `检查失败: ${describeError(e)}` });
@@ -296,6 +325,9 @@ export async function hubUpdateRoutes(app: FastifyInstance) {
         send('timeout', {});
         return;
       }
+      // 中枢容器已重启接管（成功/失败回滚）：先同步重探 hub-info 刷新本端中枢身份缓存，再发 recovered/error，
+      // 确保前端收到终态后刷新 sync 状态时读到的已是新身份，而不是旧提交号。
+      await refreshHubInfoNow().catch(() => {});
       if (terminal.kind === 'legacy') {
         send('recovered', { state: terminal.state });
         return;
