@@ -124,8 +124,9 @@ test('resolveModelRouteConfig：旧 DSH 配置文件解析保持可用', () => {
   assert.equal(custom?.apiKey, 'sk-claude-test');
 });
 
-test('inboxEditorCandidates：配置了收集箱默认模型时优先用它；未配置时交给控制台默认模型', async () => {
+test('inboxEditorCandidates：优先用对话全局记住的模型（与对话栏一致）；旧收集箱默认模型不再参与；未记忆时交给控制台默认模型', async () => {
   const { getNativeModelsConfig, saveNativeModelsConfig } = await import('../assistant/nativeConfig.js');
+  const { saveChatModelPreference } = await import('../assistant/chatModels.js');
   const initial = getNativeModelsConfig();
   try {
     saveNativeModelsConfig({
@@ -147,12 +148,16 @@ test('inboxEditorCandidates：配置了收集箱默认模型时优先用它；�
       keys: { DEEPSEEK_API_KEY: 'sk-ds-test', ANTHROPIC_GW_API_KEY: 'sk-claude-test' },
     });
 
-    setInboxDistillConfig({ modelRoute: null });
+    // 没记忆过全局模型：回退控制台默认；旧收集箱默认模型字段不再影响候选链
+    saveChatModelPreference({});
+    setInboxDistillConfig({ modelRoute: { provider: 'anthropic-gw', model: 'claude-sonnet-4' } });
     const fallback = inboxEditorCandidates({ env: {}, fallback: {} });
     assert.equal(fallback[0].config.model, 'deepseek-flash');
     assert.equal(fallback[0].label, '控制台默认模型');
 
-    setInboxDistillConfig({ modelRoute: { provider: 'anthropic-gw', model: 'claude-sonnet-4' } });
+    // 对话栏记住的模型（chat_model_preference）成为首选候选
+    saveChatModelPreference({ provider: 'anthropic-gw', model: 'claude-sonnet-4', reasoningEffort: 'low' });
+    setInboxDistillConfig({ modelRoute: null });
     const chain = inboxEditorCandidates({ env: {}, fallback: {} });
     assert.equal(chain[0].label, '指定模型');
     assert.equal(chain[0].config.model, 'claude-sonnet-4');
@@ -163,5 +168,6 @@ test('inboxEditorCandidates：配置了收集箱默认模型时优先用它；�
   } finally {
     saveNativeModelsConfig(initial);
     setInboxDistillConfig({ modelRoute: null });
+    saveChatModelPreference({});
   }
 });

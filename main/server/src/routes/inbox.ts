@@ -28,7 +28,7 @@ import {
   normalizeInboxModelRoute,
   type InboxModelRoute,
 } from '../lib/inboxConfig.js';
-import { chatModelsPayload } from '../assistant/chatModels.js';
+import { adoptChatModelChoice, chatModelsPayload } from '../assistant/chatModels.js';
 import { stampPreference } from '../sync/preferences.js';
 import { currentNodeId } from '../sync/store.js';
 import { recordLocalChange } from '../sync/index.js';
@@ -571,12 +571,20 @@ export async function inboxRoutes(app: FastifyInstance) {
   });
 
   /**
-   * 单次提炼请求里的模型覆盖（可选）：`modelRoute: { provider, model }`。
-   * 未提供 → undefined（按收集箱默认配置走）；提供了但非法 → null（调用方回 400）。
+   * 单次提炼请求里的模型选择（可选）：`modelRoute: { provider, model }`。
+   * 未提供 → undefined（沿用对话全局模型）；提供了但非法 → null（调用方回 400）。
    */
   function parseRequestModelRoute(body: Record<string, unknown>): InboxModelRoute | null | undefined {
     if (body.modelRoute === undefined) return undefined;
     return normalizeInboxModelRoute(body.modelRoute);
+  }
+
+  /**
+   * 收集箱弹窗选定的模型同步成内置 Agent 对话全局模型（同一份 `chat_model_preference`）：
+   * 提炼运行器与对话栏都读这份偏好，保证「选的/用的/对话栏显示的」始终是同一个模型。
+   */
+  function adoptRequestModelChoice(route: InboxModelRoute | null | undefined): void {
+    if (route) adoptChatModelChoice(route);
   }
 
   /**
@@ -592,7 +600,7 @@ export async function inboxRoutes(app: FastifyInstance) {
     const [
       { listInboxItems },
       { convertCapability, capabilityHint },
-      { createInboxAgentTask, InboxAgentTaskError },
+      { createInboxAgentTask, findActiveInboxDistillRun, InboxAgentTaskError },
     ] = await Promise.all([
       import('../lib/inboxItems.js'),
       import('../pipeline/inboxConvert.js'),
@@ -605,6 +613,15 @@ export async function inboxRoutes(app: FastifyInstance) {
         : [];
     if (!requested.length) return reply.code(400).send({ error: '没有要转换的文件' });
 
+    // 先同步全局模型偏好，再建运行：运行开始与对话栏显示都读同一份偏好。
+    // 若本次全部复用正在提炼的旧轮次（不新建运行），则不改全局偏好，避免在跑的轮次与对话栏显示脱节。
+    const hasNewTarget = new Set(requested).size > 0
+      && Array.from(new Set(requested)).some((rawRel) => {
+        const rel = normalizeInboxSourceRel(rawRel);
+        if (!rel || !fs.existsSync(safeJoin(rel)) || convertCapability(rel) === 'unsupported') return false;
+        return !findActiveInboxDistillRun(rel);
+      });
+    if (hasNewTarget) adoptRequestModelChoice(modelRoute);
     const queued: { path: string; jobId: number; sessionId: string; runId: string }[] = [];
     const skipped: { path: string; reason: string }[] = [];
     for (const rawRel of new Set(requested)) {
@@ -619,7 +636,7 @@ export async function inboxRoutes(app: FastifyInstance) {
         continue;
       }
       try {
-        const task = createInboxAgentTask(rel, modelRoute ? { modelRoute } : {});
+        const task = createInboxAgentTask(rel);
         queued.push({ path: rel, jobId: 0, sessionId: task.sessionId, runId: task.runId });
       } catch (error: any) {
         if (error instanceof InboxAgentTaskError && error.status === 409) {
@@ -648,8 +665,9 @@ export async function inboxRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: '模型路由无效：provider 与 model 需要同时提供非空字符串' });
     }
     try {
-      const { createInboxAgentTask } = await import('../pipeline/inboxAgentTask.js');
-      return reply.code(202).send(createInboxAgentTask(rel, modelRoute ? { modelRoute } : {}));
+      const { createInboxAgentTask, findActiveInboxDistillRun } = await import('../pipeline/inboxAgentTask.js');
+      if (!findActiveInboxDistillRun(rel)) adoptRequestModelChoice(modelRoute);
+      return reply.code(202).send(createInboxAgentTask(rel));
     } catch (error: any) {
       return reply.code(Number(error?.status) || 400).send({ error: error?.message || '无法让 Agent 处理' });
     }
@@ -683,8 +701,8 @@ export async function inboxRoutes(app: FastifyInstance) {
   });
 
   /**
-   * 收集箱提炼设置（模型路由分层 + B站字幕/画面策略）。
-   * 不含任何 API Key：只存 provider/model 引用与策略选项，手机端经窄代理读写同一份中枢配置。
+   * 收集箱提炼设置（B站字幕/画面策略；旧客户端仍可读写的 `modelRoute` 字段仅作兼容保留，不再影响运行时）。
+   * 不含任何 API Key：只存策略选项与模型引用，手机端经窄代理读写同一份中枢配置。
    */
   app.get('/api/inbox/config', async () => {
     return {

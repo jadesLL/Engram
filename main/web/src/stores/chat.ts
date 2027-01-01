@@ -21,6 +21,7 @@ import {
   type ChatModelRoute,
   type ChatModelsPayload,
 } from '../lib/chatModel';
+import { DEFAULT_REASONING_EFFORT } from '../lib/reasoningEffort';
 
 /**
  * 内置 Agent（聊天抽屉）的前端状态：会话列表 + 快照 + SSE 增量。
@@ -255,6 +256,25 @@ function activeRunIdOf(snapshot: ChatSnapshot | null): string {
   return [...runs].reverse().find((run) => ['queued', 'running'].includes(run.status))?.id || '';
 }
 
+/**
+ * 全局模型 / 思考强度保存协调器（模块级，避免组件重复实例或切页导致状态割裂）：
+ *  - 界面每次点击立即乐观更新，绝不因为上一次保存未完成而丢弃后续切换；
+ *  - HTTP PUT 严格串行发出（前一条落地再发下一条），服务器不会乱序覆盖成旧选择；
+ *  - 发送消息前 `flushModelPreference()` 等待落库完成，保证「刚切完就发」用的也是当前显示的模型。
+ */
+const modelPreferenceSync = {
+  chain: Promise.resolve() as Promise<unknown>,
+  seq: 0,
+  pending: 0,
+  revision: 0,
+};
+
+function sameChatModelPreference(a: ChatModelRoute | null | undefined, b: ChatModelRoute): boolean {
+  return (a?.provider || '') === (b.provider || '')
+    && (a?.model || '') === (b.model || '')
+    && (a?.reasoningEffort || '') === (b.reasoningEffort || '');
+}
+
 export const useChatStore = defineStore('chat', {
   state: () => ({
     initialized: false,
@@ -281,6 +301,8 @@ export const useChatStore = defineStore('chat', {
     chatModelsLoading: false,
     chatModelsLoadedAt: 0,
     savingModelPreference: false,
+    /** 服务端最后一次确认过的全局偏好：保存失败时回滚到这里（而不是回滚到某次乐观值） */
+    confirmedChatModelPreference: {} as ChatModelRoute,
     /** 后台会话跑完但还没看：会话列表里标「新回复」 */
     unread: {} as Record<string, boolean>,
     /**
@@ -466,16 +488,28 @@ export const useChatStore = defineStore('chat', {
     },
     /**
      * 模型目录：首次能看到选择器时自动加载一次，60 秒内复用；展开下拉时传 force 强制刷新。
-     * 目录里带有服务端记住的全局 `preference`（用户上次选过的模型 / 思考强度）。
+     * 目录里带有服务端记住的全局 `preference`。若请求期间用户又改了选择（revision 变化）或有保存未落库，
+     * 保留本地最新选择不被旧响应回写——避免刚切换又闪回旧模型。
      */
     async loadChatModels(force = false): Promise<void> {
       if (this.chatModelsLoading) return;
       if (!force && this.chatModels && Date.now() - this.chatModelsLoadedAt < 60_000) return;
+      const startRevision = modelPreferenceSync.revision;
       this.chatModelsLoading = true;
       try {
         const { data } = await api.get('/api/assistant/models');
-        this.chatModels = normalizeChatModelsPayload(data);
-        this.chatModelsLoadedAt = Date.now();
+        const normalized = normalizeChatModelsPayload(data);
+        if (normalized) {
+          const staleDuringFlight = modelPreferenceSync.revision !== startRevision || modelPreferenceSync.pending > 0;
+          const preference = staleDuringFlight
+            ? (this.chatModels?.preference ?? normalized.preference)
+            : normalized.preference;
+          this.chatModels = { ...normalized, preference };
+          if (!staleDuringFlight) this.confirmedChatModelPreference = normalized.preference;
+          this.chatModelsLoadedAt = Date.now();
+        } else {
+          this.chatModels = null;
+        }
       } catch {
         // 旧服务端 / 临时失败：保留已有目录，不影响发消息
       } finally {
@@ -484,27 +518,57 @@ export const useChatStore = defineStore('chat', {
     },
     /**
      * 保存全局记住的模型 / 思考强度（`PUT /api/assistant/chat-preference`）：
-     * 换会话、新建对话、重启软件都保持这次选择；失败回滚本地 state 并抛出给调用方弹错。
+     * 立即乐观更新（对话栏同步看到新模型），请求串行落库、以最后一次选择为准；只有最新一次失败才回滚到上次已确认值。
      */
     async saveChatModelPreference(next: ChatModelRoute): Promise<ChatModelRoute> {
       const cleaned = normalizeChatModelPreference(next);
-      const previous = this.chatModels?.preference ?? {};
-      if (this.chatModels) this.chatModels = { ...this.chatModels, preference: cleaned };
+      if (modelPreferenceSync.pending === 0 && sameChatModelPreference(this.chatModels?.preference, cleaned)) {
+        return this.chatModels?.preference ?? cleaned;
+      }
+      const seq = ++modelPreferenceSync.seq;
+      modelPreferenceSync.revision += 1;
+      modelPreferenceSync.pending += 1;
+      if (this.chatModels) {
+        this.chatModels = { ...this.chatModels, preference: cleaned };
+      } else {
+        // 目录还没加载完成用户就切了模型：先立最小目录保存本地选择，loadChatModels 回来后再补齐目录并保留它
+        this.chatModels = {
+          default: null,
+          defaultReasoningEffort: DEFAULT_REASONING_EFFORT,
+          preference: cleaned,
+          options: [],
+        };
+      }
       this.savingModelPreference = true;
+      const payload = {
+        ...(cleaned.provider && cleaned.model ? { provider: cleaned.provider, model: cleaned.model } : {}),
+        ...(cleaned.reasoningEffort ? { reasoningEffort: cleaned.reasoningEffort } : {}),
+      };
+      const request = modelPreferenceSync.chain.then(() => api.put('/api/assistant/chat-preference', payload));
+      modelPreferenceSync.chain = request.catch(() => undefined);
       try {
-        const { data } = await api.put('/api/assistant/chat-preference', {
-          ...(cleaned.provider && cleaned.model ? { provider: cleaned.provider, model: cleaned.model } : {}),
-          ...(cleaned.reasoningEffort ? { reasoningEffort: cleaned.reasoningEffort } : {}),
-        });
-        const saved = normalizeChatModelPreference(data?.preference ?? cleaned);
-        if (this.chatModels) this.chatModels = { ...this.chatModels, preference: saved };
-        return saved;
+        const { data } = await request;
+        if (seq === modelPreferenceSync.seq) {
+          const saved = normalizeChatModelPreference(data?.preference ?? cleaned);
+          if (this.chatModels) this.chatModels = { ...this.chatModels, preference: saved };
+          this.confirmedChatModelPreference = saved;
+          return saved;
+        }
+        return this.chatModels?.preference ?? cleaned;
       } catch (error) {
-        if (this.chatModels) this.chatModels = { ...this.chatModels, preference: previous };
+        if (seq === modelPreferenceSync.seq) {
+          const rollback = { ...this.confirmedChatModelPreference };
+          if (this.chatModels) this.chatModels = { ...this.chatModels, preference: rollback };
+        }
         throw error;
       } finally {
-        this.savingModelPreference = false;
+        modelPreferenceSync.pending -= 1;
+        this.savingModelPreference = modelPreferenceSync.pending > 0;
       }
+    },
+    /** 等待当前排队的模型 / 强度保存全部落库（供发送前调用，避免刚切完模型就发消息打到旧模型上） */
+    async flushModelPreference(): Promise<void> {
+      await modelPreferenceSync.chain;
     },
     /** 选模型：记住模型，保已经选过的思考强度 */
     async chooseChatModel(route: { provider: string; model: string }): Promise<ChatModelRoute> {
@@ -682,6 +746,8 @@ export const useChatStore = defineStore('chat', {
       if (!this.initialized) await this.init();
       const text = message.trim();
       if (!text || !this.activeSessionId) return false;
+      // 刚切完模型就点发送：先等模型偏好落库，确保这一轮用的模型与对话栏当前显示一致
+      await this.flushModelPreference();
       const sessionId = this.activeSessionId;
       const wireContext: ChatContext = { ...(context || this.currentContext) };
       // 服务端会把同一份附件落进用户消息 metadata；乐观插入的本地消息先照着画，

@@ -45,7 +45,6 @@
                     variant="mini"
                     aria-label="本对话模型"
                     placeholder="默认模型"
-                    :disabled="chat.savingModelPreference"
                     empty-text="读不到模型列表"
                     @open="loadChatModels(true)"
                     @change="onHomeModelChange"
@@ -63,7 +62,6 @@
                     variant="mini"
                     aria-label="本对话思考强度"
                     placeholder="思考强度"
-                    :disabled="chat.savingModelPreference"
                     empty-text="当前模型不支持思考强度"
                     @open="loadChatModels(true)"
                     @change="onHomeEffortChange"
@@ -253,7 +251,6 @@ watch(
 );
 
 async function onHomeModelChange(value: string): Promise<void> {
-  if (chat.savingModelPreference) return;
   const next = parseModelChoiceValue(value);
   if (!next || !next.provider || !next.model) return;
   const current = homeModel.value;
@@ -267,7 +264,6 @@ async function onHomeModelChange(value: string): Promise<void> {
 }
 
 async function onHomeEffortChange(value: string): Promise<void> {
-  if (chat.savingModelPreference) return;
   const nextEffort = normalizeReasoningEffort(value);
   if (!nextEffort || homeEffortValue.value === nextEffort) return;
   try {

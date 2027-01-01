@@ -17,14 +17,15 @@ import {
   OFFICIAL_PROVIDER_ID,
   resolveNativeModelEndpoint,
 } from '../assistant/nativeConfig.js';
+import { getChatModelPreference } from '../assistant/chatModels.js';
 
 /**
- * 收集箱提炼偏好（默认提炼模型 + B站视频提炼策略）。
+ * 收集箱提炼偏好（B站视频提炼策略 + 旧版默认模型字段兼容）。
  *
  * 收集箱提炼统一走内置 Agent 通道，模型目录与凭据直接复用内置 Agent 控制台（不重复配 Key）：
- *  - `modelRoute` 是用户在收集箱页面选的「默认提炼模型」；null 表示未单独设置，沿用对话输入区
- *    全局记住的模型（再退回控制台默认模型）；
- *  - 视频 / 图文条目若默认模型不支持视频能力，界面会引导从控制台里已声明视频能力的模型里选。
+ *  - 每次提炼在弹窗里临时选模型，选中后同步为对话全局模型（`chat_model_preference`），不再另存
+ *    「默认提炼模型」；`modelRoute` 仅保留读写兼容旧客户端，不参与运行逻辑；
+ *  - 视频 / 图文条目若所选模型未声明视频能力，视频理解仍走既有回退模型。
  */
 
 export const INBOX_DISTILL_CONFIG_KEY = 'inbox_distill_config';
@@ -227,7 +228,7 @@ export function inboxRouteAgentConfig(route: InboxModelRoute | null | undefined)
 /**
  * 收集箱文档转换 & 视频成文的候选模型链（按优先级去重）：
  *  1. 调用方显式传入（测试 / 单次覆盖）
- *  2. 收集箱默认提炼模型（用户在本机收集箱页选的；未设置时跳过）
+ *  2. 对话全局记住的模型（与对话栏显示、运行器实际使用同一份 `chat_model_preference`）
  *  3. 内置 Agent 控制台默认模型
  *  4. 旧版 agent_config 兜底
  */
@@ -238,7 +239,11 @@ export function inboxEditorCandidates(options: {
   fallback?: AgentConfig;
   env?: NodeJS.ProcessEnv;
 } = {}): EditorCandidate[] {
-  const route = options.route === undefined ? getInboxDistillConfig().modelRoute : options.route;
+  let route = options.route;
+  if (route === undefined) {
+    const pref = getChatModelPreference();
+    route = pref.provider && pref.model ? { provider: pref.provider, model: pref.model } : null;
+  }
   const explicit = options.explicit ?? inboxRouteAgentConfig(route) ?? undefined;
   return editorCandidates({
     explicit,
