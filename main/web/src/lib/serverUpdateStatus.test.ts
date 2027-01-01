@@ -11,6 +11,7 @@ import {
   jobPercent,
   jobStepText,
   jobTargetText,
+  visibleVersionItems,
   UPDATE_RESULT_SHOW_WINDOW_MS,
   type ServerUpdateStatusPayload,
 } from './serverUpdateStatus.ts';
@@ -150,4 +151,21 @@ test('时间格式与进度辅助：本地时间非空、百分比钳制、步�
   assert.equal(jobTargetText({ targetTag: 'main' }), '主分支滚动版（main）');
   assert.equal(jobTargetText({ targetTag: '1.5.27' }), '1.5.27');
   assert.equal(jobTargetText(null), '');
+});
+
+test('版本展示只保留最新版本与当前运行版本，历史版本不再显示', () => {
+  const all = [
+    { tag: 'v1.5.30', version: '1.5.30', imageTag: '1.5.30', isLatest: true, isCurrent: false },
+    { tag: 'v1.5.29', version: '1.5.29', imageTag: '1.5.29', isLatest: false, isCurrent: false },
+    { tag: 'v1.5.28', version: '1.5.28', imageTag: '1.5.28', isLatest: false, isCurrent: true },
+    { tag: 'v1.5.27', version: '1.5.27', imageTag: '1.5.27', isLatest: false, isCurrent: false },
+  ];
+  const visible = visibleVersionItems(all);
+  assert.deepEqual(visible.map((v) => v.version), ['1.5.30', '1.5.28']);
+  // 当前已是最新：只保留一行
+  const same = all.filter((v) => v.version === '1.5.30').map((v) => ({ ...v, isCurrent: true }));
+  assert.deepEqual(visibleVersionItems(same).map((v) => v.version), ['1.5.30']);
+  // 没有任何标记时退回第一项，避免空列表
+  assert.deepEqual(visibleVersionItems([{ tag: 'v1.2.0', version: '1.2.0', imageTag: '1.2.0' }]).map((v) => v.version), ['1.2.0']);
+  assert.deepEqual(visibleVersionItems([]), []);
 });

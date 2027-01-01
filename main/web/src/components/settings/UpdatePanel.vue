@@ -1132,6 +1132,8 @@ async function loadHubState() {
   try {
     const { data } = await api.get('/api/sync/hub-update/state');
     hubState.value = data;
+    // 中枢确认没有更新在跑：清掉过期「更新超时」标记
+    if (data?.busy === false) hubTimeout.value = false;
   } catch (e: any) {
     // 中枢正在更新时普通接口会返回 503 server-updating：保留上次快照，进度由状态轮询展示
     if (e.response?.status === 503 && e.response?.data?.code === 'server-updating') {
@@ -1149,6 +1151,8 @@ async function doHubCheck() {
   try {
     const { data } = await api.post('/api/sync/hub-update/check', {});
     hubCheckResult.value = data;
+    // 中枢可达且检查成功：清掉上次「更新超时」徽标，避免恢复后仍显示红字
+    hubTimeout.value = false;
   } catch (e: any) {
     hubCheckResult.value = null;
     hubCheckError.value = e.response?.data?.error || '检查失败，请确认同步服务器可访问';
@@ -1220,7 +1224,12 @@ watch(
 watch(
   () => statusStore.active,
   (now, prev) => {
-    if (!prev || now) return;
+    if (now) {
+      healthTimeout.value = false;
+      hubTimeout.value = false;
+      return;
+    }
+    if (!prev) return;
     if (statusStore.target === 'hub') {
       void loadHubState();
       void loadHubVersions();
@@ -1401,6 +1410,8 @@ async function load() {
       api.get('/api/update/config'),
     ]);
     state.value = s.data;
+    // 服务端确认没有更新在跑：清掉上一次「更新超时」的残留标记，避免检查已是最新仍红字常驻
+    if (s.data?.busy === false) healthTimeout.value = false;
     config.value = c.data;
     form.repoUrl = c.data.giteaUrl && c.data.giteaRepo ? `${c.data.giteaUrl}/${c.data.giteaRepo}` : (c.data.giteaUrl || '');
     form.authType = c.data.giteaAuthType === 'password' ? 'password' : 'token';
@@ -1423,6 +1434,8 @@ async function doCheck() {
     const { data } = await api.post('/api/update/check', {});
     checkResult.value = data;
     updateStore.acceptResult(data);
+    // 新一轮检查成功说明服务可达：上次更新超时的残留徽标一并清掉
+    healthTimeout.value = false;
   } catch (e: any) {
     checkResult.value = null;
     checkError.value = e.response?.data?.error || e.response?.data?.warning || '检查失败，请确认远端仓库配置';
