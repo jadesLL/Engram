@@ -478,6 +478,7 @@ export function migrate() {
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     completed_at TEXT,
+    transcript_prefix INTEGER,
     FOREIGN KEY(session_id) REFERENCES assistant_sessions(id) ON DELETE CASCADE,
     FOREIGN KEY(user_message_id) REFERENCES assistant_messages(id) ON DELETE CASCADE
   );
@@ -634,6 +635,8 @@ export function migrate() {
   ensureColumn('assistant_sessions', 'title_source', 'TEXT');
   // 内置 Agent 每轮的模型用量（JSON：{ main, subagents }，见 assistant/usage.ts）：缓存命中率据此显示
   ensureColumn('assistant_runs', 'usage', 'TEXT');
+  // 本轮开始前会话转写里的消息条数：重试时据此把被放弃那轮的输入/输出从转写里截掉，避免重复追加用户消息
+  ensureColumn('assistant_runs', 'transcript_prefix', 'INTEGER');
   // 多端同步：该会话首次产生的设备（镜像来的会话照常落同一张表，这里用于界面标注「来自哪台设备」）
   ensureColumn('assistant_sessions', 'origin_node_id', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn('assistant_sessions', 'origin_node_label', `TEXT NOT NULL DEFAULT ''`);

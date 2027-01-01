@@ -636,7 +636,9 @@ export async function runGoldenEvalSuite(options: GoldenEvalOptions = {}): Promi
 
       mock.setHandler((req, res) => {
         const firstSys = String(req.body?.messages?.[0]?.content || '');
-        if (firstSys.includes('上下文压缩助手')) {
+        const lastMsg = String(req.body?.messages?.[req.body?.messages?.length - 1]?.content || '');
+        // 压缩摘要请求：新路径复用原会话热前缀（system 仍是原 prompt，末尾追加【系统请求】指令）；旧路径是独立摘要 prompt
+        if (firstSys.includes('上下文压缩助手') || lastMsg.includes('【系统请求】')) {
           summaryCalled = true;
           writeOpenAiSse(res, {
             text: '已压缩前序检索：确认核心营收增长 42%，并查验 3 份原始资料。',

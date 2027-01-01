@@ -359,6 +359,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
             emitSafe(options.onEvent, { kind: 'usage', usage });
           },
           signal: controller.signal,
+          tools: registry.definitions,
           ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
         });
         if (compacted.compacted) {
@@ -473,6 +474,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
                   emitSafe(options.onEvent, { kind: 'usage', usage });
                 },
                 signal: controller.signal,
+                tools: registry.definitions,
                 ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
               });
               if (recovered.compacted) {

@@ -327,6 +327,128 @@ test('contextCompaction：未超预算时严格 append-only 不改写旧消息�
   assert.ok(summarized.messages.some((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('早期步骤工作纪要')));
 });
 
+test('contextCompaction：摘要请求优先复用热前缀（原 system/消息 + 同套工具定义），仅尾部追加压缩指令', async () => {
+  const long = '长讨论内容'.repeat(300);
+  const messages = [
+    { role: 'system' as const, content: 'SYS HOT' },
+    { role: 'user' as const, content: '初始任务' },
+    ...Array.from({ length: 10 }, (_, i) => ({
+      role: (i % 2 === 0 ? 'assistant' : 'user') as 'assistant' | 'user',
+      content: `第${i}轮：${long}`,
+    })),
+  ];
+  const tools = [{ name: 'knowledge_search', description: 'search', parameters: { type: 'object', properties: {} } }];
+  const bodies: any[] = [];
+  const usages: any[] = [];
+  const out = await compactMessagesIfNeeded({
+    messages,
+    endpoint: baseEndpoint,
+    contextWindow: 20000,
+    thresholdRatio: 0.4,
+    tools,
+    onUsage: (usage) => usages.push(usage),
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body || '{}')));
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"热前缀摘要结果"},"finish_reason":"stop"}]}\n\n',
+        'data: {"choices":[],"usage":{"prompt_tokens":9000,"completion_tokens":50,"prompt_cache_hit_tokens":8000,"total_tokens":9050}}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    },
+  });
+  assert.equal(out.compacted, true);
+  assert.equal(out.stage, 'summarized');
+  assert.equal(bodies.length, 1, '输入装得下时只发一次热前缀摘要请求');
+  const sent = bodies[0];
+  assert.equal(sent.messages[0].content, 'SYS HOT');
+  assert.equal(sent.messages[1].content, '初始任务');
+  // 前缀逐条等于原会话（不含末尾被保留的 tail），最后才是压缩指令
+  const instruction = sent.messages[sent.messages.length - 1];
+  assert.match(instruction.content, /系统请求/);
+  assert.equal(sent.messages.length, 12, '原会话前 11 条 + 1 条压缩指令');
+  for (let i = 0; i < 11; i += 1) {
+    assert.deepEqual(sent.messages[i], { role: messages[i].role, content: messages[i].content });
+  }
+  assert.equal(Array.isArray(sent.tools), true, '热前缀摘要请求必须携带同一套工具定义以保持前缀一致');
+  assert.equal(sent.tools[0].function.name, 'knowledge_search');
+  assert.equal(usages.length, 1);
+  assert.equal(usages[0].cacheReadTokens, 8000);
+  assert.ok(out.messages.some((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('热前缀摘要结果')));
+});
+
+test('contextCompaction：热前缀超出窗口时跳过，退回独立 transcript 摘要；热前缀失败时也能回退成功', async () => {
+  const huge = '超长记录内容'.repeat(600);
+  const tooLarge = [
+    { role: 'system' as const, content: 'SYS' },
+    { role: 'user' as const, content: '任务' },
+    ...Array.from({ length: 6 }, (_, i) => ({
+      role: 'assistant' as const,
+      content: `段落${i}：${huge}`,
+    })),
+    { role: 'user' as const, content: '最后问题' },
+  ];
+  const bodies: any[] = [];
+  const out = await compactMessagesIfNeeded({
+    messages: tooLarge,
+    endpoint: baseEndpoint,
+    contextWindow: 12000,
+    thresholdRatio: 0.4,
+    tools: [{ name: 'knowledge_search', description: 'search', parameters: { type: 'object', properties: {} } }],
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body || '{}')));
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"回退摘要结果"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    },
+  });
+  assert.equal(out.compacted, true);
+  assert.equal(out.stage, 'summarized');
+  assert.equal(bodies.length, 1, '放不下热前缀时直接走独立摘要，不浪费一次超长请求');
+  assert.match(bodies[0].messages[0].content, /上下文压缩助手/);
+  assert.equal(bodies[0].tools, undefined);
+  assert.ok(out.messages.some((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('回退摘要结果')));
+
+  // 热前缀请求失败（如网关仍判超长）→ 自动退回独立 transcript 摘要
+  const fallbackBodies: any[] = [];
+  const long = '长讨论内容'.repeat(300);
+  const fitting = [
+    { role: 'system' as const, content: 'SYS HOT' },
+    { role: 'user' as const, content: '初始任务' },
+    ...Array.from({ length: 10 }, (_, i) => ({
+      role: (i % 2 === 0 ? 'assistant' : 'user') as 'assistant' | 'user',
+      content: `第${i}轮：${long}`,
+    })),
+  ];
+  const out2 = await compactMessagesIfNeeded({
+    messages: fitting,
+    endpoint: baseEndpoint,
+    contextWindow: 20000,
+    thresholdRatio: 0.4,
+    tools: [{ name: 'knowledge_search', description: 'search', parameters: { type: 'object', properties: {} } }],
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      fallbackBodies.push(body);
+      const last = body.messages?.[body.messages.length - 1];
+      if (String(last?.content || '').includes('系统请求')) {
+        return new Response(JSON.stringify({ error: { message: 'This model maximum context length is 12000 tokens.' } }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"回退摘要成功"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    },
+  });
+  assert.equal(out2.compacted, true);
+  assert.equal(out2.stage, 'summarized');
+  assert.ok(fallbackBodies.some((b) => String(b.messages?.at(-1)?.content || '').includes('系统请求')), '应先尝试过热前缀');
+  assert.ok(fallbackBodies.some((b) => String(b.messages?.[0]?.content || '').includes('上下文压缩助手')), '失败后应回退独立摘要');
+  assert.ok(out2.messages.some((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('回退摘要成功')));
+});
+
 test('llmStream (anthropic-messages)：自动写入 tools/system/末条消息 cache_control 断点，不支持时 400 自动降级', async () => {
   const bodies: any[] = [];
   const fakeFetch: typeof fetch = async (_url, init) => {

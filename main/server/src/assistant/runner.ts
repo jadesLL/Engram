@@ -16,13 +16,16 @@ import {
   appendMessageChunk,
   countUserMessages,
   createRun,
+  deleteRunOutputs,
   finishToolCallById,
   getMessage,
   getRun,
+  getRunTranscriptPrefix,
   getSession,
   insertMessage,
   insertToolCall,
   latestRunningToolCall,
+  listRuns,
   nextQueuedRun,
   nextQueuedRunAcrossSessions,
   promoteQueuedRun,
@@ -30,6 +33,7 @@ import {
   runContext,
   runningRunForSession,
   setMessageContent,
+  setRunTranscriptPrefix,
   setSessionTitleIfAuto,
   snapshot,
   touchSession,
@@ -245,6 +249,72 @@ export function submitMessage(input: {
   }
 }
 
+/**
+ * 重试一轮失败 / 取消 / 中断的运行（替代原先「再插一条相同用户消息」的 submitMessage 重试）：
+ *  - 复用原用户消息（不新增第二条相同的用户气泡）；
+ *  - 清掉被放弃那轮留下的助手输出与工具记录；
+ *  - 把会话转写截回被放弃那轮开始前的前缀，再按正常流程追加同一用户消息，
+ *    避免把上一轮的失败输出和重复提示词一起送进模型（同时保持历史前缀缓存友好）。
+ */
+export function retryRun(input: {
+  runId: string;
+  /** 可选：覆盖重发的任务文本（收集箱转换重试会重新生成任务说明）；缺省沿用原用户消息 */
+  message?: string;
+  context?: InterfaceContext;
+}): { run: RunDto; queued: boolean } {
+  const run = getRun(input.runId);
+  if (!run) {
+    const error: any = new Error('运行不存在');
+    error.status = 404;
+    throw error;
+  }
+  if (!['failed', 'cancelled', 'interrupted'].includes(run.status)) {
+    throw new RunConflictError('只能重试失败、已取消或已中断的运行');
+  }
+  // 只允许重试会话最新的一轮：否则按旧前缀截断转写会丢掉其后已经产生的轮次
+  const latest = listRuns(run.sessionId).at(-1);
+  if (latest && latest.id !== run.id) {
+    throw new RunConflictError('只能重试本会话最新的一轮');
+  }
+  requireSession(run.sessionId);
+  if (runningRunForSession(run.sessionId)) {
+    throw new RunConflictError('该会话正在回复中，等它结束再重试');
+  }
+  if (running.size >= maxConcurrentRuns()) {
+    throw new RunConflictError(`当前已有 ${running.size} 路并发任务在运行，请稍后重试`);
+  }
+  const userMessage = getMessage(run.userMessageId);
+  if (!userMessage) {
+    const error: any = new Error('原消息已不存在');
+    error.status = 400;
+    throw error;
+  }
+  unarchiveSession(run.sessionId);
+  const message = (input.message ?? userMessage.content).trim();
+  if (message !== userMessage.content) setMessageContent(userMessage.id, message);
+  const context = input.context ?? (runContext(run.id) as InterfaceContext);
+  const prefixCount = getRunTranscriptPrefix(run.id);
+  // 先清理旧轮失败输出，再建新轮（createRun 会把同一条用户消息回填到新 run）
+  deleteRunOutputs(run.id);
+  const nextRun = createRun({
+    sessionId: run.sessionId,
+    userMessageId: userMessage.id,
+    context: context ?? {},
+  });
+  touchSession(run.sessionId);
+  return {
+    run: beginRun({
+      sessionId: run.sessionId,
+      message,
+      context,
+      run: nextRun,
+      userMessageId: userMessage.id,
+      ...(prefixCount !== null ? { retryPrefixCount: prefixCount } : {}),
+    }),
+    queued: false,
+  };
+}
+
 function enqueue(input: { sessionId: string; message: string; context?: InterfaceContext }): {
   run: RunDto;
   queued: boolean;
@@ -335,11 +405,21 @@ function beginRun(input: {
   context?: InterfaceContext;
   run: RunDto;
   userMessageId: string;
+  /** 重试时传入被放弃那轮开始前的转写条数：先把转写截回干净前缀，再按正常流程追加本条用户消息 */
+  retryPrefixCount?: number;
 }): RunDto {
   const run = input.run;
   // 优先用上一轮实际发给模型的完整转写衔接前缀（Prompt Cache 命中的关键）；
   // 旧会话/对端同步来的会话没有本地转写时才退回纯文本历史。
-  const savedTranscript = loadSessionTranscript(input.sessionId);
+  let savedTranscript = loadSessionTranscript(input.sessionId);
+  if (input.retryPrefixCount !== undefined) {
+    const keep = Math.max(0, Math.min(input.retryPrefixCount, savedTranscript.length));
+    savedTranscript = savedTranscript.slice(0, keep);
+    // 截断后的干净前缀先落盘：重试若再次失败，也不会把上一轮残留的中间过程带进下一次重试
+    saveSessionTranscript(input.sessionId, savedTranscript);
+  }
+  // 记录本轮开始前的转写边界：之后重试这一轮时能精确截回这里，而不必靠内容猜测
+  setRunTranscriptPrefix(run.id, savedTranscript.length);
   const history = savedTranscript.length ? [] : collectSessionHistory(input.sessionId, input.userMessageId);
   const bundle = buildNativePromptBundle(input.message, input.context);
 
