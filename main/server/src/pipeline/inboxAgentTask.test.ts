@@ -104,6 +104,7 @@ test('音视频格式：指引调用 inbox_video_extract 提取证据并由 Agen
   const rel = plant('产品演示.mp4', Buffer.from('fake mp4'));
   const message = inboxAgentTaskMessage(rel);
   assert.match(message, /inbox_video_extract/);
+  assert.match(message, /不要先调用 `inbox_read`/);
   assert.match(message, /inbox_write/);
   assert.match(message, /分 2–4 段落盘/);
   assert.match(message, /more: true/);
@@ -111,6 +112,26 @@ test('音视频格式：指引调用 inbox_video_extract 提取证据并由 Agen
   assert.match(message, /frame:MM:SS/);
   assert.doesNotMatch(message, /engram inbox convert|inbox_convert/);
   assert.match(message, /不要入库/);
+});
+
+test('视频链接占位稿：任务文本与提示词都禁止先读占位稿，直接交给 inbox_video_extract', async () => {
+  const rel = plant(
+    '实测视频.md',
+    ['---', '类型: video-link', '平台: bilibili', '链接: https://www.bilibili.com/video/BV18WUAzPE8m', '标题: 实测视频', '---', '', '视频链接：https://www.bilibili.com/video/BV18WUAzPE8m'].join('\n')
+  );
+  const message = inboxAgentTaskMessage(rel);
+  assert.match(message, /inbox_video_extract/);
+  assert.match(message, /不要先调用 `inbox_read`/);
+  assert.match(message, /视频链接占位稿/);
+
+  const { buildNativePromptBundle } = await import('../assistant/prompts.js');
+  const bundle = buildNativePromptBundle(message, {
+    inboxDistillPath: rel,
+    inboxFiles: [{ path: rel, name: '实测视频.md', source: 'inbox' }],
+  });
+  assert.match(bundle.userContent, /不要调用 inbox_read/);
+  assert.equal(bundle.userContent.includes('（收集箱文件请用 inbox_read'), false);
+  assert.match(bundle.userContent, /inbox_video_extract/);
 });
 
 test('暂不支持的格式：入口直接给出可读原因，不建会话', () => {

@@ -6,7 +6,7 @@ import { emit } from '../lib/events.js';
 import { isInboxPath, isInboxDerivedPath } from '../lib/brainPaths.js';
 import { createSession } from '../assistant/repository.js';
 import { submitMessage } from '../assistant/runner.js';
-import { capabilityHint, convertCapability } from './inboxConvert.js';
+import { capabilityHint, convertCapability, isVideoLinkPlaceholder } from './inboxConvert.js';
 import { agentModelConfigured } from '../assistant/config.js';
 import { shouldUseChunkedInboxConvert } from '../lib/inboxConvertPlan.js';
 import {
@@ -76,9 +76,12 @@ export function inboxAgentTaskMessage(relPath: string): string {
   }
 
   if (kind === 'video') {
+    const sourceNote = isVideoLinkPlaceholder(relPath)
+      ? '这份 .md 是视频链接占位稿，里面只有链接元数据、不是正文'
+      : '这份是音视频原件';
     return [
       `请直接提炼收集箱里的音视频 / 视频链接：${meta}（不要先反问我）：`,
-      `1. 先调用 \`inbox_video_extract\`（参数 \`path: ${quoted}\`）提取视频证据（工具会优先获取字幕/语音转写；需要观看画面时会自动优先使用具备视频能力的当前 Agent 模型，否则回退到保留的视频理解模型）；`,
+      `1. 直接调用 \`inbox_video_extract\`（参数 \`path: ${quoted}\`）提取视频证据（${sourceNote}，**不要先调用 \`inbox_read\`**；工具会优先获取字幕/语音转写；需要观看画面时会自动优先使用具备视频能力的当前 Agent 模型，否则回退到保留的视频理解模型）；`,
       '2. 若工具返回模型未配置或链接提取失败等可读原因，请原样转告我，不要编造内容；',
       `3. 拿到证据后，严格按本轮附带的 \`inbox-semantic-to-md\` 规范和视频成文提示，由你亲自写成高质量、主题清晰的 Markdown 解读文章（正文不夹杂 \`[mm:ss]\`；如有关键演示画面可在对应段落后插 2–4 个 \`![画面说明](frame:MM:SS)\`）。**按小节分 2–4 段落盘**：第一段先写 \`# 标题\`、导读与前半正文，调用 \`inbox_write\`（参数 \`path: ${quoted}\`、\`title\`、\`markdown\`、\`more: true\`）暂存；后续各段只写本段正文、不要重复标题和导读，继续传 \`more: true\`；最后一段省略 \`more\`（或传 \`false\`），系统会自动拼接全部段落并抽取关键帧、补封面与时间点；`,
       '4. 落盘后对照观看笔记核对关键数字、型号与事实；给我 3–5 条要点总结并列出不确定项（如有）；界面会自动在回复下方附上「一键入库 / 查看原文」结果卡片，不必让我再回收集箱找入口；产物留在收集箱，不要入库、不要写 Wiki 页面——入库由我在卡片或收集箱界面上确认。',

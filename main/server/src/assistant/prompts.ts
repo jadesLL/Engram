@@ -11,6 +11,7 @@ import { findSkill } from '../content/skills/index.js';
 import { renderSkillForSurface } from '../content/renderSurface.js';
 import { safeJoin } from '../lib/vault.js';
 import { shouldUseChunkedInboxConvert } from '../lib/inboxConvertPlan.js';
+import { convertCapability } from '../pipeline/inboxConvert.js';
 import {
   INBOX_DIR,
   isChatAttachmentPath,
@@ -201,6 +202,8 @@ export function buildNativePromptBundle(
   const chatAttachments = attachments.filter((file) => isChatAttachmentPath(file.path));
   const inboxFiles = attachments.filter((file) => !isChatAttachmentPath(file.path));
   const libraryFiles = normalizeLibraryFiles(context);
+  const distillPath = typeof context?.inboxDistillPath === 'string' ? context.inboxDistillPath.trim() : '';
+  const distillKind = distillPath ? convertCapability(distillPath) : null;
 
   const inlineImagePaths = attachments
     .map((f) => f.path)
@@ -241,13 +244,18 @@ export function buildNativePromptBundle(
     userParts.push('（对话附件为临时输入：非图片附件请用 inbox_read 读取，图片已自动随消息提供或可调用 inbox_read 查看；不要转存、不要写回收集箱或建页。）');
   }
   if (inboxFiles.length) {
-    userParts.push('（收集箱文件请用 inbox_read 读取，音视频或视频链接请用 inbox_video_extract 提取证据，整理后用 inbox_write 写回收集箱；产物留在收集箱，不要入库也不要当作证据写进 Wiki 页面。）');
+    if (distillKind === 'video') {
+      userParts.push(
+        '（本轮附带的收集箱文件是音视频或视频链接占位稿：.md 占位稿里只有链接元数据、不是正文，不要调用 inbox_read 或 inbox_convert 读取它，直接调用 inbox_video_extract 提取证据，整理后用 inbox_write 写回收集箱；产物留在收集箱，不要入库也不要当作证据写进 Wiki 页面。）',
+      );
+    } else {
+      userParts.push('（收集箱文件请用 inbox_read 读取，音视频或视频链接请用 inbox_video_extract 提取证据，整理后用 inbox_write 写回收集箱；产物留在收集箱，不要入库也不要当作证据写进 Wiki 页面。）');
+    }
   }
   if (libraryFiles.length) {
     userParts.push('（引用的知识库文件请用 pages_read / files_read 读取；Wiki 可按规则用 pages_write 整页修改，原始资料默认只读、不要覆盖或局部插入。）');
   }
-  if (typeof context?.inboxDistillPath === 'string' && context.inboxDistillPath.trim()) {
-    const distillPath = context.inboxDistillPath.trim();
+  if (distillPath) {
     let largeFile = false;
     try {
       const stat = fs.statSync(safeJoin(distillPath));
