@@ -19,7 +19,7 @@
   >
     <div class="row-main">
       <span class="page-title" v-tooltip.auto="page.title">{{ page.title }}</span>
-      <span class="row-meta">
+      <span class="row-meta" :class="{ 'row-meta-with-actions': !selectionMode }">
         <span v-if="badgeLabel" class="type-chip" :class="badgeTone || 'note'">{{ badgeLabel }}</span>
         <span class="page-time">{{ timeText }}</span>
       </span>
@@ -210,6 +210,8 @@ const timeText = computed(() => relativeTimeText(props.page.updated_at));
   font-size: var(--fs-caption);
   color: var(--text-faint);
 }
+/* 悬停操作胶囊常驻在元信息带右侧（标题下方）：提前留出胶囊宽度，显隐不换行不位移 */
+.row-meta.row-meta-with-actions { padding-right: 74px; }
 
 .type-chip {
   padding: 1px 6px;
@@ -230,15 +232,16 @@ const timeText = computed(() => relativeTimeText(props.page.updated_at));
   white-space: nowrap;
 }
 
-/* 桌面悬停浮出操作胶囊：平时 0px 占位，不与标题抢宽度 */
+/* 桌面悬停浮出操作胶囊：落在行尾元信息带（标题下方），不压标题；
+   高度 24px 与元信息行齐平，只占元信息带与行底留白，不侵入标题 */
 .row-actions {
   position: absolute;
-  top: 6px;
   right: 6px;
+  bottom: 2px;
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
+  padding: 0;
   border-radius: var(--r-row);
   border: 1px solid var(--border);
   background: var(--card-bg);
@@ -253,8 +256,8 @@ const timeText = computed(() => relativeTimeText(props.page.updated_at));
 }
 .row-actions button,
 .row-action-link {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -305,6 +308,7 @@ const timeText = computed(() => relativeTimeText(props.page.updated_at));
   }
   .page-row:active { background: var(--press-bg); }
   .row-actions { display: none; }
+  .row-meta.row-meta-with-actions { padding-right: 0; }
   .row-kebab {
     position: relative;
     width: 28px;
