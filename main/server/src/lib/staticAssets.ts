@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { isUpdateInProgress } from './updateState.js';
+import { sendUpdateBlockingPage, updateBlockAction } from './updateGuard.js';
 
 type StaticAsset = {
   body: Buffer;
@@ -190,6 +192,13 @@ export async function registerStaticAssetCache(
     }
     const urlPath = requestPath(request.url);
     if (!urlPath) return reply.code(400).send({ error: '路径无效' });
+
+    // 更新期间：SPA 页面导航（含 / 与 /settings 等未命中路由）统一返回独立进度页，
+    // 已加载的旧 SPA 也不会继续拿到 index.html 继续可用（静态资源仍放行以便轮询/刷资源）。
+    if (isUpdateInProgress() && !urlPath.startsWith('/api')) {
+      const action = updateBlockAction(urlPath, request.method);
+      if (action === 'page') return sendUpdateBlockingPage(reply);
+    }
 
     const asset = await loadAsset(urlPath === '/' ? '/index.html' : urlPath);
     if (asset) return sendAsset(request, reply, asset);

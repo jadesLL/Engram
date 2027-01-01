@@ -43,6 +43,14 @@ export interface DockerInspectContainer {
   NetworkSettings?: {
     Networks?: Record<string, { Aliases?: string[] | null }>;
   };
+  /** 容器挂载清单（含 bind/volume 的宿主机来源与容器内目标路径，更新切换容器复用数据卷用） */
+  Mounts?: Array<{
+    Type?: string;
+    Name?: string;
+    Source?: string;
+    Destination?: string;
+    RW?: boolean;
+  }>;
   Image: string;
 }
 
@@ -50,6 +58,7 @@ export interface DockerPullEvent {
   id?: string;
   status?: string;
   progress?: string;
+  progressDetail?: { current?: number; total?: number };
   error?: string;
   errorDetail?: { message?: string };
 }

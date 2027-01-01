@@ -9,10 +9,12 @@ import { dualStackConfig, dualStackFetch } from '../sync/dualStack.js';
 
 /**
  * 同步中枢远程更新（成员端转发）：
- *  - GET  /api/sync/hub-update/state   中枢版本/通道/能力概览
- *  - POST /api/sync/hub-update/check   中枢侧检查新版本（用中枢自己的更新源配置）
- *  - POST /api/sync/hub-update/apply   触发中枢拉镜像换容器，SSE 进度透传 +
- *     服务端代等中枢 /health 恢复（渲染进程跨域探不到中枢，等待必须在这里做）
+ *  - GET  /api/sync/hub-update/state    中枢版本/通道/能力概览
+ *  - GET  /api/sync/hub-update/status   中枢更新进度/结果（网页端点了更新，桌面端也能看到进度条）
+ *  - GET  /api/sync/hub-update/versions 中枢可用版本列表（版本选择器）
+ *  - POST /api/sync/hub-update/check    中枢侧检查新版本（用中枢自己的更新源配置）
+ *  - POST /api/sync/hub-update/apply    触发中枢拉镜像换容器，SSE 进度透传 +
+ *     服务端代等中枢更新终态（成功/失败/回滚），完成后回传最新状态
  *
  * 鉴权：本端 owner（渲染进程同源登录态）；到中枢用同步成员令牌（lsync_，
  * hub 侧 /api/update/* 已放宽为 requireSyncAccess）。同步处于启用绑定状态即可
@@ -21,6 +23,9 @@ import { dualStackConfig, dualStackFetch } from '../sync/dualStack.js';
 
 /** 进行中的远程更新（本进程内互斥；等待恢复期间一直为 true） */
 let applying = false;
+
+/** 最近一次从枢纽拿到的更新状态：中枢重启不可达期间桌面端仍能展示上次进度 */
+let lastHubStatus: { payload: any; fetchedAt: number } | null = null;
 
 /**
  * 成员端可用的中枢目标。用 syncConfigEnabled（enabled=1 且地址/令牌齐全）而非
@@ -49,40 +54,83 @@ function hubErrorMessage(status: number, body: string): string {
   return `中枢返回 ${status}: ${body.slice(0, 200)}`;
 }
 
-async function readErrorBody(res: Response): Promise<string> {
-  try {
-    const data = await res.json();
-    return String((data as any)?.error || '');
-  } catch {
-    return '';
-  }
-}
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** 旧版中枢（无 /api/update/status）：更新后读一次 /api/update/state */
+async function fetchHubState(hub: { url: string; token: string }): Promise<unknown> {
+  try {
+    const st = await hubFetch(`${hub.url}/api/update/state`, {
+      headers: { authorization: `Bearer ${hub.token}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (st.ok) return st.json();
+  } catch {
+    /* 恢复后状态取不到也按恢复处理 */
+  }
+  return null;
+}
+
+type HubTerminal =
+  | { kind: 'status'; status: any }
+  | { kind: 'legacy'; state: unknown }
+  | { kind: 'timeout' };
+
 /**
- * 等中枢恢复（更新重启 1–3 分钟；上限 5 分钟与浏览器侧自更新口径一致）。
- * 必须先观察到一次服务下线（非 200/连接失败）再等回 200：done 事件发出时旧容器
- * 还活着（switcher 随后才停旧起新），直接采信第一个 200 会把切换前的旧版本当恢复。
+ * 等中枢更新到终态：优先轮询公开的 /api/update/status（能区分成功/失败/回滚并回报阶段），
+ * 旧版中枢没有该接口（404）时退回旧口径：等 /health 下线后再恢复，再取一次 state。
  */
-async function waitHubHealthy(url: string, timeoutMs: number): Promise<boolean> {
+async function waitHubTerminal(
+  hub: { url: string; token: string },
+  timeoutMs: number,
+  onProgress: (step: string) => void,
+): Promise<HubTerminal> {
   const deadline = Date.now() + timeoutMs;
-  let sawDown = false;
+  let legacy = false;
+  let legacySawDown = false;
+  let lastStep = '';
   for (;;) {
-    if (Date.now() > deadline) return false;
+    if (Date.now() > deadline) return { kind: 'timeout' };
+    let statusData: any = null;
     try {
-      const res = await hubFetch(`${url}/health`, { signal: AbortSignal.timeout(5000) });
+      const res = await hubFetch(`${hub.url}/api/update/status`, {
+        headers: { authorization: `Bearer ${hub.token}` },
+        signal: AbortSignal.timeout(6000),
+      });
       if (res.ok) {
-        if (sawDown) return true;
-      } else {
-        sawDown = true;
+        const data = await res.json().catch(() => null);
+        if (data && typeof data === 'object' && 'current' in data) statusData = data;
+        else legacy = true;
+      } else if (res.status === 404) {
+        legacy = true;
       }
     } catch {
-      sawDown = true;
+      // 中枢切换容器瞬间不可达，继续等
     }
-    await sleep(3000);
+    if (statusData) {
+      lastHubStatus = { payload: statusData, fetchedAt: Date.now() };
+      const cur = statusData.current || {};
+      if (cur.step && cur.step !== lastStep) {
+        lastStep = cur.step;
+        onProgress(cur.step);
+      }
+      if (cur.phase === 'success' || cur.phase === 'failed') {
+        return { kind: 'status', status: statusData };
+      }
+    } else if (legacy) {
+      try {
+        const r = await hubFetch(`${hub.url}/health`, { signal: AbortSignal.timeout(5000) });
+        if (r.ok) {
+          if (legacySawDown) return { kind: 'legacy', state: await fetchHubState(hub) };
+        } else {
+          legacySawDown = true;
+        }
+      } catch {
+        legacySawDown = true;
+      }
+    }
+    await sleep(1500);
   }
 }
 
@@ -95,10 +143,78 @@ export async function hubUpdateRoutes(app: FastifyInstance) {
         headers: { authorization: `Bearer ${hub.token}` },
         signal: AbortSignal.timeout(15_000),
       });
-      if (!res.ok) return reply.code(502).send({ error: hubErrorMessage(res.status, await readErrorBody(res)) });
-      return reply.send(await res.json());
+      if (!res.ok) {
+        const body = await res.text();
+        // 中枢正在更新时会拦截普通接口（503 server-updating）：原样透传，前端据此显示进度
+        try {
+          const parsed = JSON.parse(body);
+          if ((parsed as any)?.code === 'server-updating') return reply.code(503).send(parsed);
+        } catch { /* 非 JSON */ }
+        return reply.code(502).send({ error: hubErrorMessage(res.status, body) });
+      }
+      const data = (await res.json()) as any;
+      if (data && typeof data === 'object' && data.current !== undefined) {
+        lastHubStatus = { payload: { ...data, identity: { currentVersion: data.currentVersion, commit: data.commit } }, fetchedAt: Date.now() };
+      }
+      return reply.send(data);
     } catch (e) {
       return reply.code(502).send({ error: `无法连接同步服务器: ${describeError(e)}` });
+    }
+  });
+
+  /**
+   * 中枢更新进度/结果代理。中枢不可达（切换容器中）时返回上次缓存的状态并标 reachable=false，
+   * 让网页/桌面端都能持续显示「服务器重启中」的进度而不是突然空白。
+   */
+  app.get('/api/sync/hub-update/status', { preHandler: requireAuth }, async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const hub = memberHub();
+    if (!hub) return reply.send({ configured: false, reachable: false, source: 'hub', current: null, lastSuccess: null, lastResult: null, busy: false });
+    try {
+      const res = await hubFetch(`${hub.url}/api/update/status`, {
+        headers: { authorization: `Bearer ${hub.token}` },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!res.ok) throw new Error(`中枢返回 ${res.status}`);
+      const data = (await res.json()) as any;
+      if (!data || typeof data !== 'object' || !('current' in data)) {
+        throw new Error('中枢版本过旧，不支持更新状态查询');
+      }
+      lastHubStatus = { payload: data, fetchedAt: Date.now() };
+      return reply.send({ ...data, configured: true, reachable: true, source: 'hub' });
+    } catch (e) {
+      const cached = lastHubStatus?.payload || null;
+      return reply.send({
+        ...(cached || {}),
+        configured: true,
+        reachable: false,
+        source: 'hub',
+        error: describeError(e),
+        cachedAt: lastHubStatus?.fetchedAt || 0,
+      });
+    }
+  });
+
+  /** 中枢可用版本列表（版本选择器） */
+  app.get('/api/sync/hub-update/versions', { preHandler: requireAuth }, async (_req, reply) => {
+    const hub = memberHub();
+    if (!hub) return reply.code(400).send({ error: '尚未绑定多端同步：请在「设置 → 多端同步」绑定服务器后再使用远程更新' });
+    try {
+      const res = await hubFetch(`${hub.url}/api/update/versions`, {
+        headers: { authorization: `Bearer ${hub.token}` },
+        signal: AbortSignal.timeout(60_000),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        return reply.code(res.status === 401 ? 502 : res.status).send({
+          error: res.status === 401
+            ? hubErrorMessage(401, String((body as any)?.error || ''))
+            : String((body as any)?.error || hubErrorMessage(res.status, '')),
+        });
+      }
+      return reply.send(body);
+    } catch (e) {
+      return reply.code(502).send({ error: `获取版本列表失败: ${describeError(e)}` });
     }
   });
 
@@ -147,13 +263,23 @@ export async function hubUpdateRoutes(app: FastifyInstance) {
     };
     let sawError = false;
     try {
+      const payload = (req.body && typeof req.body === 'object') ? req.body : {};
       const res = await hubFetch(`${hub.url}/api/update/apply`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${hub.token}` },
+        headers: { authorization: `Bearer ${hub.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
       if (!res.ok || !res.body) {
-        send('error', { error: hubErrorMessage(res.status, await readErrorBody(res)) });
+        const body = await res.text().catch(() => '');
+        try {
+          const parsed = JSON.parse(body);
+          if ((parsed as any)?.code === 'server-updating') {
+            send('error', { error: (parsed as any)?.error || '服务器正在更新', code: 'server-updating', update: (parsed as any)?.update });
+            return;
+          }
+        } catch { /* 非 JSON */ }
+        send('error', { error: hubErrorMessage(res.status, body) });
         return;
       }
       // 透传中枢 SSE（progress/done/error）；done 之后中枢结束响应、由 switcher 容器接管
@@ -163,24 +289,33 @@ export async function hubUpdateRoutes(app: FastifyInstance) {
       });
       if (sawError) return;
 
-      // 流正常结束（done）：本进程代渲染进程等中枢恢复，恢复后回传新版本 state
+      // 流正常结束（done）：代渲染进程轮询中枢更新终态（成功/失败/回滚），恢复后回传最新状态
       send('progress', { text: '服务重启中，等待同步服务器恢复…' });
-      const healthy = await waitHubHealthy(hub.url, 5 * 60_000);
-      if (!healthy) {
+      const terminal = await waitHubTerminal(hub, 5 * 60_000, (step) => send('progress', { text: step }));
+      if (terminal.kind === 'timeout') {
         send('timeout', {});
         return;
       }
-      let state: unknown = null;
-      try {
-        const st = await hubFetch(`${hub.url}/api/update/state`, {
-          headers: { authorization: `Bearer ${hub.token}` },
-          signal: AbortSignal.timeout(15_000),
-        });
-        if (st.ok) state = await st.json();
-      } catch {
-        /* 恢复后状态取不到也按成功处理 */
+      if (terminal.kind === 'legacy') {
+        send('recovered', { state: terminal.state });
+        return;
       }
-      send('recovered', { state });
+      const status = terminal.status;
+      const cur = status.current || {};
+      if (cur.phase === 'failed') {
+        const error = String(status.lastResult?.error || cur.error || '更新失败');
+        const suffix = (status.lastResult?.rolledBack || cur.rolledBack) ? '（已自动回滚到原版本）' : '';
+        send('error', { error: error + suffix, update: status });
+        return;
+      }
+      const state = {
+        currentVersion: status.identity?.currentVersion || status.currentVersion || '',
+        commit: status.identity?.commit || status.commit || '',
+        current: status.current,
+        lastSuccess: status.lastSuccess,
+        lastResult: status.lastResult,
+      };
+      send('recovered', { state, update: status });
     } catch (e) {
       send('error', { error: describeError(e) });
     } finally {
