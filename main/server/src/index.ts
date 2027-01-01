@@ -56,6 +56,8 @@ import { heartbeat } from './lib/events.js';
 import { ensureSystemFiles, flushDerivedRebuild, migrateLegacySystemFiles } from './pipeline/indexFile.js';
 import { queueMissingDerivedPages } from './pipeline/sourceLedger.js';
 import { autoRegisterCliConfig } from './lib/cliAutoRegister.js';
+import { registerUpdateGuard } from './lib/updateGuard.js';
+import { initUpdateRecovery, startUpdateRecovery } from './lib/updateRecovery.js';
 
 /**
  * 启动分段计时：累计值从进程启动（performance.timeOrigin）算起，与 desktop 主进程的
@@ -140,6 +142,7 @@ async function createApp(https?: { key: string; cert: string }): Promise<Fastify
     ...(https ? { https } : {}),
   });
 
+  registerUpdateGuard(app);
   await app.register(cookie);
   await app.register(jwt, { secret: ensureJwtSecret(), cookie: { cookieName: 'token', signed: false } });
   await app.register(multipart, {
@@ -295,6 +298,10 @@ async function main() {
   // CLI 零配置：本机地址+专用 token 登记到 ~/.engram/config.json（手动 login 过则不覆盖）
   autoRegisterCliConfig();
   markStartup('cli-config');
+  // 更新恢复：若上次更新在容器切换中被重启，先接管为 verifying 状态（保持拦截 + 进度页），
+  // 等 listen 后由 startUpdateRecovery 依据 switcher 结果或镜像身份结算成功/失败。
+  initUpdateRecovery();
+  markStartup('update-recovery');
 
   const app = await createApp();
   markStartup('create-app');
@@ -323,6 +330,7 @@ async function main() {
   markStartup('sync-role');
 
   await app.listen({ port: PORT, host: HOST });
+  startUpdateRecovery();
   markStartup('listen-ready');
   logServerReady();
   console.log(`Engram 已启动: http://localhost:${PORT}`);

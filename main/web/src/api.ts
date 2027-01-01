@@ -24,6 +24,11 @@ api.interceptors.response.use(
   (res) => res,
   (err) => {
     if (err.response?.status === 401) redirectToLogin();
+    // 服务器更新期间所有普通接口返回 503 code=server-updating：全局通知遮罩层立即切到进度页
+    const data = err.response?.data;
+    if (err.response?.status === 503 && data?.code === 'server-updating' && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('engram:server-updating', { detail: data }));
+    }
     return Promise.reject(err);
   }
 );
@@ -73,6 +78,14 @@ export async function ssePost(
   });
   if (!res.ok || !res.body) {
     const raw = await res.text().catch(() => '');
+    if (res.status === 503 && typeof window !== 'undefined') {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed?.code === 'server-updating') {
+          window.dispatchEvent(new CustomEvent('engram:server-updating', { detail: parsed }));
+        }
+      } catch { /* 非 JSON 错误体 */ }
+    }
     throw new SseRejectedError(res.status, errorDetail(raw));
   }
   const reader = res.body.getReader();

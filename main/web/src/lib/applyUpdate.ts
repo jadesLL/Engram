@@ -119,6 +119,8 @@ export interface ServerUpdateHandlers {
   onTimeout?: () => void;
   /** 覆盖默认的 location.reload()（测试或自定义壳用） */
   reload?: () => void;
+  /** 指定安装某个版本/镜像 tag（版本选择器）；不传则按更新通道 */
+  tag?: string;
 }
 
 /**
@@ -131,7 +133,7 @@ export async function applyServerUpdate(h: ServerUpdateHandlers = {}): Promise<A
   let streamEnded = false;
   let failed = '';
   try {
-    await ssePost('/api/update/apply', {}, {
+    await ssePost('/api/update/apply', h.tag ? { tag: h.tag } : {}, {
       onEvent: (event, data) => {
         if (event === 'progress' && data?.text) log(String(data.text));
         else if (event === 'done') log(String(data?.message || '更新流程已移交'));

@@ -128,8 +128,8 @@ import { api } from '../api';
 import { notify, pushToast } from '../lib/notify';
 import { hubCompatibilityView } from '../lib/hubCompatibility';
 import { runHubRemoteUpdate } from '../lib/hubUpdateAction';
-import { markServerUpdatePending } from '../lib/serverUpdateFeedback';
 import { useServerUpdateStore } from '../stores/serverUpdate';
+import { useServerUpdateStatusStore } from '../stores/serverUpdateStatus';
 import Icon from './Icon.vue';
 
 interface SourceUpdateState {
@@ -165,6 +165,8 @@ const hubBusy = ref(false);
 const hubLog = ref('');
 /** 服务器更新中：连接状态（侧栏胶囊 / 首页状态条）据此显示「服务器更新中」 */
 const serverUpdate = useServerUpdateStore();
+/** 服务器更新进度/结果：点击更新后立即进入全屏进度（服务端状态轮询） */
+const statusStore = useServerUpdateStatusStore();
 const { capabilities, load: loadCapabilities } = useRuntimeCapabilities();
 /**
  * 桌面端（App.vue 同款判定：有 wikiDesktop 桥就有融合标题栏）：入口渲染进标题栏 #win-titlebar-slot，
@@ -339,20 +341,6 @@ async function serverUpdatePrecheckForNotice(log: (line: string) => void): Promi
   }
 }
 
-/** 更新前落一条跨刷新标记：页面在新容器起来后自动刷新，刷新回来据此弹「更新成功」 */
-async function markPendingBeforeApply(): Promise<void> {
-  let fromVersion = String(updateStore.lastResult?.currentVersion || '');
-  let fromCommit = '';
-  try {
-    const { data } = await api.get('/api/update/state');
-    fromVersion = String(data?.currentVersion || fromVersion);
-    fromCommit = String(data?.commit || '');
-  } catch {
-    // 读不到提交号就只比版本号：版本没变同样能识别出「可能已回滚」
-  }
-  markServerUpdatePending({ fromVersion, fromCommit, source: 'notice' });
-}
-
 /**
  * 点一下就更新，不再二次确认（用户 2026-09-24 明确要求）：
  * 四种形态各自接手（源码重建重启 / 下载 exe 静默安装 / 服务端换镜像并重启 /
@@ -396,8 +384,8 @@ async function runUpdate() {
       notify.info(skipMessage.value);
       return;
     }
-    await markPendingBeforeApply();
     serverUpdate.begin({ target: 'local' });
+    statusStore.beginOptimistic({ target: 'local' });
     log('正在提交更新请求…');
     result = await applyServerUpdate({
       log,
@@ -422,6 +410,8 @@ async function runUpdate() {
   applyPhase.value = 'error';
   applyError.value = friendlyApplyError(result.error);
   serverUpdate.finish();
+  statusStore.clearOptimistic();
+  statusStore.refreshSoon(100);
   log(applyError.value);
 }
 

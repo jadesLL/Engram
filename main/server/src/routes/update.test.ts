@@ -244,3 +244,105 @@ test('同步成员令牌（lsync_）可调更新执行面 state/check/apply，co
   const revoked = await app.inject({ method: 'GET', url: '/api/update/state', headers });
   assert.equal(revoked.statusCode, 401);
 });
+
+test('GET /api/update/status 公开可读（拦截页未登录也能轮询进度），含上次成功/结果', async () => {
+  const stateModule = await import('../lib/updateState.js');
+  stateModule.reloadUpdateState();
+  const job = stateModule.beginUpdateJob({ fromVersion: '1.5.28', fromCommit: 'aaa1111', targetTag: '1.5.29', targetVersion: '1.5.29' });
+  stateModule.patchUpdateJob({ phase: 'pulling', percent: 42, step: '正在拉取镜像 42%' });
+
+  const during = await app.inject({ method: 'GET', url: '/api/update/status' });
+  assert.equal(during.statusCode, 200);
+  const d = during.json();
+  assert.equal(d.busy, true);
+  assert.equal(d.current.jobId, job.jobId);
+  assert.equal(d.current.percent, 42);
+  assert.equal(d.current.targetVersion, '1.5.29');
+  assert.equal(typeof d.identity.currentVersion, 'string');
+
+  stateModule.finishUpdateJob({ ok: true, toVersion: '1.5.29', toCommit: 'bbb2222' });
+  const after = await app.inject({ method: 'GET', url: '/api/update/status' });
+  const a = after.json();
+  assert.equal(a.busy, false);
+  assert.equal(a.current.phase, 'success');
+  assert.equal(a.lastSuccess.toVersion, '1.5.29');
+  assert.equal(a.lastSuccess.toCommit, 'bbb2222');
+  assert.equal(a.lastResult.ok, true);
+
+  // state 接口同步带出历史字段
+  const stateRes = await app.inject({
+    method: 'GET',
+    url: '/api/update/state',
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(stateRes.json().lastSuccess.toVersion, '1.5.29');
+  assert.equal(stateRes.json().lastResult.ok, true);
+});
+
+test('GET /api/update/versions 未配置更新源时返回 configured=false', async () => {
+  fs.rmSync(path.join(temp, '.env'), { force: true });
+  const res = await app.inject({
+    method: 'GET',
+    url: '/api/update/versions',
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(res.statusCode, 200);
+  const data = res.json();
+  assert.equal(data.configured, false);
+  assert.deepEqual(data.versions, []);
+});
+
+test('GET /api/update/versions 从 Releases 列表生成可读版本（倒序 + 当前/最新标记）', async () => {
+  const prev = process.env.ENGRAM_APP_VERSION;
+  process.env.ENGRAM_APP_VERSION = '1.5.28';
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url.includes('/releases?')) {
+      return new Response(JSON.stringify([
+        { tag_name: 'v1.5.27', name: '旧版', body: '- 旧', published_at: '2026-11-01T00:00:00Z' },
+        { tag_name: 'v1.5.29', name: '新版', body: '- 新功能', published_at: '2026-12-30T00:00:00Z' },
+        { tag_name: 'v1.5.28', name: '当前', body: '- 当前', published_at: '2026-12-01T00:00:00Z' },
+        { tag_name: 'v1.6.0-rc1', name: '候选', body: '- rc', published_at: '2026-12-31T00:00:00Z', prerelease: true },
+      ]), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  try {
+    await app.inject({
+      method: 'PUT',
+      url: '/api/update/config',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { giteaUrl: 'https://gitea.xxx.com', giteaRepo: 'example/Engram' },
+    });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/update/versions',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(res.statusCode, 200);
+    const data = res.json();
+    assert.equal(data.configured, true);
+    assert.equal(data.currentVersion, '1.5.28');
+    assert.ok(Array.isArray(data.versions));
+    assert.equal(data.versions.length, 4);
+    // 按语义版本倒序（1.6.0-rc1 解析为 1.6.0 排最前）
+    assert.equal(data.versions[0].version, '1.6.0');
+    assert.equal(data.versions[0].prerelease, true);
+    // 最新稳定版排除预发布
+    assert.equal(data.latestVersion, '1.5.29');
+    const latest = data.versions.find((v: any) => v.version === '1.5.29');
+    assert.equal(latest.isLatest, true);
+    assert.equal(latest.imageTag, '1.5.29');
+    assert.equal(latest.name, '新版');
+    const current = data.versions.find((v: any) => v.version === '1.5.28');
+    assert.equal(current.isCurrent, true);
+    assert.equal(data.versions.find((v: any) => v.version === '1.5.27').isCurrent, false);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prev === undefined) delete process.env.ENGRAM_APP_VERSION;
+    else process.env.ENGRAM_APP_VERSION = prev;
+    fs.rmSync(path.join(temp, '.env'), { force: true });
+  }
+});
+

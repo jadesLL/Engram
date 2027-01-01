@@ -47,6 +47,14 @@
               <span class="value-label">{{ hubLatest.label }}</span>
               <span class="value-text">{{ hubLatest.value }}</span>
             </li>
+            <li class="value-row">
+              <span class="value-label">上次更新成功</span>
+              <span class="value-text" :class="{ 'is-muted': !hubLastSuccessText }">{{ hubLastSuccessText }}</span>
+            </li>
+            <li v-if="hubLastFailedText" class="value-row">
+              <span class="value-label">上次更新失败</span>
+              <span class="value-text tone-danger" :title="hubLastFailedTitle">{{ hubLastFailedText }}</span>
+            </li>
           </ul>
           <p v-if="hubCompat?.attention" class="setting-note" :class="hubCompat.tone === 'danger' ? 'tone-danger' : 'tone-warn'">
             {{ hubCompat.summary }}
@@ -60,7 +68,7 @@
               <span v-if="hubCheckResult" class="setting-value" :class="serverCheckTone(hubCheckResult)">
                 {{ hubCheckLabel }}
               </span>
-              <button class="btn" type="button" :disabled="hubChecking" @click="doHubCheck">
+              <button class="btn" type="button" :disabled="hubChecking || statusStore.active" @click="doHubCheck">
                 <AppSpinner v-if="hubChecking" :size="11" />
                 <template v-else>检查更新</template>
               </button>
@@ -69,17 +77,31 @@
           <p v-if="hubCheckError" class="setting-message err">{{ hubCheckError }}</p>
           <p v-else-if="hubCheckResult?.warning" class="setting-message warn">{{ hubCheckResult.warning }}</p>
 
+          <!-- 可用版本：按版本号 + 日期选择，替代只看一串哈希/通道 -->
+          <UpdateVersionList
+            :versions="hubVersionsInfo.versions"
+            :current-version="hubState?.currentVersion || hubVersionsInfo.currentVersion || ''"
+            :loading="hubVersionsLoading"
+            :error="hubVersionsError"
+            :busy="hubUpdating || statusStore.active"
+            :empty-text="hubVersionsEmptyText"
+            @install="confirmHubInstallVersion"
+            @refresh="loadHubVersions"
+          />
+
           <div class="setting-row">
             <div class="setting-copy">
               <strong>立即更新</strong>
               <span>拉取最新镜像重建容器（中断 1–3 分钟，数据保留）。</span>
             </div>
             <div class="setting-actions">
-              <button class="btn primary" type="button" :disabled="hubUpdating || !hubState?.supported || hubState?.busy" @click="confirmHubApply">
+              <button class="btn primary" type="button" :disabled="hubUpdating || !hubState?.supported || hubState?.busy || statusStore.active" @click="confirmHubApply">
                 立即更新
               </button>
             </div>
           </div>
+
+          <ServerUpdateProgress />
 
           <p v-if="hubState && !hubState.supported" class="setting-note tone-warn">
             服务器未挂载 Docker socket：在 engram 服务的 volumes 加
@@ -129,6 +151,14 @@
             <span class="value-label">{{ serverLatest.label }}</span>
             <span class="value-text">{{ serverLatest.value }}</span>
           </li>
+          <li class="value-row">
+            <span class="value-label">上次更新成功</span>
+            <span class="value-text" :class="{ 'is-muted': !lastSuccessText }">{{ lastSuccessText }}</span>
+          </li>
+          <li v-if="lastFailedText" class="value-row">
+            <span class="value-label">上次更新失败</span>
+            <span class="value-text tone-danger" :title="lastFailedTitle">{{ lastFailedText }}</span>
+          </li>
         </ul>
 
         <div class="setting-row">
@@ -158,7 +188,7 @@
             <span v-if="checkResult" class="setting-value" :class="serverCheckTone(checkResult)">
               {{ serverCheckText }}
             </span>
-            <button class="btn" type="button" :disabled="checking" @click="doCheck">
+            <button class="btn" type="button" :disabled="checking || statusStore.active" @click="doCheck">
               <AppSpinner v-if="checking" :size="11" />
               <template v-else>检查更新</template>
             </button>
@@ -178,17 +208,31 @@
           </div>
         </div>
 
+        <!-- 可用版本：按版本号 + 日期选择安装，不再只给一串哈希/通道下拉 -->
+        <UpdateVersionList
+          :versions="versionsInfo.versions"
+          :current-version="state.currentVersion"
+          :loading="versionsLoading"
+          :error="versionsError"
+          :busy="updating || statusStore.active"
+          :empty-text="versionsEmptyText"
+          @install="confirmInstallVersion"
+          @refresh="loadVersions"
+        />
+
         <div class="setting-row">
           <div class="setting-copy">
             <strong>立即更新</strong>
             <span>拉取最新镜像重建容器（中断 1–3 分钟，数据保留）。</span>
           </div>
-          <button class="btn primary" type="button" :disabled="updating || !state.supported" @click="confirmApply">
+          <button class="btn primary" type="button" :disabled="updating || !state.supported || statusStore.active" @click="confirmApply">
             立即更新
           </button>
         </div>
 
-        <!-- 更新进度日志 -->
+        <ServerUpdateProgress />
+
+        <!-- 更新进度日志（预检等本地日志；真实进度见上方进度条与全屏进度页） -->
         <div v-if="updateLog.length" class="update-log">
           <div v-for="(line, i) in updateLog" :key="i" class="log-line">{{ line }}</div>
           <div v-if="updating" class="log-line pending">
@@ -646,6 +690,8 @@ import { confirmDialog } from '../../lib/confirm';
 import { notify } from '../../lib/notify';
 import { formatSourceCheckLabel, type GitIdentity } from '../../lib/buildLabel';
 import { releaseNoteSections } from '../../lib/releaseNotes';
+import UpdateVersionList from './UpdateVersionList.vue';
+import ServerUpdateProgress from './ServerUpdateProgress.vue';
 // 仓库地址解析与安卓端「安卓端更新」分组共用一份（lib/repoSourceUrl.ts），避免两处慢慢跑偏
 import { parseRepoUrl } from '../../lib/repoSourceUrl';
 // 自动更新状态槽的纯展示逻辑（文案/色调/进度宽度，且保证任何阶段都有文字），单测在 lib/updatePanelState.test.ts
@@ -672,10 +718,11 @@ import {
   serverUpdatePrecheck,
   type UpdateSourceCfg,
 } from '../../lib/applyUpdate';
-import { markServerUpdatePending, shortCommit } from '../../lib/serverUpdateFeedback';
 import { hubCompatibilityView } from '../../lib/hubCompatibility';
 import { runHubRemoteUpdate } from '../../lib/hubUpdateAction';
+import { formatUpdateTime, shortUpdateCommit, versionIdentityText, type AvailableVersionItem } from '../../lib/serverUpdateStatus';
 import { useServerUpdateStore } from '../../stores/serverUpdate';
+import { useServerUpdateStatusStore } from '../../stores/serverUpdateStatus';
 import { useUpdateStore } from '../../stores/update';
 
 interface UpdateStateInfo {
@@ -694,6 +741,10 @@ interface UpdateStateInfo {
   busy: boolean;
   containerName: string;
   currentImage: string;
+  /** 服务端持久化的更新历史（上次成功时间 / 上次结果） */
+  current?: any;
+  lastSuccess?: any;
+  lastResult?: any;
 }
 
 interface ConfigInfo {
@@ -754,12 +805,14 @@ const updateLog = ref<string[]>([]);
  * 设置页同步摘要）据此统一显示「服务器更新中」，而不是过期的「已连接」或红色「连接中断」。
  */
 const serverUpdate = useServerUpdateStore();
+/** 服务器更新进度/结果/历史（全站同源；全屏遮罩与这里共用） */
+const statusStore = useServerUpdateStatusStore();
 /** 全局更新结果：设置页手动检查后同步给状态总览与首页更新入口 */
 const updateStore = useUpdateStore();
 
 /** 版本 + 提交号的可读后缀：版本号仅随发版变化，提交号才说明「构建到哪一次」 */
 function identityText(version: string, commit: string): string {
-  const commitPart = commit ? ' · ' + shortCommit(commit) : '';
+  const commitPart = commit ? ' · ' + shortUpdateCommit(commit) : '';
   return version ? '（v' + version + commitPart + '）' : '';
 }
 
@@ -930,12 +983,112 @@ const hubUpdating = ref(false);
 const hubTimeout = ref(false);
 const hubLog = ref<string[]>([]);
 
+// ---- 可用版本（版本选择器：按版本号 + 发布日期展示，可选具体版本安装）----
+interface VersionsInfo {
+  configured: boolean;
+  currentVersion: string;
+  commit: string;
+  imageTag: string;
+  latestVersion: string | null;
+  versions: AvailableVersionItem[];
+  error?: string;
+}
+function emptyVersionsInfo(): VersionsInfo {
+  return { configured: true, currentVersion: '', commit: '', imageTag: '', latestVersion: null, versions: [] };
+}
+const versionsInfo = ref<VersionsInfo>(emptyVersionsInfo());
+const versionsLoading = ref(false);
+const versionsError = ref('');
+const versionsEmptyText = computed(() => (
+  versionsInfo.value.configured
+    ? ''
+    : '尚未配置更新源：请先在下方「更新源配置」填写远端仓库地址。'
+));
+async function loadVersions() {
+  if (!state.value.supported || state.value.desktop) return;
+  versionsLoading.value = true;
+  versionsError.value = '';
+  try {
+    const { data } = await api.get('/api/update/versions');
+    versionsInfo.value = {
+      ...emptyVersionsInfo(),
+      ...data,
+      versions: Array.isArray(data?.versions) ? data.versions : [],
+    };
+    if (data?.error) versionsError.value = String(data.error);
+  } catch (e: any) {
+    versionsError.value = e.response?.data?.error || e?.message || '获取版本列表失败';
+  } finally {
+    versionsLoading.value = false;
+  }
+}
+const hubVersionsInfo = ref<VersionsInfo>(emptyVersionsInfo());
+const hubVersionsLoading = ref(false);
+const hubVersionsError = ref('');
+const hubVersionsEmptyText = computed(() => (
+  hubVersionsInfo.value.configured
+    ? ''
+    : '同步服务器尚未配置更新源：请先在服务器端「更新源配置」填写远端仓库地址。'
+));
+async function loadHubVersions() {
+  if (!syncHubUrl.value) return;
+  hubVersionsLoading.value = true;
+  hubVersionsError.value = '';
+  try {
+    const { data } = await api.get('/api/sync/hub-update/versions');
+    hubVersionsInfo.value = {
+      ...emptyVersionsInfo(),
+      ...data,
+      versions: Array.isArray(data?.versions) ? data.versions : [],
+    };
+    if (data?.error) hubVersionsError.value = String(data.error);
+  } catch (e: any) {
+    hubVersionsError.value = e.response?.data?.error || e?.message || '获取版本列表失败';
+  } finally {
+    hubVersionsLoading.value = false;
+  }
+}
+
+/** 上次更新成功时间/结果：优先实时状态轮询，退回 state/hubState 加载快照 */
+function successHistoryText(s: any): string {
+  if (!s || !s.at) return '暂无记录（安装后尚未通过本页更新过）';
+  const time = formatUpdateTime(s.at);
+  const from = versionIdentityText(s.fromVersion, s.fromCommit);
+  const to = versionIdentityText(s.toVersion, s.toCommit);
+  const changed = Boolean(
+    (s.fromVersion || s.fromCommit)
+    && (s.toVersion || s.toCommit)
+    && (s.fromVersion !== s.toVersion || s.fromCommit !== s.toCommit),
+  );
+  if (changed) return `${time}（${from} → ${to}）`;
+  if (to !== '—') return `${time}（${to}）`;
+  return time;
+}
+function failedHistoryText(r: any): string {
+  if (!r || r.ok) return '';
+  const time = formatUpdateTime(r.at);
+  const err = String(r.error || '更新失败');
+  const short = err.length > 90 ? `${err.slice(0, 90)}…` : err;
+  return `${time} · ${short}${r.rolledBack ? '（已自动回滚）' : ''}`;
+}
+function failedHistoryTitle(r: any): string {
+  if (!r || r.ok) return '';
+  const err = String(r.error || '更新失败');
+  return `${formatUpdateTime(r.at)} · ${err}${r.rolledBack ? '（已自动回滚到原版本）' : ''}`;
+}
+const lastSuccessText = computed(() => successHistoryText(statusStore.lastSuccess || state.value.lastSuccess));
+const lastFailedText = computed(() => failedHistoryText(statusStore.lastResult || state.value.lastResult));
+const lastFailedTitle = computed(() => failedHistoryTitle(statusStore.lastResult || state.value.lastResult));
+const hubLastSuccessText = computed(() => successHistoryText(statusStore.lastSuccess || hubState.value?.lastSuccess));
+const hubLastFailedText = computed(() => failedHistoryText(statusStore.lastResult || hubState.value?.lastResult));
+const hubLastFailedTitle = computed(() => failedHistoryTitle(statusStore.lastResult || hubState.value?.lastResult));
+
 /*
  * 分组状态徽标（「强调分组」）：把「这个组要不要动手」写在标题行上。
  * 检查过才知道的（hasUpdate）只在已有检查结果时提示，没检查过就不虚报「已是最新」。
  */
 const serverBadge = computed<{ text: string; tone: 'ok' | 'warn' | 'muted' | 'accent' | 'danger' }>(() => {
-  if (updating.value || hubUpdating.value) return { text: '更新中', tone: 'accent' };
+  if (updating.value || hubUpdating.value || statusStore.active) return { text: '更新中', tone: 'accent' };
   if (healthTimeout.value || hubTimeout.value) return { text: '更新超时', tone: 'danger' };
   if (checkError.value || hubCheckError.value) return { text: '检查失败', tone: 'danger' };
   const results = [hubCheckResult.value, checkResult.value].filter(Boolean);
@@ -971,7 +1124,7 @@ async function loadSync() {
     syncStatus.value = null;
   }
   if (!syncHubUrl.value) return;
-  await loadHubState();
+  await Promise.all([loadHubState(), loadHubVersions()]);
 }
 
 async function loadHubState() {
@@ -980,6 +1133,11 @@ async function loadHubState() {
     const { data } = await api.get('/api/sync/hub-update/state');
     hubState.value = data;
   } catch (e: any) {
+    // 中枢正在更新时普通接口会返回 503 server-updating：保留上次快照，进度由状态轮询展示
+    if (e.response?.status === 503 && e.response?.data?.code === 'server-updating') {
+      hubStateError.value = '';
+      return;
+    }
     hubState.value = null;
     hubStateError.value = e.response?.data?.error || '无法获取服务器更新状态';
   }
@@ -1015,6 +1173,31 @@ async function confirmHubApply() {
   if (result.ok && !result.skipped && !result.sourcePending && !result.cancelled) {
     hubCheckResult.value = null;
   }
+  // 更新结束（成功/失败/回滚）后刷新概览与版本列表（成功时版本已变）
+  void loadHubState();
+  void loadHubVersions();
+}
+
+/** 选择某个具体版本安装到同步中枢（版本选择器入口；跳过「已是最新」预检） */
+async function confirmHubInstallVersion(item: AvailableVersionItem) {
+  if (hubUpdating.value || statusStore.active) return;
+  hubUpdating.value = true;
+  hubTimeout.value = false;
+  hubLog.value = [];
+  const result = await runHubRemoteUpdate({
+    hubHost: syncHubHost.value,
+    currentState: hubState.value,
+    tag: item.imageTag,
+    skipPrecheck: true,
+    log: (line) => hubLog.value.push(line),
+    onCheck: (data) => { hubCheckResult.value = data; },
+    onState: (st) => { hubState.value = st; },
+  });
+  hubUpdating.value = false;
+  if (result.timeout) hubTimeout.value = true;
+  if (result.ok && !result.cancelled) hubCheckResult.value = null;
+  void loadHubState();
+  void loadHubVersions();
 }
 
 // 设置分区激活态：本面板随大类切换只做 v-show（不卸载），但可能在隐藏期间被别的入口改过状态，
@@ -1026,7 +1209,25 @@ watch(
   () => props.active,
   (now) => {
     if (!now) return;
-    loadSync();
+    void loadSync();
+    // 切入本大类时拉一次可用版本列表（本地服务器 / 中枢分别按环境）
+    if (!state.value.desktop && state.value.supported) void loadVersions();
+    else if (syncHubUrl.value) void loadHubVersions();
+  }
+);
+// 更新任务结束（成功/失败/回滚）后刷新概览与版本列表；成功时页面通常会刷新，
+// 失败/回滚（不刷新页面）时这里保证版本与历史立刻更新。
+watch(
+  () => statusStore.active,
+  (now, prev) => {
+    if (!prev || now) return;
+    if (statusStore.target === 'hub') {
+      void loadHubState();
+      void loadHubVersions();
+    } else if (state.value.supported && !state.value.desktop) {
+      void load();
+      void loadVersions();
+    }
   }
 );
 
@@ -1049,7 +1250,7 @@ const updateSourceCfg = computed<UpdateSourceCfg>(() => ({
 const serverVersionText = computed(() => {
   const current = state.value.currentVersion;
   if (!current) return '—';
-  const commit = state.value.commit ? ' · ' + shortCommit(state.value.commit) : '';
+  const commit = state.value.commit ? ' · ' + shortUpdateCommit(state.value.commit) : '';
   return 'v' + current + commit;
 });
 
@@ -1258,13 +1459,9 @@ async function confirmApply() {
     notify.info(message);
     return;
   }
-  // ② 落一条跨刷新标记：页面在新容器起来后自动刷新，刷新回来据此弹「更新成功」
-  markServerUpdatePending({
-    fromVersion: state.value.currentVersion,
-    fromCommit: state.value.commit,
-    source: 'settings',
-  });
+  // ② 进入全屏进度与状态轮询（服务端把任务落盘；成功后刷新回来会显示明确结果）
   serverUpdate.begin({ target: 'local' });
+  statusStore.beginOptimistic({ target: 'local', targetTag: form.imageTag || state.value.imageTag || 'latest' });
   // 更新流程本体在 lib/applyUpdate.ts（与首页更新图标展开的面板共用一份实现）：
   // SSE 执行 → 等旧容器下线 → 等新容器 /health 恢复 → 自动刷新页面
   const r = await applyServerUpdate({
@@ -1276,10 +1473,50 @@ async function confirmApply() {
     updating.value = false;
     healthWaiting.value = false;
     serverUpdate.finish();
+    statusStore.clearOptimistic();
+    statusStore.refreshSoon(100);
     // 超时由 healthTimeout 单独给提示；其余失败把原因写进日志
     if (!r.timeout) updateLog.value.push(friendlyApplyError(r.error));
   }
   // r.ok：applyServerUpdate 已等到服务恢复并刷新页面，这里不用再改状态
+}
+
+/** 选择某个具体版本安装到本机服务器（版本选择器入口；跳过「已是最新」预检） */
+async function confirmInstallVersion(item: AvailableVersionItem) {
+  if (updating.value || statusStore.active) return;
+  const targetVersion = item.version || item.tag.replace(/^v/i, '');
+  const ok = await confirmDialog({
+    title: '切换服务器版本',
+    message: `将把服务器从 v${state.value.currentVersion} 切换到 v${targetVersion}：拉取对应镜像并重建容器，服务中断约 1–3 分钟（数据不受影响）。更新失败会自动回滚原版本。继续？`,
+    confirmText: '开始切换',
+  });
+  if (!ok) return;
+  updating.value = true;
+  healthWaiting.value = false;
+  healthTimeout.value = false;
+  updateLog.value = [];
+  const log = (line: string) => updateLog.value.push(line);
+  log(`正在切换到 v${targetVersion}…`);
+  serverUpdate.begin({ target: 'local' });
+  statusStore.beginOptimistic({
+    target: 'local',
+    targetTag: item.imageTag,
+    targetVersion,
+  });
+  const r = await applyServerUpdate({
+    tag: item.imageTag,
+    log,
+    onWaiting: () => { healthWaiting.value = true; },
+    onTimeout: () => { healthTimeout.value = true; },
+  });
+  if (!r.ok) {
+    updating.value = false;
+    healthWaiting.value = false;
+    serverUpdate.finish();
+    statusStore.clearOptimistic();
+    statusStore.refreshSoon(100);
+    if (!r.timeout) updateLog.value.push(friendlyApplyError(r.error));
+  }
 }
 
 async function doDesktopCheck() {
@@ -1536,8 +1773,10 @@ function fmtSize(bytes: number): string {
 }
 
 onMounted(() => {
-  load();
-  loadSync();
+  void load().then(() => {
+    if (state.value.supported && !state.value.desktop) void loadVersions();
+  });
+  void loadSync();
   const wd = wikiDesktop();
   if (wd?.getDesktopEnv) {
     wd.getDesktopEnv()

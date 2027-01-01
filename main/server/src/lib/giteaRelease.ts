@@ -39,6 +39,78 @@ function normalizeVersion(tag: string): string | null {
   return m ? m[1] : null;
 }
 
+/** Release 列表条目：版本选择器用（版本号 + 发布日期 + 说明摘要） */
+export interface RepoReleaseListItem {
+  tag: string;
+  version: string | null;
+  /** 去掉 v 前缀后的镜像 tag（release.yml 推的是 $IMAGE:<version>） */
+  imageTag: string;
+  name: string;
+  publishedAt: string;
+  notes: string;
+  prerelease: boolean;
+  draft: boolean;
+}
+
+/** Release 列表 API 地址（版本选择器用；按发布时间倒序由仓库返回） */
+export function releasesUrl(giteaUrl: string, repo: string, limit = 40): string {
+  return `${giteaUrl.replace(/\/+$/, '')}/api/v1/repos/${repo}/releases?limit=${Math.max(1, Math.min(100, limit))}`;
+}
+
+/** 解析 Releases 列表响应；404 返回空数组，其它错误抛出可读原因 */
+export function parseReleasesResponse(status: number, body: string): RepoReleaseListItem[] {
+  if (status === 404) return [];
+  if (status < 200 || status >= 300) {
+    let detail = '';
+    try {
+      detail = (JSON.parse(body) as { message?: string }).message || '';
+    } catch {
+      /* body 非 JSON */
+    }
+    throw new Error(`仓库 API ${status}${detail ? `: ${detail}` : ''}`);
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    throw new Error('仓库 Releases 响应不是合法 JSON');
+  }
+  const rows = Array.isArray(data) ? data : [];
+  return rows
+    .map((row: any): RepoReleaseListItem => {
+      const tag = String(row?.tag_name || '').trim();
+      const version = tag ? normalizeVersion(tag) : null;
+      return {
+        tag,
+        version,
+        imageTag: version || '',
+        name: String(row?.name || '').trim(),
+        publishedAt: String(row?.published_at || row?.created_at || ''),
+        notes: typeof row?.body === 'string' ? row.body.slice(0, 16_000) : '',
+        prerelease: Boolean(row?.prerelease),
+        draft: Boolean(row?.draft),
+      };
+    })
+    .filter((row) => row.tag && row.version)
+    .sort((a, b) => compareSemverDesc(a.version || '', b.version || ''));
+}
+
+/** 版本号倒序比较（1.10.0 > 1.9.0）；相同版本再按发布时间倒序 */
+export function compareSemverDesc(a: string, b: string): number {
+  const parse = (v: string) => v.replace(/^v/i, '').split('.').map((seg) => {
+    const m = seg.match(/\d+/);
+    return m ? Number(m[0]) : 0;
+  });
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const d = (pb[i] ?? 0) - (pa[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
 /** 最新 Release 的 API 地址（直连与宿主机网络探针共用） */
 export function latestReleaseUrl(giteaUrl: string, repo: string): string {
   return `${giteaUrl.replace(/\/+$/, '')}/api/v1/repos/${repo}/releases/latest`;
