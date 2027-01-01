@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 import { api } from '../api';
 import { useSyncStore } from './sync';
+
 import { useRuntimeCapabilities } from '../lib/capabilities';
 import {
   isActiveServerUpdatePhase,
@@ -213,6 +214,14 @@ export const useServerUpdateStatusStore = defineStore('serverUpdateStatus', () =
       const url = t === 'local' ? '/api/update/status' : '/api/sync/hub-update/status';
       const { data } = await api.get(url);
       ingest(data as ServerUpdateStatusPayload);
+      // 若服务端已随 hub-update/status 重探到最新中枢身份（例如别端发起了中枢更新），
+      // 这里发现与本端 sync/status 缓存不一致就顺手刷新共享 sync store，清掉标题栏与横幅里的过期提示。
+      const freshHub = (data as any)?.hubInfo;
+      if (t === 'hub' && freshHub && sync.status) {
+        const cachedCommit = sync.status.hub?.commit || '';
+        const freshCommit = freshHub.commit || '';
+        if (freshCommit && freshCommit !== cachedCommit) void sync.refresh();
+      }
     } catch {
       // 服务端重启瞬间不可达：保留最近一次进行中的进度，标记不可达让界面显示「重启中」
       const cur = payload.value?.current;

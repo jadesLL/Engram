@@ -125,7 +125,7 @@ import {
   type ApplyResult,
 } from '../lib/applyUpdate';
 import { api } from '../api';
-import { notify, pushToast } from '../lib/notify';
+import { dismissToast, notify, pushToast } from '../lib/notify';
 import { hubCompatibilityView } from '../lib/hubCompatibility';
 import { runHubRemoteUpdate } from '../lib/hubUpdateAction';
 import { useServerUpdateStore } from '../stores/serverUpdate';
@@ -623,8 +623,20 @@ async function runHubUpdate() {
  * 本机自动更新完成后重启页面，若中枢仍停在旧版本，这里会提醒一次并给出直达入口。
  */
 const HUB_PROMPT_STORAGE_PREFIX = 'engram:hubUpdatePrompted:';
+let hubPromptToastId: number | null = null;
+function closeHubPromptToast(): void {
+  if (hubPromptToastId !== null) {
+    dismissToast(hubPromptToastId);
+    hubPromptToastId = null;
+  }
+}
 watch(hubCompat, (view) => {
-  if (!view?.needsHubUpdate) return;
+  if (!view?.needsHubUpdate) {
+    // 一旦确认中枢已不再落后（例如刚远程更新完、刷新到了最新身份），立刻收起还挂着的「需要更新」提示，
+    // 不再让它在右上角继续显示 9 秒误导用户（用户 2027-01-01 反馈「更新完了进来还显示要更新」）。
+    closeHubPromptToast();
+    return;
+  }
   const hub = sync.status?.hub;
   if (!hub) return;
   const key = `${HUB_PROMPT_STORAGE_PREFIX}${hub.version || ''}:${hub.commit || ''}:${hub.protocol || 1}`;
@@ -634,7 +646,8 @@ watch(hubCompat, (view) => {
   } catch {
     return; // 浏览器禁用 localStorage 时不反复打扰
   }
-  pushToast({
+  closeHubPromptToast();
+  hubPromptToastId = pushToast({
     kind: 'info',
     title: '同步中枢需要更新',
     text: view.detail,
@@ -684,6 +697,7 @@ onUnmounted(() => {
   document.removeEventListener('pointerdown', onPointerDown);
   document.removeEventListener('keydown', onKeyDown);
   sync.unsubscribe();
+  closeHubPromptToast();
   if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
   offSourceState?.();
   offAutoState?.();

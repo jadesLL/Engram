@@ -4,6 +4,7 @@ import { serverUpdatePrecheck } from './applyUpdate';
 import { notify } from './notify';
 import { useServerUpdateStore } from '../stores/serverUpdate';
 import { useServerUpdateStatusStore } from '../stores/serverUpdateStatus';
+import { useSyncStore } from '../stores/sync';
 
 /**
  * 成员端一键更新同步中枢：设置页「服务器更新」、多端同步横幅、首页更新面板共用这一份流程。
@@ -44,6 +45,20 @@ function identityText(version: string, commit: string): string {
   return version ? `（v${version}${commitPart}）` : '';
 }
 
+/**
+ * 中枢远程更新流程结束/预检为最新时，立即刷新共享 `sync` store（`sync/status`）。
+ * 服务端已同步重探过 hub-info，这里连刷两次把 `refresh` 内部的 in-flight 合并队列也跑完，
+ * 确保「中枢落后/版本不一致」横幅与图标提示马上消失，而不是等 30 秒轮询。
+ */
+async function refreshSharedSyncStatus(syncStore: ReturnType<typeof useSyncStore>): Promise<void> {
+  try {
+    await syncStore.refresh();
+    await syncStore.refresh();
+  } catch {
+    /* 本地状态拉取失败不影响更新结果提示 */
+  }
+}
+
 export async function runHubRemoteUpdate(opts: HubUpdateOptions): Promise<HubUpdateResult> {
   const log = opts.log || (() => {});
   const tag = String(opts.tag || '').trim();
@@ -60,6 +75,7 @@ export async function runHubRemoteUpdate(opts: HubUpdateOptions): Promise<HubUpd
   }
   const serverUpdate = useServerUpdateStore();
   const statusStore = useServerUpdateStatusStore();
+  const syncStore = useSyncStore();
   if (!opts.skipPrecheck) {
     log('正在确认同步服务器是否已是最新版本…');
     try {
@@ -72,6 +88,7 @@ export async function runHubRemoteUpdate(opts: HubUpdateOptions): Promise<HubUpd
           String(data.currentVersion || opts.currentState?.currentVersion || ''),
           String(data.commit || opts.currentState?.commit || ''),
         ) + '，无需重复更新');
+        await refreshSharedSyncStatus(syncStore);
         return { ok: true, skipped: true, state: opts.currentState };
       }
       if (pre.state === 'source-pending') {
@@ -154,5 +171,7 @@ export async function runHubRemoteUpdate(opts: HubUpdateOptions): Promise<HubUpd
     const error = e?.message || '连接中断';
     log(`连接中断: ${error}`);
     return { ok: false, error };
+  } finally {
+    await refreshSharedSyncStatus(syncStore);
   }
 }

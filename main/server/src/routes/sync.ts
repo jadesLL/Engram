@@ -64,6 +64,7 @@ import {
 } from '../sync/sessions.js';
 import { distilledSourcePaths } from '../pipeline/sourceLedger.js';
 import { configure, configureDualStack, configureLinkPreferLan, currentRole, reconcileNow, status } from '../sync/index.js';
+import { refreshHubInfoForStatus } from '../sync/client.js';
 import { pairingLink, parsePairingLink } from '../sync/pairing.js';
 import { deviceLabel } from '../sync/deviceLabel.js';
 import { updateSourceForSync } from '../lib/updateConfig.js';
@@ -308,7 +309,14 @@ export async function syncRoutes(app: FastifyInstance) {
   // ---------- 管理面（owner）：逐路由声明 requireAuth ----------
   // 注意不用 addHook：同一插件内多个 addHook 会叠加作用于全部路由
 
-  app.get('/api/sync/status', { preHandler: requireAuth }, async () => status());
+  app.get('/api/sync/status', { preHandler: requireAuth }, async () => {
+    // 成员端：返回中枢身份前先用非强制短超时重探（15s 节流合并；SSE 断流会清零节流时间戳）。
+    // 避免中枢刚更新完容器，前端一进来先读到旧 hub.commit 而闪出「中枢需要更新」提示/横幅。
+    const first = status();
+    if (first.role !== 'member' || !first.enabled) return first;
+    await refreshHubInfoForStatus().catch(() => {});
+    return status();
+  });
 
   /**
    * 中枢身份与同步协议能力（成员端启动/重连时拉取，用于展示「中枢版本/是否落后」

@@ -191,12 +191,14 @@ let hubInfoFetchedAt = 0;
 let hubInfoError = '';
 let hubInfoLastLogged = '';
 let hubInfoTimer: ReturnType<typeof setInterval> | null = null;
+let hubInfoInflight: Promise<void> | null = null;
 const heldQueue: QueueItem[] = [];
 const hubRejectedKinds = new Set<SyncKind>();
 const heldKindsLogged = new Set<SyncKind>();
 const unknownOpKinds = new Set<string>();
 let unknownOpReconcileTimer: ReturnType<typeof setTimeout> | null = null;
-const HUB_INFO_REFRESH_MS = 5 * 60_000;
+/** 兜底重探周期：60 秒（SSE 重连与远程更新完成另有即时重探；旧值 5 分钟会让刚更新的中枢被误报成落后） */
+const HUB_INFO_REFRESH_MS = 60_000;
 
 const SYNC_KIND_LABELS: Record<SyncKind, string> = {
   page: '页面',
@@ -898,47 +900,74 @@ function applyHubInfo(raw: Partial<StoredHubInfo> | null | undefined, source: st
   void source;
 }
 
-/** 拉取中枢身份与协议能力；旧中枢没有 /api/sync/hub-info（404）时尝试从 update/state 补版本 */
-async function refreshHubInfo(force = false): Promise<void> {
-  if (!syncConfigEnabled()) return;
-  if (!force && Date.now() - hubInfoFetchedAt < 15_000) return;
-  try {
-    const res = await hubRequest(`/api/sync/hub-info?${hubProtocolQuery()}`, {
-      headers: authHeaders(),
-      signal: AbortSignal.timeout(10_000),
-    });
-    hubInfoFetchedAt = Date.now();
-    if (res.ok) {
-      const data = await res.json() as Partial<StoredHubInfo>;
-      if (data && typeof data === 'object' && parseSyncProtocol(data.protocol) !== null) {
-        applyHubInfo(data, 'hub-info');
-      } else {
-        applyLegacyHubInfo('', '', 'hub-info-invalid');
-      }
-      return;
-    }
-    if (res.status === 404 || res.status === 405) {
-      // 旧中枢不认识 hub-info：版本号尽量从 /api/update/state 获取（旧版可能仅 owner 可用）
-      let version = '';
-      let commit = '';
-      try {
-        const st = await hubRequest('/api/update/state', {
-          headers: authHeaders(),
-          signal: AbortSignal.timeout(8000),
-        });
-        if (st.ok) {
-          const state = await st.json() as { currentVersion?: string; commit?: string };
-          version = String(state?.currentVersion || '');
-          commit = String(state?.commit || '');
+/**
+ * 拉取中枢身份与协议能力；旧中枢没有 /api/sync/hub-info（404）时尝试从 update/state 补版本。
+ * 并发调用合并为同一个请求；`force=true` 忽略 15 秒节流。
+ */
+function refreshHubInfo(force = false, timeoutMs = 10_000): Promise<void> {
+  if (!syncConfigEnabled()) return Promise.resolve();
+  if (!force && Date.now() - hubInfoFetchedAt < 15_000) return Promise.resolve();
+  if (hubInfoInflight) return hubInfoInflight;
+  const run = (async () => {
+    try {
+      const res = await hubRequest(`/api/sync/hub-info?${hubProtocolQuery()}`, {
+        headers: authHeaders(),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      hubInfoFetchedAt = Date.now();
+      if (res.ok) {
+        const data = await res.json() as Partial<StoredHubInfo>;
+        if (data && typeof data === 'object' && parseSyncProtocol(data.protocol) !== null) {
+          applyHubInfo(data, 'hub-info');
+        } else {
+          applyLegacyHubInfo('', '', 'hub-info-invalid');
         }
-      } catch { /* 取不到版本号就留空，不影响按旧中枢兼容处理 */ }
-      applyLegacyHubInfo(version, commit, 'legacy-fallback');
-      return;
+        return;
+      }
+      if (res.status === 404 || res.status === 405) {
+        // 旧中枢不认识 hub-info：版本号尽量从 /api/update/state 获取（旧版可能仅 owner 可用）
+        let version = '';
+        let commit = '';
+        try {
+          const st = await hubRequest('/api/update/state', {
+            headers: authHeaders(),
+            signal: AbortSignal.timeout(8000),
+          });
+          if (st.ok) {
+            const state = await st.json() as { currentVersion?: string; commit?: string };
+            version = String(state?.currentVersion || '');
+            commit = String(state?.commit || '');
+          }
+        } catch { /* 取不到版本号就留空，不影响按旧中枢兼容处理 */ }
+        applyLegacyHubInfo(version, commit, 'legacy-fallback');
+        return;
+      }
+      hubInfoError = `中枢身份接口返回 ${res.status}`;
+    } catch (error: any) {
+      hubInfoError = String(error?.message || error);
     }
-    hubInfoError = `中枢身份接口返回 ${res.status}`;
-  } catch (error: any) {
-    hubInfoError = String(error?.message || error);
-  }
+  })();
+  hubInfoInflight = run.finally(() => {
+    hubInfoInflight = null;
+  });
+  return hubInfoInflight;
+}
+
+/**
+ * 立即重探中枢身份/能力（忽略 15 秒节流、并发合并）：
+ * 中枢远程更新完成、检查更新或读取更新状态发现提交号变化时调用，
+ * 避免「中枢已经是新构建，`sync/status` 仍带旧提交号导致界面继续显示中枢落后/版本不一致」。
+ */
+export function refreshHubInfoNow(): Promise<void> {
+  return refreshHubInfo(true);
+}
+
+/**
+ * `/api/sync/status` 读取前的身份刷新：非强制（15 秒节流，SSE 断流会重置时间戳）、短超时 1.5 秒。
+ * 正常中枢几毫秒返回；断流/切网后第一次读 sync/status 就能拿到新身份，中枢不可达时也不拖慢本地状态接口。
+ */
+export function refreshHubInfoForStatus(): Promise<void> {
+  return refreshHubInfo(false, 1500);
 }
 
 /** 把因中枢版本较旧而暂存的条目放回推送队列（中枢能力变化 / 升级后调用） */
@@ -2010,6 +2039,9 @@ async function consumeStream(): Promise<void> {
     idleTimer = null;
     connected = false;
     streamAbort = null;
+    // 事件流一断（例如中枢升级重启容器）就清掉 15 秒节流时间戳：下一次重连前必定重探 hub-info，
+    // 不再因为「15 秒内刚读过」而跳过重探、把旧提交号缓存一直留在已重连的流上。
+    hubInfoFetchedAt = 0;
   }
 }
 
