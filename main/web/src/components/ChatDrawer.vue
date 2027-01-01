@@ -2456,7 +2456,7 @@ onUnmounted(() => {
   position: absolute;
   top: var(--safe-top);
   bottom: var(--safe-bottom);
-  left: 60px;
+  left: calc(52px + var(--safe-left));
   right: 0;
   width: auto;
   box-shadow: -8px 0 24px rgba(31, 29, 25, 0.12);
@@ -2472,7 +2472,7 @@ onUnmounted(() => {
   position: absolute;
   top: var(--safe-top);
   bottom: var(--safe-bottom);
-  left: 64px;
+  left: calc(52px + var(--safe-left));
   right: 0;
   width: auto;
   border-left: none;
@@ -2482,7 +2482,29 @@ onUnmounted(() => {
 
 /* 文件树展开时让出侧栏宽度（与 .layout.sidebar-open .content 的 padding-left 同步） */
 .layout.sidebar-open .chat-drawer.full {
-  left: calc(var(--sidebar-width) + 72px);
+  left: calc(var(--sidebar-width) + 52px + var(--safe-left));
+}
+
+/* 设置页桌面档（≥769，与 Home 的 media 块同口径）用 CSS 隐藏侧栏
+   （.layout.settings-open:not(.agent-workspace) .sidebar），sidebarOpen 状态却还在；
+   内容区只让开左轨，满窗 Agent 不能多让出一条侧栏宽的缝。 */
+@media (min-width: 769px) {
+  .layout.settings-open:not(.agent-workspace) .chat-drawer.full {
+    left: calc(52px + var(--safe-left));
+  }
+}
+
+/* 目录满窗：目录铺满左轨右侧（.layout.sidebar-full .sidebar），Agent 从同一起点起铺 */
+.layout.sidebar-full .chat-drawer.full {
+  left: calc(52px + var(--safe-left));
+}
+
+/* medium 档（600–839，与 Home 的 .size-medium 同档）：侧栏是浮层、不占正文位，
+   满窗 / 浮层只让开 52px 左轨（与 .layout.size-medium .content 的 padding-left 同步） */
+.layout.size-medium .chat-drawer.full,
+.layout.size-medium.sidebar-open .chat-drawer.full,
+.layout.size-medium .chat-drawer.overlay {
+  left: calc(52px + var(--safe-left));
 }
 
 /*
@@ -4515,11 +4537,11 @@ onUnmounted(() => {
 }
 
 /* 浮层档（769–839px，与 Home 的 sidebarOverlay 同档）：文件树是浮层、不占布局位，
-   满窗只让开左侧图标栏。840 起壳层是常驻侧栏，必须按 .layout.sidebar-open 的
+   满窗只让开 52px 左侧图标栏（无缝左轨）。840 起壳层是常驻侧栏，必须按 .layout.sidebar-open 的
    left 让位——旧的 1024 上限会让 840–1024 的对话压在目录上（工作台窄窗口能直接看到）。 */
 @media (min-width: 769px) and (max-width: 839px) {
   .layout.sidebar-open .chat-drawer.full {
-    left: 64px;
+    left: calc(52px + var(--safe-left));
   }
 }
 
@@ -4536,7 +4558,8 @@ onUnmounted(() => {
 
   /* 手机端没有常驻侧栏（文件树也是浮层），满窗仍铺满整屏 */
   .chat-drawer.full,
-  .layout.sidebar-open .chat-drawer.full {
+  .layout.sidebar-open .chat-drawer.full,
+  .layout.sidebar-full .chat-drawer.full {
     left: 0;
   }
 }
