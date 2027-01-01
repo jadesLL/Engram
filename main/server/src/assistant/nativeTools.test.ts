@@ -247,6 +247,69 @@ test('收集箱原生工具：inbox_read 支持 offset/limit 分段读取，暴�
   assert.equal(page2.text.includes('还有'), false);
 });
 
+test('inbox_write 分段落盘：more:true 只暂存不落盘，最后一段自动拼接并落盘，不同轮次草稿互不混淆', async () => {
+  nativeTools.clearInboxWriteDrafts();
+  const registry = nativeTools.resolveNativeToolRegistry();
+  const rel = '收集箱/分段长文.md';
+  writeRaw(rel, '原件正文');
+  const ctx = { supportsImage: false, sessionId: 'sess-chunk', runId: 'run-chunk-1' };
+  const derivedDir = vault.safeJoin('收集箱/转换结果');
+  const derivedBefore = new Set(fs.existsSync(derivedDir) ? fs.readdirSync(derivedDir) : []);
+  const countDerived = () => (fs.existsSync(derivedDir) ? fs.readdirSync(derivedDir).filter((n) => !derivedBefore.has(n)) : []);
+
+  const first = await registry.execute('inbox_write', JSON.stringify({
+    path: rel,
+    title: '分段标题',
+    markdown: '# 分段标题\n\n第一段正文。',
+    more: true,
+  }), ctx);
+  assert.equal(first.ok, true, first.text);
+  assert.match(first.text, /已暂存第 1 段/);
+  assert.match(first.text, /more: true/);
+
+  const second = await registry.execute('inbox_write', JSON.stringify({
+    path: rel,
+    markdown: '第二段正文。',
+    more: true,
+  }), ctx);
+  assert.equal(second.ok, true, second.text);
+  assert.match(second.text, /已暂存第 2 段/);
+  assert.deepEqual(countDerived(), [], 'more:true 只暂存，不应提前落盘产物');
+
+  const third = await registry.execute('inbox_write', JSON.stringify({
+    path: rel,
+    markdown: '第三段正文。',
+  }), ctx);
+  assert.equal(third.ok, true, third.text);
+  assert.match(third.text, /已写入/);
+  const created = countDerived();
+  assert.equal(created.length, 1, '最后一段应自动拼接并落盘一份产物');
+  const content = fs.readFileSync(path.join(derivedDir, created[0]), 'utf8');
+  assert.match(content, /标题: 分段标题/);
+  assert.match(content, /第一段正文。\n\n第二段正文。\n\n第三段正文。/);
+
+  // 轮次隔离：另一轮（runId 不同）的直接写入不应拼进上一轮残留草稿
+  const stale = await registry.execute('inbox_write', JSON.stringify({
+    path: rel,
+    markdown: '仅本轮内容。',
+    more: true,
+  }), ctx);
+  assert.equal(stale.ok, true, stale.text);
+  const otherRun = await registry.execute('inbox_write', JSON.stringify({
+    path: rel,
+    title: '新一轮标题',
+    markdown: '独立落盘内容。',
+  }), { supportsImage: false, sessionId: 'sess-chunk', runId: 'run-chunk-2' });
+  assert.equal(otherRun.ok, true, otherRun.text);
+  const filesAfterOther = countDerived();
+  const latest = filesAfterOther.map((name) => fs.readFileSync(path.join(derivedDir, name), 'utf8'))
+    .find((text) => text.includes('独立落盘内容。'));
+  assert.ok(latest, '应生成新一轮产物');
+  assert.equal(latest.includes('第一段正文。'), false, '新轮次不得拼入上一轮遗留草稿');
+  assert.equal(latest.includes('仅本轮内容。'), false, '新轮次不得拼入上一轮未收口草稿');
+  nativeTools.clearInboxWriteDrafts();
+});
+
 test('无人值守模式（unattended）从工具表剥离 ask_user，禁止后台任务阻塞等待弹窗', async () => {
   const normal = nativeTools.resolveNativeToolRegistry();
   assert.ok(normal.definitions.some((d) => d.name === 'ask_user'));

@@ -83,6 +83,12 @@ export type AgentTraceEvent =
       usage?: UsageStep;
     })
   | (TraceEventBase & {
+      kind: 'output_continuation';
+      step: number;
+      attempt: number;
+      reason: string;
+    })
+  | (TraceEventBase & {
       kind: 'tool_batch';
       step: number;
       calls: Array<{ callId: string; name: string; parallelSafe: boolean }>;
