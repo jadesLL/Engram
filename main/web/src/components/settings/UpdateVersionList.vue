@@ -2,7 +2,7 @@
   <div class="uvl">
     <div class="uvl-head">
       <div class="uvl-head-copy">
-        <span class="uvl-caption">可用版本</span>
+        <span class="uvl-caption">最新版本</span>
         <span v-if="currentVersion" class="uvl-current">当前运行 v{{ currentVersion }}</span>
       </div>
       <button type="button" class="btn uvl-refresh" :disabled="loading" @click="emit('refresh')">
@@ -11,12 +11,12 @@
       </button>
     </div>
 
-    <p v-if="loading && !versions.length" class="uvl-note">正在获取版本列表…</p>
+    <p v-if="loading && !versions.length" class="uvl-note">正在获取版本信息…</p>
     <p v-else-if="error" class="setting-message err uvl-error">{{ error }}</p>
-    <p v-else-if="!versions.length" class="uvl-note">{{ emptyText || '远端仓库还没有发布版本。完成一次发版后，这里会按版本号列出可安装的版本。' }}</p>
+    <p v-else-if="!versions.length" class="uvl-note">{{ emptyText || '远端仓库还没有发布版本。完成一次发版后，这里会显示最新版本。' }}</p>
 
     <ul v-else class="uvl-list">
-      <li v-for="item in versions" :key="item.tag" class="uvl-row">
+      <li v-for="item in visibleVersions" :key="item.tag" class="uvl-row">
         <div class="uvl-main">
           <div class="uvl-version-line">
             <span class="uvl-version">v{{ item.version || item.tag.replace(/^v/i, '') }}</span>
@@ -47,13 +47,14 @@
 
 <script setup lang="ts">
 /**
- * 可用版本列表（版本选择器）：按版本号 + 发布日期展示，替代原来只显示哈希/通道下拉的体验。
- * 本地服务器与同步中枢共用；安装动作由父组件触发（分别走 /api/update/apply 与中枢代理）。
+ * 最新版本 / 当前版本展示（版本选择器）：只保留最新版与当前运行版（用户 2027-01-01 要求
+ * 不再列出历史版本）；本地服务器与同步中枢共用；安装动作由父组件触发。
  */
+import { computed } from 'vue';
 import AppSpinner from '../ui/AppSpinner.vue';
-import type { AvailableVersionItem } from '../../lib/serverUpdateStatus';
+import { visibleVersionItems, type AvailableVersionItem } from '../../lib/serverUpdateStatus';
 
-defineProps<{
+const props = defineProps<{
   versions: AvailableVersionItem[];
   currentVersion?: string;
   loading?: boolean;
@@ -61,6 +62,8 @@ defineProps<{
   busy?: boolean;
   emptyText?: string;
 }>();
+
+const visibleVersions = computed(() => visibleVersionItems(props.versions));
 
 const emit = defineEmits<{
   install: [item: AvailableVersionItem];

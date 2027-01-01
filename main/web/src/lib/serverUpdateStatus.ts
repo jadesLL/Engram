@@ -71,6 +71,17 @@ export interface AvailableVersionItem {
   isLatest?: boolean;
 }
 
+/**
+ * 版本列表只展示「最新版本」与「当前运行版本」：历史版本不再铺一长串（用户明确要求）。
+ * 当前已是最新时只有一行；没有标注时退回列表第一项，避免空列表。
+ */
+export function visibleVersionItems(versions: AvailableVersionItem[]): AvailableVersionItem[] {
+  const list = Array.isArray(versions) ? versions : [];
+  const kept = list.filter((v) => v.isCurrent || v.isLatest);
+  if (kept.length) return kept;
+  return list.slice(0, 1);
+}
+
 export interface ServerUpdateStatusPayload {
   current?: ServerUpdateJobState | null;
   lastSuccess?: ServerUpdateLastSuccess | null;
