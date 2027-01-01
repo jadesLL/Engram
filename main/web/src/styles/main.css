@@ -479,6 +479,25 @@ html.desktop-frame.ui-zoomed .win-titlebar {
 .win-titlebar.has-win-controls {
   padding-right: 0;
 }
+/*
+ * 服务器/中枢更新遮罩期间（ServerUpdateOverlay 从标题栏下沿铺起）：
+ * 标题栏留在遮罩上方保留拖拽区与最小化/还原/关闭按钮，但隐藏搜索/记灵感/同步/更新入口等正文功能。
+ */
+.win-titlebar.is-update-locked .win-titlebar-divider,
+.win-titlebar.is-update-locked .win-titlebar-page,
+.win-titlebar.is-update-locked .win-titlebar-date,
+.win-titlebar.is-update-locked .win-titlebar-actions,
+.win-titlebar.is-update-locked .win-titlebar-sync,
+.win-titlebar.is-update-locked .win-titlebar-slot,
+.win-titlebar.is-update-locked .win-titlebar-sub {
+  visibility: hidden;
+  pointer-events: none;
+}
+.win-titlebar-updating-label {
+  font-size: 13px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
 /* 居中圆角瓷片（方案 B）：与标题栏 24–28px 控件韵律对齐，悬停浮现 1px 发丝细框 */
 .win-titlebar-controls {
   display: flex;

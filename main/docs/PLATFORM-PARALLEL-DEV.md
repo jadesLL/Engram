@@ -293,7 +293,7 @@ Windows 窗口可自由缩放，因此桌面/浏览器形态也要在 640/768/10
 
 **规则**：新增 server 接口时，必须判断手机端属于哪一类；窄代理类要在 `EngramLocalServer` 加一行代理并在能力位/文案上说明「由中枢执行」；owner 级必须继续报 false。
 
-> **服务器更新状态与版本列表（2027-01-01，`平台影响: B,E`）**：`GET /api/update/status`（公开只读：更新阶段/进度/上次成功时间/上次结果，供更新拦截页与全屏进度遮罩轮询）、`GET /api/update/versions`（可用版本列表）、`POST /api/update/apply` 支持 `{ tag }` 指定版本安装；桌面端成员经本机窄代理 `GET /api/sync/hub-update/status`、`GET /api/sync/hub-update/versions` 读取中枢进度与版本列表，网页上触发的更新也会在桌面端显示全屏进度与结果。Android / 鸿蒙 `serverUpdate=false`，不代理、不展示（前端全屏进度遮罩按 `serverUpdate` 能力位 / 桌面端绑定中枢门控），除共享 Web 代码外 Android 零改动。
+> **服务器更新状态与版本列表（2027-01-01，`平台影响: B,E`）**：`GET /api/update/status`（公开只读：更新阶段/进度/上次成功时间/上次结果，供更新拦截页与全屏进度遮罩轮询）、`GET /api/update/versions`（可用版本列表）、`POST /api/update/apply` 支持 `{ tag }` 指定版本安装；桌面端成员经本机窄代理 `GET /api/sync/hub-update/status`、`GET /api/sync/hub-update/versions` 读取中枢进度与版本列表，网页上触发的更新也会在桌面端显示全屏进度与结果。更新遮罩只阻断页面访问、不阻断窗口本身：桌面壳 `html.desktop-frame` 下遮罩从标题栏下沿开始（`top: var(--win-titlebar-h)`），标题栏加 `.is-update-locked` 只留最小化/还原/关闭与拖拽，卡片带「最小化窗口」按钮；`updateOfflinePage` 在检测到 `window.wikiDesktop` 时也渲染窗口按钮。Android / 鸿蒙 `serverUpdate=false`，不代理、不展示（前端全屏进度遮罩按 `serverUpdate` 能力位 / 桌面端绑定中枢门控），除共享 Web 代码外 Android 零改动。
 
 ### 3.4 同步协议兼容契约（Android 与中枢）
 

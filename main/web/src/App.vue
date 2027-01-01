@@ -2,10 +2,15 @@
   <!--
     桌面融合标题栏（46px 铭牌页眉）：品牌块（库名 + 页数）+ 当前页 + 日期 + 搜索/记灵感 + 同步胶囊 + 更新入口 + 窗口控制按钮。
     自绘最小化 / 最大化 / 关闭按钮置于标题栏内（旧版 Electron 壳回退右侧 152px 原生按钮留白），
-    使标题栏底边线全宽贯通并在弹窗遮罩打开时随标题栏同步压暗。
+    使标题栏底边线全宽贯通并在普通弹窗遮罩打开时随标题栏同步压暗（服务器更新遮罩例外：留在标题栏下方，
+    更新期间保留最小化 / 最大化 / 关闭与拖拽，搜索/记灵感/同步等正文功能锁定）。
     整条除按钮外都可拖拽（-webkit-app-region: drag）。
   -->
-  <div v-if="isDesktop" class="win-titlebar" :class="{ 'has-win-controls': hasWindowControls }">
+  <div
+    v-if="isDesktop"
+    class="win-titlebar"
+    :class="{ 'has-win-controls': hasWindowControls, 'is-update-locked': serverUpdateBlocking }"
+  >
     <span class="win-titlebar-brand">
       <span class="win-titlebar-logo">
         <BrandMark :size="24" />
@@ -17,6 +22,7 @@
         </span>
       </span>
     </span>
+    <span v-if="serverUpdateBlocking" class="win-titlebar-updating-label">更新进行中</span>
     <template v-if="!isLoginPage">
       <span class="win-titlebar-divider" aria-hidden="true"></span>
       <span v-if="sectionTitle" class="win-titlebar-page">
@@ -147,6 +153,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useAppStore } from './stores/app';
 import { useAuthStore } from './stores/auth';
 import { useServerUpdateStore } from './stores/serverUpdate';
+import { useServerUpdateStatusStore } from './stores/serverUpdateStatus';
 import { useSyncStore } from './stores/sync';
 import ToastHost from './components/ui/ToastHost.vue';
 import ConfirmHost from './components/ui/ConfirmHost.vue';
@@ -174,6 +181,9 @@ const router = useRouter();
 const auth = useAuthStore();
 const sync = useSyncStore();
 const serverUpdate = useServerUpdateStore();
+const serverUpdateStatus = useServerUpdateStatusStore();
+// 服务器/中枢更新遮罩期间：标题栏留在遮罩上方，但只放开窗口控制（最小化/还原/关闭），正文动作仍锁住
+const serverUpdateBlocking = computed(() => serverUpdateStatus.blocking);
 // 桌面端壳（有 wikiDesktop 桥）：启用标题栏融合条（品牌块 + 上下文 + 系统窗口按钮）；
 // Docker/Android 无此桥，不渲染也不加偏移
 const desktopBridge = (window as any).wikiDesktop;
@@ -269,6 +279,8 @@ function onSystemDarkChange(): void {
 }
 onMounted(() => {
   loadRuntimeCapabilities().catch(() => {});
+  // 与 ServerUpdateOverlay 共享 store（内部有 started 幂等保护），让标题栏锁定与遮罩同时就绪
+  void serverUpdateStatus.start();
   // 安卓：点别人发来的邀请链接（engram://join?…）打开应用时，把链接交给设置页的同步表单
   installJoinLinkReceiver();
   stopShareInbox = installShareInboxReceiver();
