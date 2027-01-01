@@ -9,11 +9,6 @@ import { submitMessage } from '../assistant/runner.js';
 import { capabilityHint, convertCapability } from './inboxConvert.js';
 import { agentModelConfigured } from '../assistant/config.js';
 import { shouldUseChunkedInboxConvert } from '../lib/inboxConvertPlan.js';
-import {
-  getInboxDistillConfig,
-  normalizeInboxModelRoute,
-  type InboxModelRoute,
-} from '../lib/inboxConfig.js';
 
 /**
  * 收集箱统一提炼入口：自动把内置 Skill（inbox-semantic-to-md）与待提炼的原件/链接推送给内置 Agent。
@@ -137,13 +132,10 @@ export function findActiveInboxDistillRun(relPath: string): { sessionId: string;
 /**
  * 建会话并起一轮 Agent；返回会话与轮次，前端据此打开对话抽屉接上事件流。
  *
- * 模型选择：`options.modelRoute` 是本次请求的显式覆盖（视频条目引导弹窗里选的模型）；
- * 没有显式覆盖时用收集箱页面配置的默认提炼模型；仍未设置时由 runner 回退对话模型。
+ * 模型选择：不在运行上下文里另存模型覆盖，统一由 runner 读取对话全局记忆（`chat_model_preference`）——
+ * 收集箱弹窗选完模型会先写入同一份全局记忆，因此对话栏显示的模型与本轮实际使用的模型始终一致。
  */
-export function createInboxAgentTask(
-  relPath: string,
-  options: { modelRoute?: InboxModelRoute | null } = {},
-): InboxAgentTaskResult {
+export function createInboxAgentTask(relPath: string): InboxAgentTaskResult {
   if (!isInboxPath(relPath) || isInboxDerivedPath(relPath)) {
     throw new InboxAgentTaskError('只能处理收集箱内的原件（不能是转换产物）');
   }
@@ -164,7 +156,6 @@ export function createInboxAgentTask(
   if (active) {
     return { sessionId: active.sessionId, runId: active.runId, queued: false, reused: true };
   }
-  const modelRoute = normalizeInboxModelRoute(options.modelRoute) ?? getInboxDistillConfig().modelRoute;
   const name = path.posix.basename(relPath);
   const session = createSession(`收集箱提炼：${name}`);
   const { run, queued } = submitMessage({
@@ -173,7 +164,6 @@ export function createInboxAgentTask(
     context: {
       inboxDistillPath: relPath,
       inboxFiles: [{ path: relPath, name, source: 'inbox' }],
-      ...(modelRoute ? { modelRoute } : {}),
     },
   });
   emit('file-changed', { path: relPath });

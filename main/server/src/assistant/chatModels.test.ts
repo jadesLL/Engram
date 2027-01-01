@@ -142,8 +142,13 @@ test('chatModelOptions 携带全局记忆 preference，运行时 runner 用全�
   const runnerSource = readFileSync(new URL('./runner.ts', import.meta.url), 'utf8');
   assert.match(
     runnerSource,
-    /sessionRow\?\.systemKey[\s\S]{0,160}?contextModelRoute \?\? chatModelPreferenceRoute\(getChatModelPreference\(\)\)/,
-    '用户会话运行时必须读全局记忆偏好（系统会话才走控制台默认）；本轮上下文显式模型覆盖（收集箱提炼）优先于全局记忆',
+    /sessionRow\?\.systemKey[\s\S]{0,160}?chatModelPreferenceRoute\(getChatModelPreference\(\)\)/,
+    '用户会话运行时必须读全局记忆偏好（系统会话才走控制台默认）',
+  );
+  assert.doesNotMatch(
+    runnerSource,
+    /contextModelRoute|normalizeContextModelRoute/,
+    '运行器不再消费上下文里的模型覆盖，避免实际使用模型与对话栏显示不一致',
   );
 });
 

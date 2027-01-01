@@ -85,6 +85,19 @@ export function saveChatModelPreference(input: unknown): ChatModelPreference {
   return pref;
 }
 
+/**
+ * 把外部入口（收集箱提炼模型选择等）选定的模型写成对话全局模型，同时保留已记住的思考强度。
+ * 运行器只读同一份全局偏好，因此对话栏显示与实际使用不会分叉。
+ */
+export function adoptChatModelChoice(route: { provider: string; model: string }): ChatModelPreference {
+  const current = getChatModelPreference();
+  return saveChatModelPreference({
+    provider: route.provider,
+    model: route.model,
+    ...(current.reasoningEffort ? { reasoningEffort: current.reasoningEffort } : {}),
+  });
+}
+
 /** 运行时用的模型路由：只来自全局记忆；空 = 控制台默认模型 + 默认强度 */
 export function chatModelPreferenceRoute(pref: ChatModelPreference): SessionModelRoute | null {
   const normalized = normalizeChatModelPreference(pref);
@@ -95,19 +108,6 @@ export function chatModelPreferenceRoute(pref: ChatModelPreference): SessionMode
     ...(normalized.reasoningEffort ? { reasoningEffort: normalized.reasoningEffort } : {}),
   };
   return Object.keys(route).length ? route : null;
-}
-
-/**
- * 校验本轮上下文里携带的模型覆盖（收集箱提炼等）：provider 与 model 必须成对非空。
- * 非法值返回 null（视为未指定，走默认模型路由）。
- */
-export function normalizeContextModelRoute(value: unknown): { provider: string; model: string } | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const source = value as Record<string, unknown>;
-  const provider = typeof source.provider === 'string' ? source.provider.trim() : '';
-  const model = typeof source.model === 'string' ? source.model.trim() : '';
-  if (!provider || !model || provider.length > 120 || model.length > 200) return null;
-  return { provider, model };
 }
 
 const OFFICIAL_LABEL = 'DeepSeek';
