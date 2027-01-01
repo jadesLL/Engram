@@ -11,6 +11,7 @@ import {
   cancelRun,
   flushSessionBuffers,
   isRunning,
+  retryRun,
   RunConflictError,
   submitMessage,
 } from '../assistant/runner.js';
@@ -592,8 +593,8 @@ export async function assistantRoutes(app: FastifyInstance) {
       // 重试沿用原来那轮的模型覆盖；旧运行没有记录时按当前收集箱默认模型走
       const modelRoute = normalizeContextModelRoute(existingContext?.modelRoute) ?? getInboxDistillConfig().modelRoute;
       try {
-        const { run: next, queued } = submitMessage({
-          sessionId: run.sessionId,
+        const { run: next } = retryRun({
+          runId: run.id,
           message: inboxAgentTaskMessage(conversionSource),
           context: {
             inboxDistillPath: conversionSource,
@@ -601,14 +602,13 @@ export async function assistantRoutes(app: FastifyInstance) {
             ...(modelRoute ? { modelRoute } : {}),
           },
         });
-        return reply.code(202).send({ run: next, queued });
+        return reply.code(202).send({ run: next, queued: false });
       } catch (error: any) {
         if (error instanceof RunConflictError) return reply.code(409).send({ error: error.message });
+        if (error instanceof AgentNotConfiguredError) return reply.code(400).send({ error: error.message });
         return reply.code(Number(error?.status) || 400).send({ error: error?.message || '无法重试提炼' });
       }
     }
-    const message = repo.getMessage(run.userMessageId);
-    if (!message) return reply.code(400).send({ error: '原消息已不存在' });
     let context: InterfaceContext | undefined;
     try {
       context = repo.runContext(run.id) as InterfaceContext;
@@ -617,12 +617,15 @@ export async function assistantRoutes(app: FastifyInstance) {
     }
     try {
       const researchTaskId = customerResearchRetryTask(run.id, context?.researchTaskId);
-      const { run: next, queued } = submitMessage({ sessionId: run.sessionId, message: message.content, context });
+      const { run: next } = retryRun({ runId: run.id, context });
       if (researchTaskId) bindCustomerResearchRetry(researchTaskId, run.id, next.id);
-      return reply.code(202).send({ run: next, queued });
-    } catch (error) {
-      if (error instanceof CustomerResearchError || error instanceof RunConflictError) return reply.code(409).send({ error: error.message });
-      throw error;
+      return reply.code(202).send({ run: next, queued: false });
+    } catch (error: any) {
+      if (error instanceof CustomerResearchError || error instanceof RunConflictError) {
+        return reply.code(409).send({ error: error.message });
+      }
+      if (error instanceof AgentNotConfiguredError) return reply.code(400).send({ error: error.message });
+      return reply.code(Number(error?.status) || 500).send({ error: error?.message || '无法重试' });
     }
   });
 

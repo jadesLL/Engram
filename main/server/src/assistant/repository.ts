@@ -671,6 +671,30 @@ export function getRun(id: string): RunDto | null {
   return row ? toRun(row) : null;
 }
 
+/** 记录本轮开始前会话转写的消息条数（重试时据此截掉被放弃那轮追加的内容，避免重复用户消息） */
+export function setRunTranscriptPrefix(runId: string, count: number): void {
+  const safe = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  db.prepare(`UPDATE assistant_runs SET transcript_prefix = ?, updated_at = ? WHERE id = ?`).run(safe, now(), runId);
+}
+
+/** 读取本轮开始前的转写条数；老运行没有记录时返回 null */
+export function getRunTranscriptPrefix(runId: string): number | null {
+  const row = db.prepare(`SELECT transcript_prefix FROM assistant_runs WHERE id = ?`).get(runId) as any;
+  const value = row?.transcript_prefix;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+}
+
+/**
+ * 删除一轮失败/取消/中断运行留下的助手输出与工具记录（保留用户消息本身）：
+ * 重试复用同一条用户消息时调用，避免旧失败尝试在对话流里与新尝试叠在一起、或被再次回放。
+ */
+export function deleteRunOutputs(runId: string): void {
+  db.prepare(`DELETE FROM assistant_messages WHERE run_id = ? AND role = 'assistant'`).run(runId);
+  db.prepare(`DELETE FROM assistant_tool_calls WHERE run_id = ?`).run(runId);
+  db.prepare(`DELETE FROM assistant_subagents WHERE run_id = ?`).run(runId);
+  db.prepare(`UPDATE assistant_runs SET assistant_message_id = NULL, updated_at = ? WHERE id = ?`).run(now(), runId);
+}
+
 export function updateRun(id: string, patch: Partial<Pick<RunDto, 'status' | 'error' | 'assistantMessageId' | 'ingestedPath'>>): void {
   const sets: string[] = [];
   const values: unknown[] = [];

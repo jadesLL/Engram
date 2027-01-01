@@ -1,4 +1,4 @@
-import { streamLlmStep, type LlmMessage } from './llmStream.js';
+import { streamLlmStep, type LlmMessage, type LlmToolDefinition } from './llmStream.js';
 import type { ResolvedAgentEndpoint } from './nativeConfig.js';
 import type { UsageStep } from './usage.js';
 
@@ -14,7 +14,9 @@ import type { UsageStep } from './usage.js';
  *    2. 二级摘要压缩（一级裁剪仍高于滞回目标时触发）：保留 system、初始任务和「最后一个完整
  *       工具批次」（最近一条带 tool_calls 的 assistant 与其全部 tool 结果；无工具调用时只留最后
  *       一条消息），把中间漫长检索/提炼过程交由模型压成结构化工作纪要——尾部不再固定留 6 条，
- *       避免一两个大表格工具结果原样占满窗口、下一步又超标再次改写前缀。
+ *       避免一两个大表格工具结果原样占满窗口、下一步又超标再次改写前缀；
+ *       摘要请求优先按 DSH 做法逐字重放原会话热前缀（system + 原消息 + 同套工具定义），只追加
+ *       压缩指令，让提供方提示词前缀缓存继续命中；输入放不下或请求失败才退回独立 transcript 摘要。
  */
 
 export type CompactionStage = 'none' | 'pruned' | 'summarized';
@@ -114,6 +116,10 @@ function serializeForSummary(messages: LlmMessage[]): string {
   return lines.join('\n').slice(0, 24_000);
 }
 
+const SUMMARY_SYSTEM_PROMPT = '你是上下文压缩助手。请把下面一段 Engram 知识库作业的中间过程压缩成简洁的工作纪要（不超过 1200 字）：保留已查过的文件/页面路径、已写入或修改的页面、关键原文事实/证据、未完成的事项与用户已答复的决定；不要编造内容。';
+/** DSH 式热前缀摘要：把原会话前缀逐字重放后，最后追加这条压缩指令（而非另起一段新对话） */
+const HOT_PREFIX_SUMMARY_INSTRUCTION = '【系统请求】请把以上对话中较早的中间过程压缩成简洁的工作纪要（不超过 1200 字）：保留已查过的文件/页面路径、已写入或修改的页面、关键原文事实/证据、未完成的事项与用户已答复的决定；不要编造内容。只输出工作纪要正文，不要调用工具，也不要回应最新消息。';
+
 /**
  * 必要时执行上下文压缩：
  *  - 未超预算：原样返回（strict append-only），绝不提前改写历史消息以保护 KV 缓存命中；
@@ -136,6 +142,8 @@ export async function compactMessagesIfNeeded(options: {
   onUsage?: (usage: UsageStep) => void;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  /** 当前对话的工具定义（热前缀摘要请求原样携带，提供方才能把工具/系统前缀一起命中缓存） */
+  tools?: LlmToolDefinition[];
 }): Promise<{ messages: LlmMessage[]; compacted: boolean; stage: CompactionStage }> {
   const clampedOutputReserve = Math.min(
     Math.max(0, Math.round(options.outputReserveTokens || 0)),
@@ -221,52 +229,71 @@ export async function compactMessagesIfNeeded(options: {
   const middle = pruned.slice(headCount, tailStart);
   const transcript = serializeForSummary(middle);
 
-  try {
-    const summaryResult = await streamLlmStep({
+  const requestSummary = async (messages: LlmMessage[], tools?: LlmToolDefinition[]) => {
+    const result = await streamLlmStep({
       endpoint: options.endpoint,
-      messages: [
-        {
-          role: 'system',
-          content: '你是上下文压缩助手。请把下面一段 Engram 知识库作业的中间过程压缩成简洁的工作纪要（不超过 1200 字）：保留已查过的文件/页面路径、已写入或修改的页面、关键原文事实/证据、未完成的事项与用户已答复的决定；不要编造内容。',
-        },
-        {
-          role: 'user',
-          content: transcript,
-        },
-      ],
+      messages,
+      ...(tools && tools.length > 0 ? { tools } : {}),
       maxTokens: 1500,
       maxRetries: 1,
       signal: options.signal,
       fetchImpl: options.fetchImpl,
     });
-    if (summaryResult.usage) {
-      options.onUsage?.(summaryResult.usage);
+    if (result.usage) {
+      options.onUsage?.(result.usage);
     }
+    return result;
+  };
 
-    const summary = summaryResult.text.trim();
-    if (!summary) {
+  let summary = '';
+  // 优先走 DSH 式热前缀：原会话（system/初始任务/中间过程，截至被压缩区末尾）逐字重放，末尾追加压缩指令，
+  // 并带上同一套工具定义，让提供方的提示词前缀缓存可直接复用；输入放不下或请求失败才退回独立摘要请求。
+  const hotMessages: LlmMessage[] = [
+    ...options.messages.slice(0, tailStart),
+    { role: 'user', content: HOT_PREFIX_SUMMARY_INSTRUCTION },
+  ];
+  const hotEstimate = estimateMessagesTokens(hotMessages)
+    + (options.tools?.length ? estimateTextTokens(JSON.stringify(options.tools)) : 0);
+  const hotBudget = Math.max(2000, options.contextWindow - 1500 - 1024);
+  if (hotEstimate <= hotBudget) {
+    try {
+      const hotResult = await requestSummary(hotMessages, options.tools);
+      summary = hotResult.text.trim();
+    } catch {
+      summary = '';
+    }
+  }
+  if (!summary) {
+    try {
+      const fallbackResult = await requestSummary([
+        { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
+        { role: 'user', content: transcript },
+      ]);
+      summary = fallbackResult.text.trim();
+    } catch {
+      // 压缩失败不中断主流程，退回一级裁剪版
       return {
         messages: pruned,
         compacted: prunedChanged,
         stage: prunedChanged ? 'pruned' : 'none',
       };
     }
-
-    const next: LlmMessage[] = [
-      ...pruned.slice(0, headCount),
-      {
-        role: 'user',
-        content: `【早期步骤工作纪要（系统自动压缩，供继续作业参考）】\n${summary}`,
-      },
-      ...pruned.slice(tailStart),
-    ];
-    return { messages: next, compacted: true, stage: 'summarized' };
-  } catch {
-    // 压缩失败不中断主流程，退回一级裁剪版
+  }
+  if (!summary) {
     return {
       messages: pruned,
       compacted: prunedChanged,
       stage: prunedChanged ? 'pruned' : 'none',
     };
   }
+
+  const next: LlmMessage[] = [
+    ...pruned.slice(0, headCount),
+    {
+      role: 'user',
+      content: `【早期步骤工作纪要（系统自动压缩，供继续作业参考）】\n${summary}`,
+    },
+    ...pruned.slice(tailStart),
+  ];
+  return { messages: next, compacted: true, stage: 'summarized' };
 }
