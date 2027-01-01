@@ -218,4 +218,4 @@ bash scripts/build-harmony-release.sh
 - 不引入第二套视觉：颜色/字号/圆角先改 Web 令牌，再同步 `Tokens.ets`。
 - 不按 UA / 平台字符串猜能力；差异只落在运行形态、能力声明、断点、原生能力与同步协议。
 - 新增 Hub 接口时先判断：本地实现 / 成员窄代理 / owner 专属；成员端不应持有模型 Key。
-- 新增同步 op/字段时，`SyncService` 与 `LocalStore` 必须同步处理；未知 kind 当前跳过并保留 outbox，不做静默推进。
+- 新增同步 op/字段时，`SyncService` 与 `LocalStore` 必须同步处理并递增同步协议版本；鸿蒙在 changes 请求中上报 `protocol=2&kinds=page,file,delete,move`，中枢按能力过滤广播/补拉。未知 op 会记录告警并触发全量对账兜底（游标仍推进避免卡住后续变更）；旧中枢 400「未知同步类型」会保留 outbox 待中枢升级后补推，不当作永久失败丢弃。

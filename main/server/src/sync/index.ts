@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import { getSetting, setSetting } from '../lib/db.js';
 import { SYNC_ROLE_ENV } from '../config.js';
 import { commitLocalChange, connectedPeerIds } from './hub.js';
+import { currentVersion, codeIdentity } from '../lib/version.js';
+import { peerCapabilities, SYNC_KINDS, SYNC_PROTOCOL_VERSION } from './protocol.js';
+import type { HubConnectionInfo } from './client.js';
 import { logSyncEvent } from './eventLog.js';
 import {
   describeOpList,
@@ -320,6 +323,14 @@ export interface SyncStatus {
    * hosts 为每个中枢域名的实时记账：走过 IPv6 还是已切 IPv4、还差几次回探。
    */
   dualStack: SyncDualStackStatus;
+  /** 本端同步协议版本与支持的同步类型（成员端用于和中枢 hub 能力比对） */
+  protocol: number;
+  supportedKinds: string[];
+  /** 本端运行版本与提交号（界面展示「本机 vX ↔ 中枢 vY」用） */
+  localVersion: string;
+  localCommit: string;
+  /** 成员端：中枢身份与协议能力；中枢端/未配置/尚未探测时为 null */
+  hub: HubConnectionInfo | null;
   /**
    * 当前连接通道（局域网 / IPv6 / IPv4 / 断开）与候选探测明细。
    * 成员端才有值；中枢端与未配置同步时为 null，界面据此整块隐藏。
@@ -335,6 +346,10 @@ export interface SyncStatus {
     last_seq: number;
     created_at: string;
     token: string;
+    /** 成员上报的同步协议版本 / 支持类型（旧成员按协议 1 基线） */
+    protocol?: number;
+    supportedKinds?: string[];
+    legacyProtocol?: boolean;
   }>;
 }
 
@@ -346,6 +361,7 @@ export function status(): SyncStatus {
   const s = clientStatus();
   const onlineIds = connectedPeerIds();
   const role = currentRole();
+  const identity = codeIdentity();
   return {
     role,
     categories: syncCategories(),
@@ -364,21 +380,32 @@ export function status(): SyncStatus {
     pendingPulls: s.pendingPulls,
     lastSyncAt: s.lastSyncAt,
     lastError: s.lastError,
+    protocol: SYNC_PROTOCOL_VERSION,
+    supportedKinds: [...SYNC_KINDS],
+    localVersion: currentVersion(),
+    localCommit: identity.commit,
+    hub: role === 'member' ? s.hub : null,
     dualStack: { ...dualStackConfig(), hosts: dualStackHosts() },
     link: s.link,
     log: s.log,
     peers:
       role === 'hub'
-        ? listPeers().map((p) => ({
-            id: p.id,
-            name: p.name,
-            node_label: p.node_label,
-            online: onlineIds.has(p.id),
-            last_seen_at: p.last_seen_at,
-            last_seq: p.last_seq,
-            created_at: p.created_at,
-            token: p.token,
-          }))
+        ? listPeers().map((p) => {
+            const caps = peerCapabilities(p);
+            return {
+              id: p.id,
+              name: p.name,
+              node_label: p.node_label,
+              online: onlineIds.has(p.id),
+              last_seen_at: p.last_seen_at,
+              last_seq: p.last_seq,
+              created_at: p.created_at,
+              token: p.token,
+              protocol: caps.protocol,
+              supportedKinds: caps.supportedKinds,
+              legacyProtocol: caps.legacy,
+            };
+          })
         : [],
   };
 }

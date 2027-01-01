@@ -1,6 +1,7 @@
 // 显式 .ts：web 测试链是 `node --test src/**/*.test.ts`（无 tsx），node 原生类型剥离
 // 不接受无扩展名的相对运行时导入，否则本模块被测试直接引入时报 ERR_MODULE_NOT_FOUND。
 import { ssePost } from '../api.ts';
+import { sourceBehind } from './serverUpdateDisplay.ts';
 
 /**
  * 应用内「立即更新」：三种运行形态各自的更新动作，提示条（UpdateNotice）与设置页
@@ -52,18 +53,53 @@ export interface ServerUpdateCheckSummary {
   digestMatch?: boolean | null;
   currentVersion?: string;
   latestVersion?: string | null;
+  /** main（源码）通道：update 通道与当前/远端 main 提交号 */
+  imageTag?: string;
+  commit?: string;
+  latestCommit?: string;
 }
 
 /**
- * 「已经是最新版本」的判定：必须同时满足「版本没落后」与「镜像 digest 与远端一致」。
+ * 「已经是最新版本」的判定：必须同时满足「版本没落后」「镜像 digest 与远端一致」
+ * 且「main 分支没有更新的源码」。
  *
  * 只看 `hasUpdate === false` 不够：`main` 通道的版本号与本地相同，更新由镜像 digest 驱动，
- * 那时 hasUpdate 恒为 false、真正说明问题的是 digestMatch。任一字段未知（未检查/远端不可达）
- * 一律返回 false——宁可多跑一次容器重建，也不谎报「已是最新」让用户以为更新过了。
+ * 那时 hasUpdate 恒为 false、真正说明问题的是 digestMatch；而如果 main 分支已经前进、
+ * CI 还没构建出新镜像，会出现 digestMatch=true + commit ≠ latestCommit 的组合——
+ * 此时界面已经提示「有新源码」，还报「已是最新」就会自相矛盾（用户报障：检查有新源码，
+ * 点更新却提示无需重复更新）。任一字段未知（未检查/远端不可达）一律返回 false。
  */
 export function isServerAlreadyLatest(check: ServerUpdateCheckSummary | null | undefined): boolean {
   if (!check) return false;
-  return check.hasUpdate === false && check.digestMatch === true;
+  if (check.hasUpdate !== false || check.digestMatch !== true) return false;
+  return !sourceBehind(check);
+}
+
+export type ServerUpdatePrecheckState = 'latest' | 'source-pending' | 'update';
+
+/**
+ * 点击更新前的三态预检：
+ *  - latest：确定已是最新，直接给成功提示；
+ *  - source-pending：main 已有新源码，但远端滚动镜像还没构建出来（digest 仍与本地一致），
+ *    此时重建容器也拿不到新代码，给出明确等待提示而不是谎报「已是最新」；
+ *  - update：需要走正常更新流程（含版本/digest 变化的普通更新）。
+ */
+export function serverUpdatePrecheck(
+  check: ServerUpdateCheckSummary | null | undefined,
+): { state: ServerUpdatePrecheckState; message?: string } {
+  if (!check) return { state: 'update' };
+  if (check.hasUpdate === false && check.digestMatch === true) {
+    if (sourceBehind(check)) {
+      const from = String(check.commit || '').trim().slice(0, 7) || '当前镜像';
+      const to = String(check.latestCommit || '').trim().slice(0, 7);
+      return {
+        state: 'source-pending',
+        message: `主分支已有新源码（${from} → ${to}），但远端 main 镜像尚未构建完成；请等 CI 构建完成后再重试`,
+      };
+    }
+    return { state: 'latest' };
+  }
+  return { state: 'update' };
 }
 
 /** 把主进程/服务端的错误码翻成人话（未配置更新源是最常见的一种） */

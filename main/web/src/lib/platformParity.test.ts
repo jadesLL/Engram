@@ -305,6 +305,27 @@ test('鸿蒙同步内容：状态返回 categories、config 能保存，同步�
   assert.match(push, /SyncService\.syncAllowed\(categories, item\.kind, item\.target, item\.old_path\)/, '推送队列没有按分类过滤');
 });
 
+test('同步协议版本三端一致；手机只声明本机镜像的类型；中枢暴露 hub-info 端点', () => {
+  const server = readMain('server/src/sync/protocol.ts');
+  const serverVersion = Number(pick(server, /SYNC_PROTOCOL_VERSION\s*=\s*(\d+)/));
+  assert.ok(serverVersion >= 2, '同步协议版本应 ≥ 2（v2 起支持能力协商）');
+  const android = readMain('mobile/android/app/src/main/java/com/engram/app/SyncProtocol.kt');
+  assert.equal(Number(pick(android, /const val VERSION\s*=\s*(\d+)/)), serverVersion, 'Android SyncProtocol.VERSION 与 server 不一致');
+  const harmony = readMain('harmony/entry/src/main/ets/data/SyncService.ets');
+  assert.equal(Number(pick(harmony, /SYNC_PROTOCOL_VERSION:\s*number\s*=\s*(\d+)/)), serverVersion, '鸿蒙 SYNC_PROTOCOL_VERSION 与 server 不一致');
+  const serverKinds = pick(server, /export const SYNC_KINDS: readonly SyncKind\[\] = \[([\s\S]*?)\];/);
+  const androidKinds = pick(android, /val KINDS: List<String> = listOf\(([^)]*)\)/);
+  for (const match of androidKinds.matchAll(/"([^"]+)"/g)) {
+    assert.match(serverKinds, new RegExp(`'${match[1]}'`), `Android 声明了服务端不认识的同步类型：${match[1]}`);
+  }
+  const harmonyKinds = pick(harmony, /static readonly SYNC_KINDS: string\[\] = \[([^\]]*)\]/);
+  for (const match of harmonyKinds.matchAll(/'([^']+)'/g)) {
+    assert.match(serverKinds, new RegExp(`'${match[1]}'`), `鸿蒙声明了服务端不认识的同步类型：${match[1]}`);
+  }
+  assert.match(readMain('server/src/routes/sync.ts'), /app\.get\('\/api\/sync\/hub-info'/, '中枢缺少 hub-info 协议协商端点');
+  assert.match(readMain('server/src/routes/sync.ts'), /HUB_UNSUPPORTED_KIND_CODE/, '中枢推送未知同步类型未返回结构化 code');
+});
+
 test('设置域手机可达：手机列表与桌面同源（同一套 SETTINGS_DOMAINS，不另维护手机分类）', () => {
   const domainsSrc = readMain('web/src/lib/settingsDomains.ts');
   const domainIds = [...domainsSrc.matchAll(/^\s{4}id: '([a-z]+)',$/gm)].map((m) => m[1]);

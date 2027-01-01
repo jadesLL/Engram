@@ -59,6 +59,23 @@ export interface SyncStatusPayload extends SyncStatusInput {
    * 「为什么现在走 IPv4 / IPv6 为什么没连上」；旧服务端可能不返回，按「不知道」降级。
    */
   dualStack?: SyncDualStackStatus | null;
+  /** 本端同步协议版本与支持的同步类型 */
+  protocol?: number;
+  supportedKinds?: string[];
+  /** 本端运行版本与提交号（界面展示「本机 ↔ 中枢」版本对比） */
+  localVersion?: string;
+  localCommit?: string;
+  /** 成员端：中枢身份与协议能力（旧服务端/旧 Android 可能不返回） */
+  hub?: {
+    version?: string;
+    commit?: string;
+    protocol?: number;
+    supportedKinds?: string[];
+    legacy?: boolean;
+    unsupportedKinds?: string[];
+    heldKinds?: string[];
+    error?: string;
+  } | null;
 }
 
 /** 一轮同步是否在跑（含"刚拉完还在落盘"的补拉期） */

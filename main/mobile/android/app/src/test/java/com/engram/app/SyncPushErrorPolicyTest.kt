@@ -53,4 +53,15 @@ class SyncPushErrorPolicyTest {
         assertTrue(SyncPushErrorPolicy.isPermanent(HttpStatusException(413, "too large")))
         assertFalse(SyncPushErrorPolicy.isPermanent(HttpStatusException(502, "bad gateway")))
     }
+
+    @Test
+    fun hubUnsupportedKindIsNotPermanent() {
+        // 旧中枢不认识新 SyncKind：不能当永久失败丢掉 outbox，必须保留等中枢升级后补推
+        val unsupported = HttpStatusException(400, """{"error":"未知同步类型: preference","code":"hub-unsupported-kind"}""")
+        assertTrue(SyncPushErrorPolicy.isHubUnsupportedKind(unsupported))
+        assertFalse(SyncPushErrorPolicy.isPermanent(unsupported))
+        assertFalse(SyncPushErrorPolicy.isPermanent(IllegalStateException("中枢返回 400：未知同步类型: preference")))
+        assertTrue(SyncPushErrorPolicy.isPermanent(IllegalStateException("中枢返回 400：路径无效")))
+        assertFalse(SyncPushErrorPolicy.isHubUnsupportedKind(IllegalStateException("中枢返回 400：路径无效")))
+    }
 }

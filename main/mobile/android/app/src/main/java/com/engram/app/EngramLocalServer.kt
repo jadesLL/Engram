@@ -1135,6 +1135,19 @@ class EngramLocalServer private constructor(private val context: Context) {
             .put("link", sync.linkStatus() ?: JSONObject.NULL)
             // 后台同步（Android 独有）：10 分钟宽限窗口 + 两枚运行时权限的现状
             .put("background", backgroundStatus())
+            // 同步协议协商：本端协议/支持类型 + 本机版本 + 中枢身份（共享 Web 界面据此提示中枢落后）
+            .put("protocol", SyncProtocol.VERSION)
+            .put("supportedKinds", JSONArray(SyncProtocol.KINDS))
+            .put("localVersion", appVersionName())
+            .put("localCommit", "")
+            .put("hub", sync.hubStatus() ?: JSONObject.NULL)
+    }
+
+    /** 本机 APK versionName（与 /api/sync/status 的 localVersion 同口径；取不到留空，界面会退回 APP_VERSION） */
+    private fun appVersionName(): String = try {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+    } catch (_: Exception) {
+        ""
     }
 
     /**

@@ -61,6 +61,11 @@ import {
   setPageSyncRevision,
   type SyncKind,
 } from './store.js';
+import {
+  isSyncKind,
+  UnsupportedSyncKindError,
+  type SyncCapabilities,
+} from './protocol.js';
 
 /**
  * 中枢端：持有权威 revision 序列。
@@ -74,6 +79,8 @@ import {
 
 export interface NodeSubscriber {
   peerId: string;
+  /** 对端声明的协议能力；缺省视为旧成员（仅保证支持协商前已发布的类型） */
+  capabilities?: SyncCapabilities;
   send(event: string, data: unknown): void;
   /** 撤权时由中枢主动关闭 SSE 连接（不关的话被移除设备会继续收到广播） */
   close?: () => void;
@@ -106,8 +113,12 @@ export function connectedPeerIds(): Set<string> {
 }
 
 function broadcast(data: Record<string, unknown>, excludePeerId?: string): void {
+  // 按对端协议能力过滤：旧成员不认识的新 SyncKind 宁可不发，也不能发过去让它
+  // 「静默跳过 + 推进水位」导致内容无声缺失。
+  const kind = typeof data.kind === 'string' ? data.kind : '';
   for (const sub of nodeSubs) {
     if (excludePeerId && sub.peerId === excludePeerId) continue;
+    if (kind && sub.capabilities && !sub.capabilities.supportedKinds.includes(kind as SyncKind)) continue;
     try {
       sub.send('sync', data);
     } catch {
@@ -538,6 +549,9 @@ function sizeBefore(target: string): number {
 }
 
 export function applyPush(push: PushPayload, actorId: string): PushApplyResult {
+  // 先判类型：未知类型是「协议版本不兼容」而非业务错误，路由层据此返回结构化 code，
+  // 新成员端会识别为「中枢版本过旧」暂停该类同步，而不是当永久失败丢掉本机改动。
+  if (!isSyncKind(push.kind)) throw new UnsupportedSyncKindError(push.kind);
   if (!syncAllowed(push.kind, push.target, push.old_path)) return { ok: true, seq: 0, revision: 0, skipped: true };
   if (push.kind === 'page') {
     const target = String(push.target || '');
@@ -874,7 +888,7 @@ export function applyPush(push: PushPayload, actorId: string): PushApplyResult {
     };
   }
 
-  throw new Error(`未知同步类型: ${push.kind}`);
+  throw new UnsupportedSyncKindError(push.kind);
 }
 
 /** 中枢收到成员推送的非页面文件、落盘后调用：发号广播 */

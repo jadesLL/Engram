@@ -41,6 +41,23 @@
           <p v-if="status.lastError" class="sync-error">最近错误：{{ status.lastError }}</p>
         </div>
 
+        <!-- 中枢版本/协议兼容（成员端）：落后或协议不兼容时给出明确说明与一键更新入口 -->
+        <div v-if="status && status.role === 'member' && hubCompat?.attention" class="sync-hub-compat" :class="'tone-' + hubCompat.tone">
+          <div class="summary-copy">
+            <strong>{{ hubCompat.title }}</strong>
+            <span class="summary-detail">{{ hubCompat.detail }}</span>
+            <span v-if="hubCompat.unsupportedKindsText" class="setting-note tone-warn">{{ hubCompat.unsupportedKindsText }}</span>
+            <span v-if="hubCompat.heldKindsText" class="setting-note">{{ hubCompat.heldKindsText }}</span>
+            <span v-if="hubCompat.needsHubUpdate && !canRemoteUpdateHub" class="setting-note">{{ hubUpdateHint }}</span>
+            <span v-if="hubBannerLog" class="setting-note">{{ hubBannerLog }}</span>
+          </div>
+          <div v-if="hubCompat.needsHubUpdate && canRemoteUpdateHub" class="setting-actions">
+            <button class="btn primary" type="button" :disabled="hubBannerUpdating" @click="updateHubFromBanner">
+              {{ hubBannerUpdating ? '更新中…' : '更新中枢' }}
+            </button>
+          </div>
+        </div>
+
         <!-- 未配置：二选一（「或」分隔，同一时刻只有一个主按钮） -->
         <template v-if="status && status.role === 'none'">
           <div class="role-choices">
@@ -559,6 +576,8 @@ import { BACKGROUND_SYNC_MINUTES, backgroundSyncView, type BackgroundSyncState }
 import { useRuntimeCapabilities, isLocalShellRuntime } from '../../lib/capabilities';
 import { useSyncStore } from '../../stores/sync';
 import { useServerUpdateStore } from '../../stores/serverUpdate';
+import { hubCompatibilityView } from '../../lib/hubCompatibility';
+import { runHubRemoteUpdate } from '../../lib/hubUpdateAction';
 
 interface PeerView {
   id: string;
@@ -611,6 +630,23 @@ interface SyncStatus {
   link?: SyncLinkStatus | null;
   /** 安卓 / 鸿蒙本地端：后台同步（退到后台后最多再同步 10 分钟）的窗口与权限状态；桌面 / Docker 没有 */
   background?: BackgroundSyncState;
+  /** 本端同步协议版本与支持的同步类型 */
+  protocol?: number;
+  supportedKinds?: string[];
+  /** 本端运行版本与提交号（兼容性展示用） */
+  localVersion?: string;
+  localCommit?: string;
+  /** 成员端：中枢身份与协议能力（协议协商结果、暂存待补推类型等） */
+  hub?: {
+    version?: string;
+    commit?: string;
+    protocol?: number;
+    supportedKinds?: string[];
+    legacy?: boolean;
+    unsupportedKinds?: string[];
+    heldKinds?: string[];
+    error?: string;
+  } | null;
   log: SyncLogEntry[];
   peers: PeerView[];
 }
@@ -893,8 +929,43 @@ const summaryDetail = computed(() => {
   const parts = [`待推送 ${current.pending}`];
   if (current.pendingPulls) parts.push(`待补拉 ${current.pendingPulls}`);
   parts.push(current.lastSyncAt ? `最近同步 ${formatTime(current.lastSyncAt)}` : '还没有成功同步过');
+  if (hubCompat.value) parts.push(`中枢 ${hubCompat.value.hubVersionText}`);
   return `· ${parts.join(' · ')}`;
 });
+
+/** 成员端 ↔ 同步中枢版本/协议兼容视图（版本落后/协议不兼容/暂存待补推） */
+const hubCompat = computed(() => hubCompatibilityView(status.value as any));
+/** 可远程更新中枢的端：桌面端 / Docker 成员端（本机 server 代理 /api/sync/hub-update/*）；手机端不支持 */
+const canRemoteUpdateHub = computed(() => Boolean(capabilities.value.features.serverUpdate));
+const hubUpdateHint = '当前设备不支持远程更新中枢：请到桌面端或服务器上更新同步中枢。';
+const hubBannerUpdating = ref(false);
+const hubBannerLog = ref('');
+
+/** 成员端横幅「更新中枢」：复用与设置页相同的检查/更新/等待恢复流程 */
+async function updateHubFromBanner(): Promise<void> {
+  if (hubBannerUpdating.value) return;
+  hubBannerUpdating.value = true;
+  hubBannerLog.value = '';
+  try {
+    let hubHost = status.value?.hubUrl || '';
+    try {
+      hubHost = new URL(status.value?.hubUrl || '').host || hubHost;
+    } catch { /* 保留原值 */ }
+    const result = await runHubRemoteUpdate({
+      hubHost,
+      currentState: {
+        currentVersion: status.value?.hub?.version || '',
+        commit: status.value?.hub?.commit || '',
+      },
+      log: (line) => { hubBannerLog.value = line; },
+    });
+    if (result.timeout) notify.error(result.error || '更新后等待服务器恢复超时，请稍后检查。');
+    else if (!result.ok && !result.cancelled) notify.error(result.error || '更新失败');
+  } finally {
+    hubBannerUpdating.value = false;
+    await loadStatus();
+  }
+}
 
 async function copy(text: string): Promise<void> {
   if (await copyText(text)) notify.success('已复制');
@@ -1410,6 +1481,22 @@ onUnmounted(() => {
   font-size: var(--fs-small);
   overflow-wrap: anywhere;
 }
+.sync-hub-compat {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  font-size: var(--fs-small);
+}
+.sync-hub-compat.tone-danger { background: var(--danger-soft); }
+.sync-hub-compat > .summary-copy { flex-wrap: wrap; }
+.sync-hub-compat strong { color: var(--accent-text); }
+.sync-hub-compat.tone-danger strong { color: var(--danger); }
+.sync-hub-compat .setting-note { width: 100%; margin: 2px 0 0; font-size: var(--fs-small); }
+.sync-hub-compat > .setting-actions { flex: none; }
 
 /* ---------- 未配置：中枢 / 绑定二选一（不再用两张内层描边卡） ---------- */
 .role-choices {

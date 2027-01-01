@@ -7,7 +7,7 @@ import { Session } from './Session';
 import { LocalStore, isTransientOrHiddenPath } from './LocalStore';
 import { Prefs } from './Prefs';
 import { SyncLog } from './SyncLog';
-import { ProgressReporter, SyncOutboxItem, SyncSnapshot, SyncSnapshotEntry } from './Models';
+import { ProgressReporter, SyncOutboxItem, SyncSnapshot, SyncSnapshotEntry, UpdateStatePayload } from './Models';
 import { BACKGROUND_SYNC_GRACE_MINUTES, BACKGROUND_SYNC_GRACE_MS, BackgroundSync } from './BackgroundSync';
 
 interface PageContentPayload {
@@ -61,6 +61,29 @@ interface SyncChangeOp {
 interface SyncChangesPayload {
   ops?: SyncChangeOp[];
   resync?: boolean;
+  /** 新中枢：被协议能力过滤后游标终点与是否还有下一页 */
+  cursor?: number;
+  hasMore?: boolean;
+}
+
+/** /api/sync/hub-info 响应（旧中枢没有这个端点） */
+interface HubInfoReply {
+  version?: string;
+  commit?: string;
+  protocol?: number;
+  supportedKinds?: string[];
+}
+
+/** 共享 Web 界面读的 sync status.hub 对象（与 server / Android 同形） */
+export interface SyncHubInfo {
+  version: string;
+  commit: string;
+  protocol: number;
+  supportedKinds: string[];
+  legacy: boolean;
+  fetchedAt: string;
+  unsupportedKinds: string[];
+  heldKinds: string[];
 }
 
 interface ChangeResult {
@@ -108,6 +131,16 @@ const SYNC_CATEGORY_KEYS: string[] = [
  */
 export class SyncService {
   private static readonly local: LocalStore = LocalStore.instance;
+  /** 同步协议协商（与 server/src/sync/protocol.ts 同口径）：2 = 显式上报协议与支持类型 */
+  static readonly SYNC_PROTOCOL_VERSION: number = 2;
+  /** 鸿蒙端实际镜像/落盘的同步类型；会话/看板/客户洞察走中枢窄代理，不声明为本机同步类型 */
+  static readonly SYNC_KINDS: string[] = ['page', 'file', 'delete', 'move'];
+  private static hubInfo: SyncHubInfo | null = null;
+  private static hubInfoAt: number = 0;
+  private static hubRejectedKinds: string[] = [];
+  private static hubUnsupportedLogged: string[] = [];
+  private static unknownOpSeen: boolean = false;
+  private static unknownKinds: string[] = [];
   private static nodeIdCache: string = '';
   private static running: boolean = false;
   private static rerunRequested: boolean = false;
@@ -149,6 +182,113 @@ export class SyncService {
     if (SyncService.running) return;
     if (Date.now() - SyncService.lastAttemptAt < 55000) return;
     void SyncService.syncNow(undefined, true);
+  }
+
+  /** 协议协商查询串（changes / hub-info 共用） */
+  private static protocolQuery(): string {
+    return 'protocol=' + SyncService.SYNC_PROTOCOL_VERSION.toString()
+      + '&kinds=' + SyncService.SYNC_KINDS.join(',');
+  }
+
+  /** 中枢身份与协议能力（/api/sync/status 的 hub 字段；未探测到时返回 null） */
+  static currentHubInfo(): SyncHubInfo | null {
+    const info = SyncService.hubInfo;
+    if (info === null) return null;
+    const unsupported: string[] = [];
+    for (const kind of SyncService.SYNC_KINDS) {
+      if (info.supportedKinds.indexOf(kind) < 0 || SyncService.hubRejectedKinds.indexOf(kind) >= 0) {
+        unsupported.push(kind);
+      }
+    }
+    const held: string[] = [];
+    for (const kind of SyncService.hubRejectedKinds) {
+      if (SyncService.SYNC_KINDS.indexOf(kind) >= 0) held.push(kind);
+    }
+    return {
+      version: info.version,
+      commit: info.commit,
+      protocol: info.protocol,
+      supportedKinds: info.supportedKinds,
+      legacy: info.legacy,
+      fetchedAt: info.fetchedAt,
+      unsupportedKinds: unsupported,
+      heldKinds: held
+    };
+  }
+
+  private static applyHubInfo(raw: HubInfoReply): void {
+    const protocol = raw.protocol === undefined ? 0 : raw.protocol;
+    const modern = protocol >= SyncService.SYNC_PROTOCOL_VERSION;
+    const kinds: string[] = [];
+    if (modern && raw.supportedKinds !== undefined) {
+      for (const kind of raw.supportedKinds) {
+        if (SyncService.SYNC_KINDS.indexOf(kind) >= 0) kinds.push(kind);
+      }
+    }
+    if (modern) {
+      // 中枢明确声明支持后，解除旧中枢 400 推断出的拒绝标记（中枢升级后自动补推）
+      const remaining: string[] = [];
+      for (const rejected of SyncService.hubRejectedKinds) {
+        if (kinds.indexOf(rejected) < 0) remaining.push(rejected);
+      }
+      SyncService.hubRejectedKinds = remaining;
+      SyncService.hubUnsupportedLogged = [];
+    }
+    const supported = modern && kinds.length > 0 ? kinds : SyncService.SYNC_KINDS.slice();
+    SyncService.hubInfo = {
+      version: raw.version === undefined ? '' : raw.version,
+      commit: raw.commit === undefined ? '' : raw.commit,
+      protocol: modern ? protocol : 1,
+      supportedKinds: supported,
+      legacy: !modern,
+      fetchedAt: new Date().toISOString(),
+      unsupportedKinds: [],
+      heldKinds: []
+    };
+  }
+
+  /**
+   * 拉中枢身份与能力（节流 60 秒）：旧中枢没有 /api/sync/hub-info 时按协议 1 兼容，
+   * 并尽量从 /api/update/state 补版本号；失败不阻断同步。
+   */
+  private static async refreshHubInfo(hub: HubClient, force: boolean = false): Promise<void> {
+    const now = Date.now();
+    if (!force && now - SyncService.hubInfoAt < 60000) return;
+    SyncService.hubInfoAt = now;
+    try {
+      let parsed = false;
+      try {
+        const text = await hub.json(http.RequestMethod.GET, '/api/sync/hub-info?' + SyncService.protocolQuery());
+        const raw = JSON.parse(text) as HubInfoReply;
+        if (raw.protocol !== undefined && raw.protocol >= SyncService.SYNC_PROTOCOL_VERSION) {
+          SyncService.applyHubInfo(raw);
+          parsed = true;
+        }
+      } catch (e) {
+        // 404/405 = 旧中枢没有这个端点；其余错误也按旧中枢降级，不阻断同步
+      }
+      if (parsed) return;
+      let version = '';
+      let commit = '';
+      try {
+        const stateText = await hub.json(http.RequestMethod.GET, '/api/update/state');
+        const state = JSON.parse(stateText) as UpdateStatePayload;
+        version = state.currentVersion === undefined ? '' : state.currentVersion;
+        commit = state.commit === undefined ? '' : state.commit;
+      } catch (e) {
+        // 旧版 hub 的 update/state 可能只允许 owner：取不到版本号就留空
+      }
+      const legacy: HubInfoReply = { version: version, commit: commit, protocol: 0 };
+      SyncService.applyHubInfo(legacy);
+    } catch (e) {
+      // 身份探测失败不阻断同步；保留上次结果，下一轮再试
+    }
+  }
+
+  private static isHubUnsupportedKind(error: Error): boolean {
+    const message = error.message;
+    return message.indexOf('未知同步类型') >= 0 || message.indexOf('hub-unsupported-kind') >= 0
+      || message.indexOf('unsupported-sync-kind') >= 0;
   }
 
   private static defaultCategories(): Record<string, boolean> {
@@ -388,9 +528,15 @@ export class SyncService {
     SyncLog.add('info', 'sync-start', '开始与中枢核对');
     const hub = Session.instance.hub;
     const categories = await SyncService.syncCategories();
+    SyncService.unknownOpSeen = false;
     try {
       SyncService.setState('syncing', '正在核对中枢目录…');
       if (report !== undefined) report('正在核对中枢目录…');
+      try {
+        await SyncService.refreshHubInfo(hub);
+      } catch (e) {
+        // 身份探测失败不阻断同步
+      }
       await SyncService.pushOutbox(hub, categories, report);
       // 已有游标时先走增量：只拉上次之后的变化，不再每次重算全量快照。
       // 例外：首次接入 / 换中枢（backfill 标记未写）或超过 15 分钟没全量对账：
@@ -716,11 +862,11 @@ export class SyncService {
     let changed = 0;
     for (let round = 0; round < 20; round++) {
       const text = await hub.json(http.RequestMethod.GET,
-        '/api/sync/changes?since=' + since.toString() + '&limit=200&compact=1');
+        '/api/sync/changes?since=' + since.toString() + '&limit=200&compact=1&' + SyncService.protocolQuery());
       const payload = JSON.parse(text) as SyncChangesPayload;
       if (payload.resync === true) return null;
       const ops = payload.ops === undefined ? [] : payload.ops;
-      if (ops.length === 0) break;
+      const oldSince = since;
       // 严格保持因果顺序：只在未被 delete/move 打断的区间内跳过被同路径后续 op 覆盖的 page/file，
       // 绝不跨 delete/move 重排操作顺序。
       const superseded = SyncService.supersededIndices(ops);
@@ -733,9 +879,18 @@ export class SyncService {
       for (const op of ops) {
         if (op.seq > since) since = op.seq;
       }
+      // 新中枢按协议能力过滤后 ops 可能变少但后面还有：用 cursor/hasMore 安全分页；
+      // 旧中枢没有这两个字段 → 退回按 ops.length 分页。
+      if (payload.cursor !== undefined && payload.cursor > since) since = payload.cursor;
       applied += ops.length;
       if (report !== undefined) report('已补齐 ' + applied.toString() + ' 项改动');
-      if (ops.length < 200) break;
+      const hasMore = payload.hasMore === undefined ? ops.length >= 200 : payload.hasMore;
+      if (!hasMore) break;
+      if (since <= oldSince) break;
+    }
+    if (SyncService.unknownOpSeen) {
+      SyncService.unknownOpSeen = false;
+      return null;
     }
     return { cursor: since, changed: changed };
   }
@@ -770,6 +925,18 @@ export class SyncService {
     const oldPath = op.old_path === undefined ? '' : op.old_path;
     if ((op.kind === 'page' || op.kind === 'file' || op.kind === 'delete' || op.kind === 'move') &&
       (isTransientOrHiddenPath(op.target) || (oldPath !== '' && isTransientOrHiddenPath(oldPath)))) {
+      return false;
+    }
+    // 会话 / 看板 / 客户洞察：鸿蒙端走中枢窄代理，不落本地副本，跳过是预期行为
+    if (op.kind === 'session' || op.kind === 'board' || op.kind === 'research') return false;
+    // 其余不是本端认识的类型：不能静默吞掉——告警并触发全量对账兜底（游标由 pullChanges 统一推进）
+    if (!(op.kind === 'page' || op.kind === 'file' || op.kind === 'delete' || op.kind === 'move')) {
+      if (SyncService.unknownKinds.indexOf(op.kind) < 0) {
+        SyncService.unknownKinds.push(op.kind);
+        SyncLog.add('warn', 'sync-unknown-kind',
+          '中枢发来本端不认识的同步类型「' + op.kind + '」：已跳过并触发全量对账；请更新本端', 'none');
+      }
+      SyncService.unknownOpSeen = true;
       return false;
     }
     if (!SyncService.syncAllowed(categories, op.kind, op.target, op.old_path)) return false;
@@ -863,6 +1030,8 @@ export class SyncService {
 
   /** 永久 4xx（排除 401/403/408/429）或超限：出队避免毒条目堵死 outbox。 */
   private static isPermanentPushError(error: Error): boolean {
+    // 旧中枢不认识这个同步类型（400 未知同步类型）：不是本机数据坏，保留 outbox 等中枢更新后补推
+    if (SyncService.isHubUnsupportedKind(error)) return false;
     if (error instanceof HubError) {
       const s = error.status;
       return s >= 400 && s < 500 && s !== 401 && s !== 403 && s !== 408 && s !== 429;
@@ -947,6 +1116,11 @@ export class SyncService {
           if (!SyncService.syncAllowed(categories, item.kind, item.target, item.old_path)) {
             await SyncService.local.ackOutbox(item.id);
             SyncLog.add('info', 'push-skip', '同步分类关闭或路径受限，跳过：' + item.target, 'none');
+            continue;
+          }
+          if (SyncService.hubRejectedKinds.indexOf(item.kind) >= 0) {
+            // 已确认旧中枢不支持该类型：本轮不再反复撞 400，保留 outbox 等中枢升级后补推
+            deferredIds.add(item.id);
             continue;
           }
           if (item.kind === 'page') {
@@ -1077,6 +1251,17 @@ export class SyncService {
             await SyncService.local.ackOutbox(item.id);
           }
         } catch (error) {
+          if (error instanceof Error && SyncService.isHubUnsupportedKind(error)) {
+            const kind = item.kind;
+            if (SyncService.hubRejectedKinds.indexOf(kind) < 0) SyncService.hubRejectedKinds.push(kind);
+            if (SyncService.hubUnsupportedLogged.indexOf(kind) < 0) {
+              SyncService.hubUnsupportedLogged.push(kind);
+              SyncLog.add('warn', 'hub-unsupported-kind',
+                '中枢版本较旧，暂不支持「' + kind + '」同步：本机改动已保留，待中枢更新后自动补推', 'failed');
+            }
+            deferredIds.add(item.id);
+            continue;
+          }
           if (error instanceof Error && SyncService.isPermanentPushError(error)) {
             await SyncService.local.ackOutbox(item.id);
             SyncLog.add('error', 'push-dropped', '永久失败已跳过：' + item.target + ' · ' + error.message, 'failed');

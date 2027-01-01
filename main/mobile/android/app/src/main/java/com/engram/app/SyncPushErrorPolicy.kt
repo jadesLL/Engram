@@ -12,12 +12,28 @@ internal class HttpStatusException(
  * 与桌面/Docker 端 `server/src/sync/client.ts` 的 `isPermanentPushError` 同口径：
  *  - 本地超限拦截（>200MB）或中枢明确 4xx 拒绝（排除 401/403/408/429）→ 丢弃毒条目继续推送；
  *  - 401/403（可能重新配对恢复）、408/429（超时/限流）、5xx 与网络异常 → 保留队列退避重试。
+ *  - 旧中枢返回的「未知同步类型」（400）不是本机数据坏，而是中枢版本过旧：绝不能当永久失败
+ *    丢掉 outbox（否则本机改动永远同步不上去）——单独识别并保留，等中枢更新后自动补推。
  */
 internal object SyncPushErrorPolicy {
     private val STATUS_PATTERN = Regex("""中枢返回\s*(\d{3})""")
     private val RETRYABLE_4XX = setOf(401, 403, 408, 429)
+    private val UNSUPPORTED_KIND_PATTERN = Regex("""未知同步类型|hub-unsupported-kind|unsupported-sync-kind""")
+
+    /** 中枢明确表示「不认识这个同步类型」（旧版中枢没有协议协商） */
+    fun isHubUnsupportedKind(error: Throwable): Boolean {
+        var cur: Throwable? = error
+        while (cur != null) {
+            val message = cur.message.orEmpty()
+            if (UNSUPPORTED_KIND_PATTERN.containsMatchIn(message)) return true
+            if (cur is HttpStatusException && UNSUPPORTED_KIND_PATTERN.containsMatchIn(cur.bodySnippet)) return true
+            cur = cur.cause
+        }
+        return false
+    }
 
     fun isPermanent(error: Throwable): Boolean {
+        if (isHubUnsupportedKind(error)) return false
         httpStatus(error)?.let { status ->
             return status in 400..499 && status !in RETRYABLE_4XX
         }
