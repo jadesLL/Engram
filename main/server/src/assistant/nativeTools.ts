@@ -109,6 +109,36 @@ export interface NativeToolRegistry {
   execute: (name: string, rawArgs: string, ctx: NativeToolContext) => Promise<NativeToolResult>;
 }
 
+/**
+ * `inbox_write` 分段落盘暂存（长文按小节分多次写入）：
+ *  - 前几段传 `more: true` 只暂存，不落盘；
+ *  - 最后一段省略 `more`（或传 false）时按顺序拼接全部分段再落盘，视频条目只在这一步触发关键帧/封面/frontmatter 收口；
+ *  - 以「会话 + 轮次 + 原件路径」为键，避免取消重试后的新轮次误拼接上一轮遗留草稿；超过 TTL 自动清理。
+ */
+interface InboxWriteDraft {
+  chunks: string[];
+  title?: string;
+  note?: string;
+  updatedAt: number;
+}
+const INBOX_WRITE_DRAFT_TTL_MS = 10 * 60 * 1000;
+const inboxWriteDrafts = new Map<string, InboxWriteDraft>();
+
+function inboxWriteDraftKey(rel: string, ctx: NativeToolContext): string {
+  return `${ctx.sessionId ?? ''}|${ctx.runId ?? ''}|${rel}`;
+}
+
+function pruneInboxWriteDrafts(nowMs = Date.now()): void {
+  for (const [key, draft] of inboxWriteDrafts.entries()) {
+    if (nowMs - draft.updatedAt > INBOX_WRITE_DRAFT_TTL_MS) inboxWriteDrafts.delete(key);
+  }
+}
+
+/** 供测试清理内存中的分段落盘草稿 */
+export function clearInboxWriteDrafts(): void {
+  inboxWriteDrafts.clear();
+}
+
 const IMAGE_MIME: Record<string, string> = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -873,12 +903,13 @@ function buildAllTools(): NativeToolSpec[] {
       name: 'inbox_write',
       write: true,
       timeoutMs: 180_000,
-      description: '写入收集箱原件对应的 Markdown 转换产物（留在 收集箱/转换结果/，等待用户在界面确认入库）。不要用于对话临时附件。',
+      description: '写入收集箱原件对应的 Markdown 转换产物（留在 收集箱/转换结果/，等待用户在界面确认入库）。长文可按小节分段落盘：前几段传 more: true 只暂存，最后一段省略 more（或传 false），系统自动拼接全部段落并完成落盘；短文一次写完即可。不要用于对话临时附件。',
       schema: z.object({
         path: z.string().describe('收集箱原件路径'),
-        markdown: z.string().describe('整理后的 Markdown 内容'),
-        title: z.string().optional().describe('可选标题'),
+        markdown: z.string().describe('整理后的 Markdown 内容；分段写入时只放本段内容，不要重复前文'),
+        title: z.string().optional().describe('可选标题（分段时第一段传一次即可）'),
         note: z.string().optional().describe('可选备注'),
+        more: z.boolean().optional().describe('true = 本段先暂存、后面还会继续写；最后一段省略或传 false，系统自动拼接收口'),
       }),
       execute: async (args, ctx) => {
         const rel = cleanRel(args.path);
@@ -887,16 +918,51 @@ function buildAllTools(): NativeToolSpec[] {
         }
         const abs = safeJoin(rel);
         if (!fs.existsSync(abs)) return { ok: false, text: `原件不存在：${rel}` };
-        if (!args.markdown.trim()) return { ok: false, text: 'markdown 不能为空' };
+
+        pruneInboxWriteDrafts();
+        const draftKey = inboxWriteDraftKey(rel, ctx);
+        const chunk = args.markdown.trim();
+
+        // 分段暂存：只收集本段内容，不触发落盘与视频收口
+        if (args.more) {
+          if (!chunk) return { ok: false, text: 'markdown 不能为空' };
+          const draft = inboxWriteDrafts.get(draftKey) ?? { chunks: [], updatedAt: Date.now() };
+          draft.chunks.push(chunk);
+          if (args.title?.trim()) draft.title = args.title.trim();
+          if (args.note?.trim()) draft.note = args.note.trim();
+          draft.updatedAt = Date.now();
+          inboxWriteDrafts.set(draftKey, draft);
+          const totalChars = draft.chunks.reduce((sum, part, index) => sum + part.length + (index > 0 ? 2 : 0), 0);
+          return {
+            ok: true,
+            text: `已暂存第 ${draft.chunks.length} 段（本段 ${chunk.length} 字，累计 ${totalChars} 字）。请继续调用 inbox_write（more: true）续写下一段，不要重复前文；最后一段不要传 more（或传 false），系统会自动拼接全部暂存段落后落盘并收口。`,
+          };
+        }
+
+        const draft = inboxWriteDrafts.get(draftKey);
+        if (!draft && !chunk) return { ok: false, text: 'markdown 不能为空' };
+        let markdown = args.markdown;
+        let title = args.title;
+        let note = args.note;
+        if (draft) {
+          const chunks = [...draft.chunks];
+          if (chunk) chunks.push(chunk);
+          markdown = chunks.join('\n\n');
+          if (!markdown.trim()) return { ok: false, text: 'markdown 不能为空' };
+          title = args.title?.trim() ? args.title : draft.title;
+          note = args.note?.trim() ? args.note : draft.note;
+        }
+
         const { hasPreparedVideoContext, finalizeVideoInboxWrite } = await import('../pipeline/inboxVideo.js');
         if (hasPreparedVideoContext(rel)) {
-          const finalized = await finalizeVideoInboxWrite(rel, args.markdown, {
-            title: args.title,
-            note: args.note,
+          const finalized = await finalizeVideoInboxWrite(rel, markdown, {
+            title,
+            note,
             model: ctx.endpoint?.model,
             signal: ctx.signal,
           });
           if (finalized) {
+            if (draft) inboxWriteDrafts.delete(draftKey);
             return {
               ok: true,
               text: `已写入 ${finalized.derivedPath}（${finalized.chars} 字${finalized.images ? `，含 ${finalized.images} 张配图` : ''}），产物留在收集箱等待用户确认入库。`,
@@ -905,12 +971,13 @@ function buildAllTools(): NativeToolSpec[] {
         }
         const { writeInboxMarkdown } = await import('../pipeline/inboxConvert.js');
         const { localizeInboxMarkdown } = await import('../lib/inboxImages.js');
-        const localized = await localizeInboxMarkdown(args.markdown);
-        const result = writeInboxMarkdown(rel, localized.markdown, args.note, {
+        const localized = await localizeInboxMarkdown(markdown);
+        const result = writeInboxMarkdown(rel, localized.markdown, note, {
           model: ctx.endpoint?.model,
-          title: args.title,
+          title,
           ...(localized.parentId ? { extraFrontmatter: { id: localized.parentId } } : {}),
         });
+        if (draft) inboxWriteDrafts.delete(draftKey);
         return {
           ok: true,
           text: `已写入 ${result.derivedPath}（${result.chars} 字），产物留在收集箱等待用户确认入库。`,

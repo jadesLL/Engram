@@ -100,11 +100,14 @@ test('图片格式：直接看附带图或 inbox_read 并用 inbox_write 落盘'
   assert.match(message, /不要入库/);
 });
 
-test('音视频格式：指引调用 inbox_video_extract 提取证据并由 Agent 整理后 inbox_write 落盘', () => {
+test('音视频格式：指引调用 inbox_video_extract 提取证据并由 Agent 分段 inbox_write 落盘', () => {
   const rel = plant('产品演示.mp4', Buffer.from('fake mp4'));
   const message = inboxAgentTaskMessage(rel);
   assert.match(message, /inbox_video_extract/);
   assert.match(message, /inbox_write/);
+  assert.match(message, /分 2–4 段落盘/);
+  assert.match(message, /more: true/);
+  assert.match(message, /最后一段省略 `more`/);
   assert.match(message, /frame:MM:SS/);
   assert.doesNotMatch(message, /engram inbox convert|inbox_convert/);
   assert.match(message, /不要入库/);

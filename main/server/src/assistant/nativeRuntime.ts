@@ -93,6 +93,8 @@ export interface AgentTurnOptions {
   };
   /** 可选：流式重试退避基准毫秒（默认 1000ms，测试/评测可设小值提速） */
   retryBaseDelayMs?: number;
+  /** 可选：自定义 fetch（测试/评测注入模拟模型端点） */
+  fetchImpl?: typeof fetch;
 }
 
 export interface AgentTurn {
@@ -114,6 +116,9 @@ const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_HISTORY_MESSAGES = 24;
 /** 分块淘汰步长（偶数以自然对齐 user 边界）：避免逐条滑窗每轮前移导致整段历史 KV 缓存失效 */
 const HISTORY_DROP_STRIDE = 8;
+/** ZCode 同款：输出被 max_tokens 截断且本轮没有工具调用时自动续写，最多续 3 次 */
+const MAX_OUTPUT_CONTINUATIONS = 3;
+const OUTPUT_CONTINUATION_PROMPT = 'Output token limit hit. Resume directly — no apology, no recap of what you were doing. Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.';
 /** 进程内正在运行的会话取消句柄 */
 const activeControllers = new Map<string, AbortController>();
 
@@ -254,7 +259,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
 
   const isLengthTruncated = (reason: string): boolean => {
     const r = (reason || '').trim().toLowerCase();
-    return r === 'length' || r === 'max_tokens' || r === 'max_output_tokens';
+    return r === 'length' || r === 'max_tokens' || r === 'max_output_tokens' || r === 'model_context_window_exceeded';
   };
 
   const isValidJsonObjectArgs = (raw: string): boolean => {
@@ -281,6 +286,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
     let stopReason = 'stop';
     let stepsRun = 0;
     let calibrationFactor = 1;
+    let outputContinuations = 0;
     const totalUsage: TraceUsageSummary = {
       inputTokens: 0,
       outputTokens: 0,
@@ -353,6 +359,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
             emitSafe(options.onEvent, { kind: 'usage', usage });
           },
           signal: controller.signal,
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
         });
         if (compacted.compacted) {
           messages = compacted.messages;
@@ -391,6 +398,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
               cacheKey: `engram:${options.key}`,
               signal: controller.signal,
               ...(options.retryBaseDelayMs !== undefined ? { retryBaseDelayMs: options.retryBaseDelayMs } : {}),
+              ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
               onRetry: (info) => {
                 const secs = Math.max(1, Math.round(info.delayMs / 1000));
                 trace.record({
@@ -465,6 +473,7 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
                   emitSafe(options.onEvent, { kind: 'usage', usage });
                 },
                 signal: controller.signal,
+                ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
               });
               if (recovered.compacted) {
                 messages = recovered.messages;
@@ -521,8 +530,28 @@ export function startAgentTurn(options: AgentTurnOptions): AgentTurn {
           ...(result.toolCalls.length ? { toolCalls: result.toolCalls } : {}),
         });
 
-        // 没有工具调用 → 本轮完成
+        // 没有工具调用 → 本轮完成；但若因输出上限被截断，按 ZCode 的做法自动续写（最多 3 次）
         if (!result.toolCalls.length) {
+          if (
+            isLengthTruncated(result.finishReason)
+            && outputContinuations < MAX_OUTPUT_CONTINUATIONS
+            && !controller.signal.aborted
+          ) {
+            outputContinuations += 1;
+            trace.record({
+              kind: 'output_continuation',
+              step,
+              attempt: outputContinuations,
+              reason: result.finishReason || 'length',
+            });
+            messages.push({ role: 'user', content: OUTPUT_CONTINUATION_PROMPT });
+            persistTranscript();
+            emitSafe(options.onEvent, {
+              kind: 'status',
+              text: `输出达到模型上限，自动续写（第 ${outputContinuations}/${MAX_OUTPUT_CONTINUATIONS} 次）`,
+            });
+            continue;
+          }
           persistTranscript();
           stopReason = result.finishReason || 'stop';
           emitSafe(options.onEvent, { kind: 'turn-end', reason: stopReason });
